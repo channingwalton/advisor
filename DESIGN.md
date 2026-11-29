@@ -1281,13 +1281,25 @@ trip over stdio), and opens when the recorder is already stopped.
   cards until the next `session_start`.
 - A card for a request that is not awaited, or an automatic card outside a
   session, is refused, and the app sends `cancel` for it, so its agent stops.
-- A crash or a replaced sidecar clears the awaited requests, because no card
-  can come for them.
+- A sidecar that crashes, stops or is replaced (an authentication change) can
+  no longer answer the awaited requests. Each one gets a failed card with the
+  reason, as a refused query does (`failAwaitedCards`). Before, such a
+  question disappeared with no word.
 - A summary whose agent cannot start still sends its card, failed
   (`openSummary`), as a refused query does, so the app does not await it.
 - A re-summarise opens no new card. The app marks the summary card pending
   at the send, as the sidecar's first frame does, so the close guard counts it
   and Stop and Close cancels it.
+- Summarise is off while `AppServices.summaryInFlight`: a new summary awaits
+  its card, or the summary card researches. This replaced the view's
+  `summarisingLive` flag, which a card that came already failed never
+  cleared, so Summarise stayed off until the window closed. The close forgets
+  the awaited requests, so a summary in flight at the close does not hold
+  Summarise off in the next window (#144).
+- When the close clears the store, it sends `cancel` for each card that still
+  researches, because that card can land nowhere. Before, such a card (for
+  example an automatic card that came during the 5 s drain) ran on to its
+  timeout.
 
 Rejected: a session id on automatic cards. An automatic card is sent only
 while a sidecar session is active, and the sidecar sends it before it
@@ -1305,7 +1317,8 @@ session folder on a volume that went away lost the content. Now the close and
 `~/Library/Application Support/Advisor/Recovered`, outside the session
 folder. After a window close, an alert names the folder that failed and the
 copy, with **Show in Finder**, or says that the copy failed too. ⌘Q only logs
-it, because an alert cannot outlive the exit. Rejected: a save panel in place
+it, because an alert cannot outlive the exit. `finishQuit` stamps the end of a
+live session with `markEnded` and saves once. Rejected: a save panel in place
 of the copy, which loses the content at ⌘Q. Rejected: keep the store when the
 save fails, which carries the old session into the next window.
 

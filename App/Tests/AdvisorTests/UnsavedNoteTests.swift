@@ -122,7 +122,9 @@ private func say(_ store: TranscriptStore) {
         services.finishQuit()
 
         #expect(reported.isEmpty, "cut off: \(cutOff)")
-        let copy = folders.recovery.appendingPathComponent(name)
-        #expect(try String(contentsOf: copy, encoding: .utf8).contains(line), "cut off: \(cutOff)")
+        let copy = try String(contentsOf: folders.recovery.appendingPathComponent(name), encoding: .utf8)
+        #expect(copy.contains(line), "cut off: \(cutOff)")
+        // One save, after the session is marked ended, so the copy has the end time.
+        #expect(copy.split(separator: "\n").contains { $0.hasPrefix("ended:") }, "cut off: \(cutOff)")
     }
 }

@@ -191,11 +191,25 @@ final class SidecarManager {
     private var lastSessionContext = ""
     private var lastLanes: Int?
     private var lastAuto: Bool?
-    /// The ids of the requests (a `query`, a new `summarise_live`) whose card
-    /// has not come yet. A card carries its request's id as `request`; a card
+    /// A request that awaits its card, with what the card will show, so a
+    /// request that the sidecar can no longer answer still gets a failed card.
+    private struct AwaitedCard {
+        let kind: String
+        let title: String
+        let triggerId: String?
+        /// The send order, so lost requests fail in the order they were sent.
+        var sequence = 0
+    }
+    private var awaitedSequence = 0
+    /// The requests (a `query`, a new `summarise_live`) whose card has not come
+    /// yet, by request id. A card carries its request's id as `request`; a card
     /// whose request is not here belongs to a closed recording, or to a request
     /// that Stop and Close gave up, and is refused (code review 2026-11-29).
-    private var awaitedCards: Set<String> = []
+    /// The recording window reads this through the store (Summarise is off
+    /// while a summary awaits its card), so a change tells the store's observers.
+    private var awaitedCards: [String: AwaitedCard] = [:] {
+        willSet { store.objectWillChange.send() }
+    }
     /// True from a `session_start` until the recording closes. An automatic
     /// card (no `request`) that comes at another time belongs to a closed
     /// recording, and is refused.
@@ -203,6 +217,9 @@ final class SidecarManager {
 
     /// True while a request waits for its card: agent work, for the close guard.
     var isAwaitingCards: Bool { !awaitedCards.isEmpty }
+
+    /// True while a new summary waits for its card.
+    var isAwaitingSummary: Bool { awaitedCards.values.contains { $0.kind == "summary" } }
 
     init(
         store: TranscriptStore,
@@ -351,8 +368,7 @@ final class SidecarManager {
         process = nil
         spawnedAuth = nil
         documentHandlers.failAll(reason: "sidecar crashed (\(code))")
-        // No card can come for a request that the crashed sidecar held.
-        awaitedCards.removeAll()
+        failAwaitedCards(reason: "sidecar crashed (\(code))")
         // Genuine crash: the restarted sidecar has no memory of prior card ids, so
         // any still-researching card can never receive its terminal card_update and
         // would spin forever (issue #49). Fail them now — on every crash path
@@ -369,6 +385,22 @@ final class SidecarManager {
     private func failResearchingCards() {
         for idx in store.cards.indices where store.cards[idx].isResearching {
             store.cards[idx].apply(body: nil, state: "failed")
+        }
+    }
+
+    /// Give each awaited request a failed card that says why: the sidecar that
+    /// held it has gone, so its card can never come. A refused question shows
+    /// the same way. The card takes the request's id, which no sidecar card has.
+    private func failAwaitedCards(reason: String) {
+        let lost = awaitedCards
+        awaitedCards.removeAll()
+        for (id, request) in lost.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+            var frame: [String: Any] = [
+                "id": id, "kind": request.kind, "title": request.title,
+                "body": "failed: \(reason)", "state": "failed",
+            ]
+            if let triggerId = request.triggerId { frame["trigger"] = triggerId }
+            openCard(frame)
         }
     }
 
@@ -420,6 +452,7 @@ final class SidecarManager {
         lastSessionContext = ""
         discardProcess()
         documentHandlers.failAll(reason: "sidecar stopped")
+        failAwaitedCards(reason: "sidecar stopped")
     }
 
     /// `stop()` for the way out (⌘Q's `finishQuit`): the app exits synchronously
@@ -458,8 +491,6 @@ final class SidecarManager {
         // which made the sidecar's own exit path unreachable).
         if let handle = stdinHandle { writeQueue.async { try? handle.close() } }
         stdinHandle = nil
-        // No card can come for a request that this sidecar held.
-        awaitedCards.removeAll()
         if let process, process.isRunning {
             DispatchQueue.main.asyncAfter(deadline: .now() + exitGrace) {
                 if process.isRunning { process.terminate() }
@@ -485,6 +516,7 @@ final class SidecarManager {
             if process != nil { failResearchingCards() }
             discardProcess()
             documentHandlers.failAll(reason: "authentication changed — request cancelled")
+            failAwaitedCards(reason: "authentication changed — request cancelled")
             restartAttempts = 0
             spawn(auth: auth)
             guard process != nil else { return } // recovery replays session_start
@@ -556,15 +588,20 @@ final class SidecarManager {
     /// Returns the request id, or nil when the message was not sent.
     @discardableResult
     func sendQuery(_ text: String) -> String? {
-        awaitCard { ["type": "query", "id": $0, "text": text] }
+        awaitCard(AwaitedCard(kind: "query", title: text, triggerId: nil)) {
+            ["type": "query", "id": $0, "text": text]
+        }
     }
 
-    /// Send a request that opens a card, and await that card under the
+    /// Send a request that opens `card`, and await that card under the
     /// request's id. Returns the id, or nil when the message was not sent.
-    private func awaitCard(_ message: (String) -> [String: Any]) -> String? {
+    private func awaitCard(_ card: AwaitedCard, _ message: (String) -> [String: Any]) -> String? {
         let id = UUID().uuidString
         guard send(message(id)) else { return nil }
-        awaitedCards.insert(id)
+        var card = card
+        card.sequence = awaitedSequence
+        awaitedSequence += 1
+        awaitedCards[id] = card
         return id
     }
 
@@ -578,7 +615,9 @@ final class SidecarManager {
     func sendSummariseLive(cardId: String?, transcript: String) -> Bool {
         // A re-summarise updates its card in place, so only a new one awaits a card.
         guard let cardId else {
-            return awaitCard { ["type": "summarise_live", "id": $0, "transcript": transcript] } != nil
+            return awaitCard(AwaitedCard(kind: "summary", title: "Summary", triggerId: nil)) {
+                ["type": "summarise_live", "id": $0, "transcript": transcript]
+            } != nil
         }
         guard send([
             "type": "summarise_live", "id": UUID().uuidString, "cardId": cardId, "transcript": transcript,
@@ -687,7 +726,9 @@ final class SidecarManager {
     /// request id, or nil when the message was not sent.
     @discardableResult
     func sendAction(_ action: String, text: String, triggerId: String) -> String? {
-        awaitCard { ["type": "query", "id": $0, "text": text, "action": action, "triggerId": triggerId] }
+        awaitCard(AwaitedCard(kind: action, title: text, triggerId: triggerId)) {
+            ["type": "query", "id": $0, "text": text, "action": action, "triggerId": triggerId]
+        }
     }
 
     func sendAuto(_ enabled: Bool) {
@@ -799,34 +840,11 @@ final class SidecarManager {
         case "card":
             guard let id = obj["id"] as? String else { return }
             guard acceptsCard(request: obj["request"] as? String) else {
-                appLog.write("[advisor] card \(id) refused: its recording closed")
+                appLog.write("[advisor] card \(id) refused: no open request or session for it")
                 sendCancel(id)
                 return
             }
-            // Anchor the card to the sentence that triggered it, so it sorts
-            // into the feed under that line rather than at research-completion
-            // time (10–30s later). Fall back to now for query cards / unknown ids.
-            let triggerId = obj["trigger"] as? String
-            let anchor = triggerId.flatMap { trigger in
-                store.utterances.first { $0.id.uuidString == trigger }
-            }
-            let kind = obj["kind"] as? String ?? "query"
-            let body = obj["body"] as? String ?? ""
-            let state = obj["state"] as? String ?? "pending"
-            store.cards.append(
-                Card(
-                    id: id,
-                    created: anchor?.time ?? Date(),
-                    kind: kind,
-                    title: obj["title"] as? String ?? "",
-                    body: body,
-                    state: state,
-                    triggerId: triggerId,
-                    triggerQuote: anchor?.text,
-                    // Fact-checks default collapsed so they don't bury the
-                    // transcript; everything else opens expanded.
-                    isExpanded: kind != "factcheck",
-                    settledBody: state == "done" ? body : nil))
+            openCard(obj)
         case "card_update":
             guard let id = obj["id"] as? String,
                 let idx = store.cards.firstIndex(where: { $0.id == id })
@@ -849,6 +867,35 @@ final class SidecarManager {
     /// of the current session.
     private func acceptsCard(request: String?) -> Bool {
         guard let request else { return acceptsAutomaticCards }
-        return awaitedCards.remove(request) != nil
+        return awaitedCards.removeValue(forKey: request) != nil
+    }
+
+    /// Add the card that a `card` frame describes to the feed.
+    private func openCard(_ obj: [String: Any]) {
+        guard let id = obj["id"] as? String else { return }
+        // Anchor the card to the sentence that triggered it, so it sorts
+        // into the feed under that line rather than at research-completion
+        // time (10–30s later). Fall back to now for query cards / unknown ids.
+        let triggerId = obj["trigger"] as? String
+        let anchor = triggerId.flatMap { trigger in
+            store.utterances.first { $0.id.uuidString == trigger }
+        }
+        let kind = obj["kind"] as? String ?? "query"
+        let body = obj["body"] as? String ?? ""
+        let state = obj["state"] as? String ?? "pending"
+        store.cards.append(
+            Card(
+                id: id,
+                created: anchor?.time ?? Date(),
+                kind: kind,
+                title: obj["title"] as? String ?? "",
+                body: body,
+                state: state,
+                triggerId: triggerId,
+                triggerQuote: anchor?.text,
+                // Fact-checks default collapsed so they don't bury the
+                // transcript; everything else opens expanded.
+                isExpanded: kind != "factcheck",
+                settledBody: state == "done" ? body : nil))
     }
 }

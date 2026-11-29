@@ -112,11 +112,17 @@ final class SessionWriter {
     }
 
     func end() {
-        ended = Date()
-        sessionActive = false
+        markEnded()
         write()
         NotificationCenter.default.post(name: .advisorSessionsChanged, object: nil)
         // fileURL stays set: cards finishing after stop still land in the file.
+    }
+
+    /// End the session without a write, for a caller that saves next
+    /// (`AppServices.finishQuit`, through `saveFinal`).
+    func markEnded() {
+        ended = Date()
+        sessionActive = false
     }
 
     /// Detach from the note this writer owns so no later `write()` can touch it.

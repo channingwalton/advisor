@@ -129,13 +129,118 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 }
 
 /// The sidecar that held the requests has gone, so no card can come for them:
-/// the "Wait" close must not wait for them until its backstop.
+/// the "Wait" close must not wait for them until its backstop, and each one
+/// shows as a failed card with the reason, as a refused question does.
 @MainActor
-@Test func aCrashedSidecarsRequestsAreNotAwaited() async throws {
+@Test func req_lost_requests_fail_crash() async throws {
     let h = Harness()
     defer { h.close() }
     _ = try #require(h.services.sidecar.sendQuery("What is Cedar?"))
     #expect(await eventually { !h.child.children.isEmpty })
     for child in h.child.children { child.terminate() }
     #expect(await eventually { !h.services.agentsInFlight })
+    let failed = try #require(h.services.store.cards.first)
+    #expect(failed.title == "What is Cedar?")
+    #expect(failed.state == "failed")
+    #expect(failed.body.hasPrefix("failed: sidecar crashed"), "\(failed.body)")
+}
+
+@MainActor
+@Test func req_lost_requests_fail_stop() async throws {
+    let h = Harness()
+    defer { h.close() }
+    _ = try #require(h.services.sidecar.sendAction("factcheck", text: "100 a second", triggerId: "u1"))
+    #expect(h.services.sidecar.sendSummariseLive(cardId: nil, transcript: "them: Cedar is the billing rewrite."))
+
+    h.services.sidecar.stop()
+
+    #expect(!h.services.agentsInFlight)
+    let cards = h.services.store.cards.sorted { $0.kind < $1.kind }
+    #expect(cards.map(\.kind) == ["factcheck", "summary"])
+    #expect(cards.map(\.title) == ["100 a second", "Summary"])
+    #expect(cards.first?.triggerId == "u1")
+    #expect(cards.allSatisfy { $0.state == "failed" && $0.body == "failed: sidecar stopped" })
+}
+
+/// Listen after an authentication change replaces the sidecar, so a question
+/// asked before Listen can no longer be answered (#104).
+@MainActor
+@Test func req_lost_requests_fail_auth() async throws {
+    let store = TranscriptStore()
+    let child = RecordingSidecarChild()
+    var config = AdvisorConfig()
+    let manager = child.manager(store: store, loadConfig: { config }, readKey: { _ in "sk-test" })
+    defer {
+        manager.stop()
+        child.close()
+    }
+    manager.start()
+    _ = try #require(manager.sendQuery("What is Cedar?"))
+
+    config.authMode = "apiKey"
+    manager.sendSessionStart("0F3B5C2A-7D1E-4F8A-9B6C-2E4D8A1F3C5B")
+
+    #expect(!manager.isAwaitingCards)
+    let failed = try #require(store.cards.first)
+    #expect(failed.title == "What is Cedar?")
+    #expect(failed.body == "failed: authentication changed — request cancelled")
+}
+
+/// Lost questions fail in the order they were asked, so the feed shows them so.
+/// Twelve, so that an order taken from the ids passes only by a remote chance.
+@MainActor
+@Test func req_lost_requests_fail_order() async throws {
+    let h = Harness()
+    defer { h.close() }
+    let asked = (1...12).map { "Question \($0)?" }
+    for question in asked { _ = try #require(h.services.sidecar.sendQuery(question)) }
+
+    h.services.sidecar.stop()
+
+    #expect(h.services.store.cards.map(\.title) == asked)
+}
+
+/// Summarise is off from the send until the summary ends, also when its card
+/// comes already failed (an agent that could not start). The close frees it
+/// for the next window (#144).
+@MainActor
+@Test func req_summarise_free() async throws {
+    let h = Harness()
+    defer { h.close() }
+    #expect(!h.services.summaryInFlight)
+    #expect(h.services.sidecar.sendSummariseLive(cardId: nil, transcript: "them: Cedar is the billing rewrite."))
+    #expect(h.services.summaryInFlight)
+    #expect(await eventually { h.child.sent().contains { $0["type"] as? String == "summarise_live" } })
+    let request = try #require(
+        h.child.sent().first { $0["type"] as? String == "summarise_live" }?["id"] as? String)
+    var failed = card("c1", request: request)
+    failed["kind"] = "summary"
+    failed["state"] = "failed"
+    h.services.sidecar.handle(type: "card", failed)
+    #expect(!h.services.summaryInFlight, "a summary that failed at the start frees Summarise")
+
+    #expect(h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "them: Cedar is the billing rewrite."))
+    #expect(h.services.summaryInFlight, "a re-summarise researches from the send")
+    h.services.writer.start()
+    await h.services.releaseRecording().value
+    #expect(!h.services.summaryInFlight, "the close frees Summarise for the next window")
+}
+
+/// A card that still researches when the close clears the store can land
+/// nowhere, so its agent is stopped.
+@MainActor
+@Test func req_close_cancels_research() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.services.writer.start()
+    h.services.store.cards = [
+        Card(id: "c1", created: Date(), kind: "answer", title: "Cedar", body: "…", state: "pending"),
+        Card(id: "c2", created: Date(), kind: "answer", title: "Owner", body: "Bob.", state: "done"),
+    ]
+    await h.services.releaseRecording().value
+    // A marker after the close: the child records frames in the order they
+    // are sent, so once it is there, every cancel of the close is there too.
+    h.services.sidecar.sendAuto(true)
+    #expect(await eventually { h.child.sent().contains { $0["type"] as? String == "config" } })
+    #expect(h.cancels() == ["c1"], "only the card that still researches")
 }

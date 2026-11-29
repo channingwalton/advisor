@@ -54,6 +54,12 @@ final class AppServices: ObservableObject {
         store.cards.contains { $0.isResearching } || sidecar.isAwaitingCards
     }
 
+    /// Whether the live summary is under way: a new summary that awaits its
+    /// card, or a summary card that researches. Summarise is off meanwhile.
+    var summaryInFlight: Bool {
+        sidecar.isAwaitingSummary || store.cards.contains { $0.kind == "summary" && $0.isResearching }
+    }
+
     /// Stop and Close: cancel every card that researches, and mark it
     /// cancelled so the final note write shows it. A request whose card has
     /// not come yet is given up, so its card is refused and cancelled when it
@@ -125,8 +131,10 @@ final class AppServices: ObservableObject {
             let unsaved = writer.saveFinal(recoveringInto: recoveryDirectory)
             writer.releaseNote()
             TranscriptWindowContext.shared.liveFileURL = nil
-            // A card still on its way for this recording must not enter the next.
+            // A card still on its way for this recording must not enter the
+            // next, and one that still researches can land nowhere now.
             sidecar.closeRecording()
+            for card in store.cards where card.isResearching { sidecar.sendCancel(card.id) }
             store.sessionGeneration += 1
             store.utterances = []
             store.cards = []
@@ -181,7 +189,7 @@ extension AppServices: Quitting {
     /// milliseconds; the second is the most a wedged sidecar can add to ⌘Q on
     /// top of `shutdown`'s deadline.
     func finishQuit() {
-        if writer.isSessionActive { writer.end() }
+        if writer.isSessionActive { writer.markEnded() }
         _ = writer.saveFinal(recoveringInto: recoveryDirectory)
         sidecar.stopForExit(waitingUpTo: 1)
     }

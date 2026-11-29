@@ -60,7 +60,9 @@ controls then lose their labels.
   starts a new line. You can ask again while an answer is in progress, and the
   answers come at the same time. When too many are in progress (normally
   three), or a question cannot start, it shows as a failed card with your
-  question and the reason, so that you can ask it again later.
+  question and the reason, so that you can ask it again later. The same
+  happens when the agent process crashes, or restarts for an authentication
+  change, before the answer starts.
 - **Note** (⇧⌘N) opens a box for your own context, such as a name that the
   audio misheard, or what "the migration" means. It shows as a green **Note**
   card at this point in the conversation, and the assistant reads it as part of
@@ -90,7 +92,7 @@ controls then lose their labels.
   show the transcript. While the transcript is hidden or the window floats,
   **More** shows in the accent colour.
 - **Summarise** adds a Summary card of the conversation so far, or updates the
-  existing one.
+  existing one. It is off while a summary is in progress.
 - **Float** keeps the window on top.
 - **Export** (share icon) copies the session note to a location that you
   choose.

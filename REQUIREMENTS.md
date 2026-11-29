@@ -78,6 +78,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 - F14d. Card follow-ups: a finished card takes a follow-up question, whose answer is appended to that card, so a card becomes a short thread.
   - A card body that holds `</card>`, or a follow-up that holds `</followup>`, stays inside its block of the follow-up prompt (issue #131). `#followup-in-block`
 - F14e. Summarise (issue #30): on demand, live or on a saved session, distil the whole conversation into one Summary card kept with the note; summarising again updates it in place.
+  - Live Summarise is off while a sent summary waits for its card or researches, also when it fails at the start, and a close frees it for the next window (issue #144). `#summarise-free`
 - F15. Show live transcript (collapsible).
 - F16. Session history: transcripts and surfaced items reviewable afterwards, stored as app-managed local markdown files. Agents never write to the user's notes or other files (read-only sources).
   - The saved note keeps a card's last completed answer while a follow-up or re-summarise runs, and after one is cancelled. `#card-settled-note`
@@ -107,6 +108,8 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Closing still finishes if speech teardown hangs, after the quit deadline: the note is saved and released, and the window can open again (issue #140). `#close-deadline`
   - Closing with **Wait** stops waiting for speech teardown at the same deadline, so the finishing overlay waits only for the cards. `#close-wait-deadline`
   - A question or summary that has no card yet counts as an agent task at the close, and Stop and Close stops it. A card that belongs to a closed recording never enters the next one. `#close-awaited-cards`
+  - A question, right-click action or summary that has no card yet when the agent process crashes, or is replaced after an authentication change, shows as a failed card with the reason. Failed questions and summaries show in the order sent; a failed action shows under its line. `#lost-requests-fail`
+  - The close stops the agent of each card that still researches, because that card can land nowhere. `#close-cancels-research`
   - When the final save fails, the note is kept as a recovery copy outside the session folder, and a window close says where it is. `#close-save-recovery`
   - Quitting (⌘Q) saves the same tail — echo-delayed microphone text and finals emitted while the engines stop — before exiting. `#quit-saves-tail-finals`
   - Quitting still exits if speech teardown hangs, after a deadline, and saves the note first. `#quit-deadline`

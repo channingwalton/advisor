@@ -13,11 +13,15 @@ final class RecordingSidecarChild {
         .appendingPathComponent("advisor-sidecar-child-\(UUID().uuidString)")
 
     /// A manager over `store` that launches this child as its sidecar.
-    func manager(store: TranscriptStore) -> SidecarManager {
+    func manager(
+        store: TranscriptStore,
+        loadConfig: @escaping () -> AdvisorConfig = { AdvisorConfig() },
+        readKey: @escaping (Keychain.Key) -> String? = { _ in nil }
+    ) -> SidecarManager {
         SidecarManager(
             store: store,
-            loadConfig: { AdvisorConfig() },
-            readKey: { _ in nil },
+            loadConfig: loadConfig,
+            readKey: readKey,
             launchProcess: { [unowned self] process in try self.launch(process) },
             environment: [:]
         )
