@@ -105,6 +105,9 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Save finals emitted while speech engines finish, retaining note ownership until the final save. `#close-speech-finals`
   - Retire the old generation only after saving; late old results cannot enter a reopened session. `#close-generation-isolation`
   - Closing still finishes if speech teardown hangs, after the quit deadline: the note is saved and released, and the window can open again (issue #140). `#close-deadline`
+  - Closing with **Wait** stops waiting for speech teardown at the same deadline, so the finishing overlay waits only for the cards. `#close-wait-deadline`
+  - A question or summary that has no card yet counts as an agent task at the close, and Stop and Close stops it. A card that belongs to a closed recording never enters the next one. `#close-awaited-cards`
+  - When the final save fails, the note is kept as a recovery copy outside the session folder, and a window close says where it is. `#close-save-recovery`
   - Quitting (⌘Q) saves the same tail — echo-delayed microphone text and finals emitted while the engines stop — before exiting. `#quit-saves-tail-finals`
   - Quitting still exits if speech teardown hangs, after a deadline, and saves the note first. `#quit-deadline`
 

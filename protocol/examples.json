@@ -53,6 +53,7 @@
       },
       {
         "type": "summarise_live",
+        "id": "E5F6A7B8-C9D0-4E1F-2A3B-4C5D6E7F8A9B",
         "cardId": "k7p2-9",
         "transcript": "them: Has anyone looked at Cedar's rate limits?\nme: I think it is 100 a second."
       },
@@ -117,6 +118,7 @@
       {
         "type": "card",
         "id": "k7p2-7",
+        "request": "C3D4E5F6-A7B8-4C9D-0E1F-2A3B4C5D6E7F",
         "trigger": "6A1D9E4B-3C2F-4E8A-B7D5-9F0C1A2B3D4E",
         "kind": "answer",
         "title": "Cedar's rate limits",
@@ -139,6 +141,7 @@
     ],
     "optional": {
       "card": [
+        "request",
         "trigger"
       ],
       "card_update": [

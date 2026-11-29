@@ -45,6 +45,15 @@ enum SessionArchive {
             .appendingPathComponent("Advisor/sessions", isDirectory: true)
     }
 
+    /// Where a note goes when its final save fails at the close —
+    /// `~/Library/Application Support/Advisor/Recovered`. Outside the session
+    /// folder, which is the place that failed.
+    static var recoveryDirectory: URL {
+        FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Advisor/Recovered", isDirectory: true)
+    }
+
     /// Resolve a configured `sessionDir` (issue #16) to a directory URL: the
     /// `defaultDirectory` when blank, else that absolute path. Pure, for
     /// testability — `directory` feeds it the live config value.

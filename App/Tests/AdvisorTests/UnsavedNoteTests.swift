@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+
+@testable import Advisor
+
+// A final save that fails at the close (code review 2026-11-29): the store is
+// cleared next, so the content would be lost. The writer keeps a recovery copy,
+// and a window close reports it; ⌘Q only logs it, as no alert can outlive the exit.
+
+/// A session folder and a recovery folder under one temporary root.
+private struct Folders {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("advisor-unsaved-\(UUID())")
+    var sessions: URL { root.appendingPathComponent("sessions", isDirectory: true) }
+    var recovery: URL { root.appendingPathComponent("Recovered", isDirectory: true) }
+
+    /// Put a file where the session folder was, so that every save fails, as
+    /// when the folder's volume goes away.
+    func breakSessions() throws {
+        try FileManager.default.removeItem(at: sessions)
+        try Data().write(to: sessions)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+private let line = "Said before the volume went away"
+
+@MainActor
+private func say(_ store: TranscriptStore) {
+    store.utterances = [Utterance(time: Date(), source: .them, text: line, latencyMs: 0)]
+}
+
+@MainActor
+@Test func req_close_save_recovery() throws {
+    let folders = Folders()
+    defer { folders.remove() }
+    let store = TranscriptStore()
+    let writer = SessionWriter(store: store, resolveDirectory: { folders.sessions })
+    writer.start()
+    let note = try #require(writer.currentFileURL)
+    say(store)
+    try folders.breakSessions()
+
+    let unsaved = try #require(writer.saveFinal(recoveringInto: folders.recovery))
+
+    #expect(unsaved.note == note)
+    #expect(!unsaved.reason.isEmpty)
+    let copy = try #require(unsaved.copy)
+    #expect(copy == folders.recovery.appendingPathComponent(note.lastPathComponent))
+    #expect(try String(contentsOf: copy, encoding: .utf8).contains(line))
+}
+
+@MainActor
+@Test func aSavedNoteKeepsNoRecoveryCopy() throws {
+    let folders = Folders()
+    defer { folders.remove() }
+    let store = TranscriptStore()
+    let writer = SessionWriter(store: store, resolveDirectory: { folders.sessions })
+    writer.start()
+    let note = try #require(writer.currentFileURL)
+    say(store)
+
+    #expect(writer.saveFinal(recoveringInto: folders.recovery) == nil)
+    #expect(try String(contentsOf: note, encoding: .utf8).contains(line))
+    #expect(!FileManager.default.fileExists(atPath: folders.recovery.path))
+}
+
+@MainActor
+@Test func aRecoveryCopyThatFailsTooIsReported() throws {
+    let folders = Folders()
+    defer { folders.remove() }
+    let store = TranscriptStore()
+    let writer = SessionWriter(store: store, resolveDirectory: { folders.sessions })
+    writer.start()
+    say(store)
+    try folders.breakSessions()
+
+    // The recovery folder is under the broken session folder, so it fails too.
+    let unsaved = try #require(writer.saveFinal(recoveringInto: folders.sessions.appendingPathComponent("Recovered")))
+
+    #expect(unsaved.copy == nil)
+}
+
+@MainActor
+@Test func req_close_save_recovery_report() async throws {
+    let folders = Folders()
+    defer { folders.remove() }
+    var reported: [UnsavedNote] = []
+    let services = AppServices(
+        resolveDirectory: { folders.sessions }, recoveryDirectory: folders.recovery,
+        reportUnsaved: { reported.append($0) })
+    services.writer.start()
+    say(services.store)
+    try folders.breakSessions()
+
+    await services.releaseRecording().value
+
+    #expect(reported.count == 1)
+    let copy = try #require(reported.first?.copy)
+    #expect(try String(contentsOf: copy, encoding: .utf8).contains(line))
+    #expect(services.store.utterances.isEmpty)
+    #expect(services.writer.currentFileURL == nil)
+}
+
+/// ⌘Q: the close inside `shutdown` keeps the copy and reports nothing, and so
+/// does `finishQuit` when `shutdown` was cut off at its deadline.
+@MainActor
+@Test func quitKeepsARecoveryCopyAndReportsNothing() async throws {
+    for cutOff in [false, true] {
+        let folders = Folders()
+        defer { folders.remove() }
+        var reported: [UnsavedNote] = []
+        let services = AppServices(
+            resolveDirectory: { folders.sessions }, recoveryDirectory: folders.recovery,
+            reportUnsaved: { reported.append($0) })
+        services.writer.start()
+        let name = try #require(services.writer.currentFileURL?.lastPathComponent)
+        say(services.store)
+        try folders.breakSessions()
+
+        if !cutOff { await services.shutdown() }
+        services.finishQuit()
+
+        #expect(reported.isEmpty, "cut off: \(cutOff)")
+        let copy = folders.recovery.appendingPathComponent(name)
+        #expect(try String(contentsOf: copy, encoding: .utf8).contains(line), "cut off: \(cutOff)")
+    }
+}

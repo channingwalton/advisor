@@ -93,9 +93,9 @@ struct TranscriptView: View {
         // wait for them or stop them before closing (issue #7).
         .background(
             WindowCloseGuard(
-                agentsInFlight: { store.cards.contains { $0.isResearching } },
+                agentsInFlight: { services.agentsInFlight },
                 isFinishing: { finishing },
-                terminate: terminateAgents,
+                terminate: services.stopAgents,
                 waitForIdle: waitForAgentsThenClose
             )
         )
@@ -298,7 +298,7 @@ struct TranscriptView: View {
                 Text("Finishing agent tasks…")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
-                Button("Stop now", action: terminateAgents)
+                Button("Stop now", action: services.stopAgents)
                     .buttonStyle(.bordered)
                     .focusEffectDisabled()
             }
@@ -732,23 +732,17 @@ struct TranscriptView: View {
         return end
     }
 
-    /// Cancel every in-flight agent for this session and mark each cancelled so
-    /// the final note write reflects it. The shared sidecar keeps running for the
-    /// Sessions browser — only this session's tasks stop. ("Stop and Close".)
-    private func terminateAgents() {
-        for idx in store.cards.indices where store.cards[idx].isResearching {
-            services.sidecar.sendCancel(store.cards[idx].id)
-            store.cards[idx].cancel()
-        }
-    }
-
     /// Stop recording (so no new agents spawn), cover the window, and close it
     /// once the in-flight agents reach a terminal state — flushing the note
-    /// first. Polls the card states, which update on the main actor as
-    /// `card_update` frames arrive. Closes via SwiftUI's `dismissWindow` so the
+    /// first. Polls `services.agentsInFlight`: the card states, which update on
+    /// the main actor as `card_update` frames arrive, and the requests whose
+    /// card has not come yet. Closes via SwiftUI's `dismissWindow` so the
     /// window's `onDisappear` cleanup actually runs. ("Wait".)
     private func waitForAgentsThenClose() {
-        let end = endSession()
+        endSession()
+        // At most the close deadline: a wedged speech engine must not hold
+        // the overlay (#140). The close task shares this wait.
+        let drain = services.drainRecording()
         // Cover the window and drop the Space monitor: recording has stopped, so
         // a stray Space would otherwise start a fresh session mid-close.
         if let spaceMonitor { NSEvent.removeMonitor(spaceMonitor) }
@@ -770,7 +764,7 @@ struct TranscriptView: View {
             dismissWindow(id: "recording")
         }
         func poll() {
-            if !store.cards.contains(where: { $0.isResearching }) {
+            if !services.agentsInFlight {
                 closeNow()
                 return
             }
@@ -783,7 +777,7 @@ struct TranscriptView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: poll)
         }
         Task { @MainActor in
-            await end.value
+            _ = await drain.value
             poll()
         }
     }

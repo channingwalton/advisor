@@ -63,6 +63,37 @@ enum SessionClose {
     }
 }
 
+/// The alert for a note whose final save failed at a window close (code review
+/// 2026-11-29). It shows after the close task ends, so a reopened window need
+/// not wait for it.
+enum UnsavedNoteAlert {
+    @MainActor
+    static func show(_ unsaved: UnsavedNote) {
+        Task { @MainActor in present(unsaved) }
+    }
+
+    @MainActor
+    private static func present(_ unsaved: UnsavedNote) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "The session note was not saved"
+        let failure = "Advisor could not save \(unsaved.note.lastPathComponent) in "
+            + "\(unsaved.note.deletingLastPathComponent().path): \(unsaved.reason)"
+        guard let copy = unsaved.copy else {
+            alert.informativeText = failure
+                + "\n\nA copy could not be saved either, so the changes since the last save are lost."
+            alert.runModal()
+            return
+        }
+        alert.informativeText = failure + "\n\nA copy of the note is in \(copy.deletingLastPathComponent().path)."
+        alert.addButton(withTitle: "Show in Finder")
+        alert.addButton(withTitle: "OK")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([copy])
+        }
+    }
+}
+
 /// Zero-size helper that guards the recording window's close: when agent tasks
 /// are still in flight it intercepts the close (red button / Cmd-W) and prompts
 /// to wait or stop them, leaving the shared sidecar — and so the Sessions

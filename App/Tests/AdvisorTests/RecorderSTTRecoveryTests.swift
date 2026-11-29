@@ -525,6 +525,41 @@ struct RecordingPersistenceTests {
         #expect(services.recordingCloseTask == nil)
     }
 
+    /// The "Wait" close waits for the recorder before it polls the cards. A
+    /// speech engine that never stops ends that wait at the deadline (code
+    /// review 2026-11-29). The close after it shares the wait, so it saves and
+    /// releases the note without a second deadline.
+    @MainActor
+    @Test func req_close_wait_deadline() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("advisor-close-wait-deadline-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let timeout = Duration.seconds(1)
+        let services = AppServices(resolveDirectory: { root }, closeTimeout: timeout)
+        let harness = try makeHarness(sessionGeneration: 29, store: services.store)
+        services.recorder = harness.recorder
+        services.writer.start()
+        let url = try #require(services.writer.currentFileURL)
+        await startListening(harness)
+        harness.sysEngine.onFinal?("Said before the Wait", 29)
+        #expect(await eventually { !services.store.utterances.isEmpty })
+        harness.micEngine.setStopDelay(nanoseconds: 3_600_000_000_000) // never stops in time
+
+        let start = ContinuousClock.now
+        let stopped = await services.drainRecording().value
+        #expect(!stopped)
+        #expect(ContinuousClock.now - start < .seconds(60))
+        let closing = ContinuousClock.now
+        await services.releaseRecording().value
+
+        #expect(ContinuousClock.now - closing < timeout / 2)
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        #expect(saved.contains("Said before the Wait"))
+        #expect(saved.split(separator: "\n").contains { $0.hasPrefix("ended:") })
+        #expect(services.writer.currentFileURL == nil)
+        #expect(!services.isClosingRecording)
+    }
+
     /// Issue #140: a stop that completes after the close deadline does not end
     /// the session that the reopened window started.
     @MainActor

@@ -191,6 +191,18 @@ final class SidecarManager {
     private var lastSessionContext = ""
     private var lastLanes: Int?
     private var lastAuto: Bool?
+    /// The ids of the requests (a `query`, a new `summarise_live`) whose card
+    /// has not come yet. A card carries its request's id as `request`; a card
+    /// whose request is not here belongs to a closed recording, or to a request
+    /// that Stop and Close gave up, and is refused (code review 2026-11-29).
+    private var awaitedCards: Set<String> = []
+    /// True from a `session_start` until the recording closes. An automatic
+    /// card (no `request`) that comes at another time belongs to a closed
+    /// recording, and is refused.
+    private var acceptsAutomaticCards = false
+
+    /// True while a request waits for its card: agent work, for the close guard.
+    var isAwaitingCards: Bool { !awaitedCards.isEmpty }
 
     init(
         store: TranscriptStore,
@@ -339,6 +351,8 @@ final class SidecarManager {
         process = nil
         spawnedAuth = nil
         documentHandlers.failAll(reason: "sidecar crashed (\(code))")
+        // No card can come for a request that the crashed sidecar held.
+        awaitedCards.removeAll()
         // Genuine crash: the restarted sidecar has no memory of prior card ids, so
         // any still-researching card can never receive its terminal card_update and
         // would spin forever (issue #49). Fail them now — on every crash path
@@ -444,6 +458,8 @@ final class SidecarManager {
         // which made the sidecar's own exit path unreachable).
         if let handle = stdinHandle { writeQueue.async { try? handle.close() } }
         stdinHandle = nil
+        // No card can come for a request that this sidecar held.
+        awaitedCards.removeAll()
         if let process, process.isRunning {
             DispatchQueue.main.asyncAfter(deadline: .now() + exitGrace) {
                 if process.isRunning { process.terminate() }
@@ -461,6 +477,7 @@ final class SidecarManager {
     func sendSessionStart(_ id: String, context: String = "", notes: [EditorialNote] = []) {
         lastSessionId = id
         lastSessionContext = context // replayed verbatim if the sidecar restarts
+        acceptsAutomaticCards = true
         let auth = apiKeyEnv()
         if process == nil || spawnedAuth != auth {
             // A replaced sidecar can't finish the cards it was answering — a
@@ -492,6 +509,21 @@ final class SidecarManager {
         send(["type": "session_end"])
     }
 
+    /// The recording window closed and its store was cleared
+    /// (`AppServices.releaseRecording`). A card for one of its requests, or an
+    /// automatic card of its session, can still be on the way: from now on
+    /// such a card is refused, and cancelled on the sidecar.
+    func closeRecording() {
+        awaitedCards.removeAll()
+        acceptsAutomaticCards = false
+    }
+
+    /// Stop and Close: give up the requests whose card has not come yet, so
+    /// that each such card is refused, and cancelled, when it comes.
+    func abandonAwaitedCards() {
+        awaitedCards.removeAll()
+    }
+
     /// Live edit of the session prompt mid-session. Stored so a sidecar restart
     /// replays the latest text via session_start.
     func sendSessionContext(_ text: String) {
@@ -521,8 +553,19 @@ final class SidecarManager {
         ])
     }
 
-    func sendQuery(_ text: String) {
-        send(["type": "query", "id": UUID().uuidString, "text": text])
+    /// Returns the request id, or nil when the message was not sent.
+    @discardableResult
+    func sendQuery(_ text: String) -> String? {
+        awaitCard { ["type": "query", "id": $0, "text": text] }
+    }
+
+    /// Send a request that opens a card, and await that card under the
+    /// request's id. Returns the id, or nil when the message was not sent.
+    private func awaitCard(_ message: (String) -> [String: Any]) -> String? {
+        let id = UUID().uuidString
+        guard send(message(id)) else { return nil }
+        awaitedCards.insert(id)
+        return id
     }
 
     /// Summarise the live session (issue #30). `transcript` is the whole
@@ -533,9 +576,19 @@ final class SidecarManager {
     /// sidecar is down (no card is coming).
     @discardableResult
     func sendSummariseLive(cardId: String?, transcript: String) -> Bool {
-        var msg: [String: Any] = ["type": "summarise_live", "transcript": transcript]
-        if let cardId { msg["cardId"] = cardId }
-        return send(msg)
+        // A re-summarise updates its card in place, so only a new one awaits a card.
+        guard let cardId else {
+            return awaitCard { ["type": "summarise_live", "id": $0, "transcript": transcript] } != nil
+        }
+        guard send([
+            "type": "summarise_live", "id": UUID().uuidString, "cardId": cardId, "transcript": transcript,
+        ]) else { return false }
+        // Mark the card as the sidecar's first frame will, so the close guard
+        // counts the re-summarise and Stop and Close cancels it from the send.
+        if let idx = store.cards.firstIndex(where: { $0.id == cardId }) {
+            store.cards[idx].apply(body: "…", state: "pending")
+        }
+        return true
     }
 
     /// Pending document-request answer streams, keyed by request id. Registered
@@ -630,15 +683,11 @@ final class SidecarManager {
 
     /// Manual right-click action on selected transcript text. `action` is the
     /// card kind ("answer" | "context" | "factcheck"); `triggerId` anchors the
-    /// resulting card under the utterance the selection came from.
-    func sendAction(_ action: String, text: String, triggerId: String) {
-        send([
-            "type": "query",
-            "id": UUID().uuidString,
-            "text": text,
-            "action": action,
-            "triggerId": triggerId,
-        ])
+    /// resulting card under the utterance the selection came from. Returns the
+    /// request id, or nil when the message was not sent.
+    @discardableResult
+    func sendAction(_ action: String, text: String, triggerId: String) -> String? {
+        awaitCard { ["type": "query", "id": $0, "text": text, "action": action, "triggerId": triggerId] }
     }
 
     func sendAuto(_ enabled: Bool) {
@@ -749,6 +798,11 @@ final class SidecarManager {
         switch type {
         case "card":
             guard let id = obj["id"] as? String else { return }
+            guard acceptsCard(request: obj["request"] as? String) else {
+                appLog.write("[advisor] card \(id) refused: its recording closed")
+                sendCancel(id)
+                return
+            }
             // Anchor the card to the sentence that triggered it, so it sorts
             // into the feed under that line rather than at research-completion
             // time (10–30s later). Fall back to now for query cards / unknown ids.
@@ -788,5 +842,13 @@ final class SidecarManager {
         default:
             break
         }
+    }
+
+    /// Whether a new card belongs to the open recording: it answers a request
+    /// that awaits it (which then stops waiting), or it is an automatic card
+    /// of the current session.
+    private func acceptsCard(request: String?) -> Bool {
+        guard let request else { return acceptsAutomaticCards }
+        return awaitedCards.remove(request) != nil
     }
 }

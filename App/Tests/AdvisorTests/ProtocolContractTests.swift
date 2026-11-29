@@ -63,54 +63,19 @@ private func kind(_ value: Any) -> String {
 }
 
 /// A SidecarManager over a shell child that records its stdin, so what the
-/// manager sends can be read back (as SidecarAuthenticationTests does).
+/// manager sends can be read back.
 @MainActor
 private final class Harness {
     let store = TranscriptStore()
-    private var children: [Process] = []
-    private var outputWriters: [FileHandle] = []
-    private let inputFile = FileManager.default.temporaryDirectory
-        .appendingPathComponent("advisor-protocol-test-\(UUID().uuidString)")
-
-    lazy var manager = SidecarManager(
-        store: store,
-        loadConfig: { AdvisorConfig() },
-        readKey: { _ in nil },
-        launchProcess: { [unowned self] process in
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = [
-                "-c", "while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$ADVISOR_TEST_INPUT\"; done",
-            ]
-            var environment = process.environment ?? [:]
-            environment["ADVISOR_TEST_INPUT"] = self.inputFile.path
-            process.environment = environment
-            // Hold the child's stdout open past its exit, as the auth harness does.
-            let outputPipe = process.standardOutput as! Pipe
-            self.outputWriters.append(
-                FileHandle(
-                    fileDescriptor: dup(outputPipe.fileHandleForWriting.fileDescriptor), closeOnDealloc: true))
-            try process.run()
-            self.children.append(process)
-        },
-        environment: [:]
-    )
+    private let child = RecordingSidecarChild()
+    lazy var manager = child.manager(store: store)
 
     /// The frames the child has recorded so far.
-    func sent() -> [Frame] {
-        guard let data = try? Data(contentsOf: inputFile) else { return [] }
-        return SidecarManager.ndjsonFrames(data).frames.compactMap {
-            try? JSONSerialization.jsonObject(with: $0) as? Frame
-        }
-    }
+    func sent() -> [Frame] { child.sent() }
 
     func close() {
         manager.stop()
-        for child in children {
-            if child.isRunning { child.terminate() }
-            child.waitUntilExit()
-        }
-        for output in outputWriters { try? output.close() }
-        try? FileManager.default.removeItem(at: inputFile)
+        child.close()
     }
 }
 
@@ -257,7 +222,7 @@ private func waitFor(_ predicate: () -> Bool) async -> Bool {
     // joins an example fails here until its check is written.
     let checked: [String: Set<String>] = [
         "hello": ["type", "version"],
-        "card": ["type", "id", "trigger", "kind", "title", "body", "state"],
+        "card": ["type", "id", "request", "trigger", "kind", "title", "body", "state"],
         "card_update": ["type", "id", "body", "state", "activity"],
         "document_answer": ["type", "id", "body", "state"],
     ]
@@ -271,14 +236,22 @@ private func waitFor(_ predicate: () -> Bool) async -> Bool {
     #expect(h.store.cards.isEmpty)
     #expect(h.store.status == before)
 
-    // card: every field onto the new Card, `trigger` anchoring it to its utterance.
+    // card: every field onto the new Card, `trigger` anchoring it to its
+    // utterance and `request` matching it to the request that it answers. A
+    // session is open, so the bare card below, an automatic one, lands too.
+    h.manager.sendSessionStart("0F3B5C2A-7D1E-4F8A-9B6C-2E4D8A1F3C5B")
     let utterance = Utterance(
         time: Date(timeIntervalSince1970: 1_760_821_260), source: .them,
         text: "Has anyone looked at Cedar's rate limits?", latencyMs: 0)
     h.store.utterances = [utterance]
     var card = try examples.sidecarToApp.frame("card")
     card["trigger"] = utterance.id.uuidString
+    let request = try #require(
+        h.manager.sendAction("answer", text: "Cedar's rate limits", triggerId: utterance.id.uuidString))
+    card["request"] = request
+    #expect(h.manager.isAwaitingCards)
     h.manager.handle(type: "card", card)
+    #expect(!h.manager.isAwaitingCards, "the card answered its request")
     let landed = try #require(h.store.cards.first)
     #expect(h.store.cards.count == 1)
     #expect(landed.id == card["id"] as? String)

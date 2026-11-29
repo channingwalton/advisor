@@ -112,7 +112,7 @@ side to it (see *Protocol contract test*). Swift → sidecar:
 {"type":"config","auto":true,"lanes":3,"logTranscriptText":true}
 {"type":"cancel","cardId":"<card or request id>"}
 {"type":"card_reply","cardId":"...","kind":"answer","title":"...","base":"<card's current body>","replyText":"...","transcript":"them: ...\nme: ..."}
-{"type":"summarise_live","cardId":"<existing summary card, on re-summarise>","transcript":"..."}
+{"type":"summarise_live","id":"s2","cardId":"<existing summary card, on re-summarise>","transcript":"..."}
 {"type":"ask_document","id":"d3","question":"...","document":"<the whole saved note>"}
 {"type":"research_document","id":"d4","action":"answer|context|factcheck","text":"<selected passage>","document":"<the whole saved note>"}
 {"type":"reply_document","id":"d5","kind":"answer","title":"...","base":"<card's current body>","replyText":"...","document":"<the whole saved note>"}
@@ -120,13 +120,13 @@ side to it (see *Protocol contract test*). Swift → sidecar:
 {"type":"session_end"}
 ```
 
-`action`/`triggerId` on `query` are set by right-click actions and absent for the Ask box; `config` may carry either field alone.
+`action`/`triggerId` on `query` are set by right-click actions and absent for the Ask box; `config` may carry either field alone. A card that a `query` or a new `summarise_live` opens carries that request's `id` as `request`; an automatic card has none (*A card cannot cross into the next recording*).
 
 Sidecar → Swift:
 
 ```json
 {"type":"hello","version":1}
-{"type":"card","id":"...","trigger":"<utterance uuid>","kind":"answer|context|factcheck|query|summary","title":"...","body":"...","state":"pending|streaming|done|failed|cancelled"}
+{"type":"card","id":"...","request":"<query or summarise_live id>","trigger":"<utterance uuid>","kind":"answer|context|factcheck|query|summary","title":"...","body":"...","state":"pending|streaming|done|failed|cancelled"}
 {"type":"card_update","id":"...","body":"...","state":"pending|streaming|done|failed|cancelled","activity":"Searching the web for “…”"}
 {"type":"document_answer","id":"d3","body":"...","state":"pending|streaming|done|failed|cancelled"}
 ```
@@ -1255,6 +1255,59 @@ it completes, because the writer may hold the next session by then. Late
 results from that recorder carry the old generation and are dropped. Reason:
 before this change, a wedged SpeechAnalyzer held the close task with no limit,
 so a reopened window did not start, and the note was saved only at ⌘Q.
+
+**The Wait close has the deadline too (2026-11-29, code review).** The Wait
+path waited for the recorder with no limit before it polled the cards, so a
+wedged SpeechAnalyzer held the finishing overlay, and the close guard refused
+every other close. Now both paths wait through `AppServices.drainRecording`,
+which waits at most 5 s. The Wait path and the close task share that one
+task, so a wedged engine costs one deadline, not two.
+
+**A card cannot cross into the next recording (2026-11-29, code review).**
+The close guard counted only the cards that research. An Ask whose first
+`card` frame had not come was invisible to it, so the window closed with no
+prompt. If that frame came after the close cleared the store, the app added
+the card. `beginSession` keeps cards (#104), so an answer built from the old
+conversation could be saved into the next note. The race is narrow (one round
+trip over stdio), and opens when the recorder is already stopped.
+
+- A `card` that a `query` or a new `summarise_live` opens carries the
+  request's `id` as `request`. `summarise_live` gained an `id` for this.
+- `SidecarManager` records the requests whose card has not come
+  (`awaitedCards`). `AppServices.agentsInFlight` counts them with the cards
+  that research, for the close guard and the Wait poll.
+- Stop and Close (`AppServices.stopAgents`) gives up the awaited requests. The
+  close gives them up too (`closeRecording`), and stops accepting automatic
+  cards until the next `session_start`.
+- A card for a request that is not awaited, or an automatic card outside a
+  session, is refused, and the app sends `cancel` for it, so its agent stops.
+- A crash or a replaced sidecar clears the awaited requests, because no card
+  can come for them.
+- A summary whose agent cannot start still sends its card, failed
+  (`openSummary`), as a refused query does, so the app does not await it.
+- A re-summarise opens no new card. The app marks the summary card pending
+  at the send, as the sidecar's first frame does, so the close guard counts it
+  and Stop and Close cancels it.
+
+Rejected: a session id on automatic cards. An automatic card is sent only
+while a sidecar session is active, and the sidecar sends it before it
+handles `session_end`. So a stale one can arrive only before the next
+`session_start`, which needs the user to open a window and press Listen.
+Rejected: an acknowledgement frame for `session_end` as a fence. It needs a
+deadline of its own, and it cannot tell the close guard about an Ask.
+
+**A failed final save keeps a recovery copy (2026-11-29, code review).**
+`SessionWriter.write` reported a failure only on the status line, and the
+close then released the note and cleared the store, so a full disk or a
+session folder on a volume that went away lost the content. Now the close and
+`finishQuit` save through `saveFinal`. When the note cannot be written,
+`saveFinal` writes it under its own file name to
+`~/Library/Application Support/Advisor/Recovered`, outside the session
+folder. After a window close, an alert names the folder that failed and the
+copy, with **Show in Finder**, or says that the copy failed too. ⌘Q only logs
+it, because an alert cannot outlive the exit. Rejected: a save panel in place
+of the copy, which loses the content at ⌘Q. Rejected: keep the store when the
+save fails, which carries the old session into the next window.
 
 ## Delete sessions (2026-06-19, issue #8)
 

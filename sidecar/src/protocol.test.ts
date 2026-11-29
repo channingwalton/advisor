@@ -49,7 +49,7 @@ const inbound: Fields<Inbound> = {
     id: "string", kind: "string", title: "string", base: "string", replyText: "string",
     document: "string",
   },
-  summarise_live: { cardId: "string?", transcript: "string" },
+  summarise_live: { id: "string", cardId: "string?", transcript: "string" },
   summarise_document: { id: "string", transcript: "string" },
   session_end: {},
 };
@@ -57,7 +57,10 @@ const inbound: Fields<Inbound> = {
 /// Sidecar → app.
 const outbound: Fields<Outbound> = {
   hello: { version: "number" },
-  card: { id: "string", trigger: "string?", kind: "string", title: "string", body: "string", state: "string" },
+  card: {
+    id: "string", request: "string?", trigger: "string?", kind: "string", title: "string", body: "string",
+    state: "string",
+  },
   card_update: { id: "string", body: "string", state: "string", activity: "string?" },
   document_answer: { id: "string", body: "string", state: "string" },
 };

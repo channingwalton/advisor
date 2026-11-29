@@ -2,7 +2,7 @@ import { Agent, type AgentSessionOptions } from "./agent.js";
 import { AdvisorConfig, effortArg, loadPastSessionsFolder, loadReadableFolders, modelArg } from "./config.js";
 import { cardUpdateFrame, guardedRun, type Frame } from "./guardedRun.js";
 import { buildResearchSystem, escapeTags, sessionContextPrefix, transcriptLine, TranscriptSource } from "./prompts.js";
-import { log, Outbound, type Inbound } from "./protocol.js";
+import { log, Outbound, type CardState, type Inbound } from "./protocol.js";
 
 const CARD_TOOLS = ["WebSearch", "WebFetch", "Read", "Grep", "Glob"];
 
@@ -143,6 +143,7 @@ export interface RunCardDeps {
 /// Answer one card on a pooled lane: open the card, run the task with the
 /// conversation the lane hasn't seen, and stream the answer into the card.
 /// `textSent` is called once, as the card's first text goes to the app.
+/// `request` is the id of the app's request that opened the card, if any.
 export async function runCard(
   lane: Lane,
   kind: "answer" | "context" | "factcheck" | "query",
@@ -150,11 +151,12 @@ export async function runCard(
   task: string,
   triggerId: string | undefined,
   deps: RunCardDeps,
-  textSent?: () => void
+  textSent?: () => void,
+  request?: string
 ): Promise<void> {
   const cardId = deps.nextCardId();
   lane.currentCardId = cardId;
-  deps.send({ type: "card", id: cardId, trigger: triggerId, kind, title, body: "…", state: "pending" });
+  deps.send({ type: "card", id: cardId, request, trigger: triggerId, kind, title, body: "…", state: "pending" });
   const update = cardUpdateFrame(cardId);
   let texted = false;
   const frame: Frame = (body, state, activity) => {
@@ -292,7 +294,7 @@ export class QueryLanes {
 /// question and the reason, so a refused query is never lost without a word.
 export function claimQueryLane(
   queries: QueryLanes,
-  query: Pick<Extract<Inbound, { type: "query" }>, "text" | "action" | "triggerId">,
+  query: Pick<Extract<Inbound, { type: "query" }>, "id" | "text" | "action" | "triggerId">,
   nextCardId: () => string
 ): { lane: Lane } | { refusal: Outbound } {
   let reason = "too many questions in flight — wait for one to finish";
@@ -307,6 +309,7 @@ export function claimQueryLane(
     refusal: {
       type: "card",
       id: nextCardId(),
+      request: query.id,
       trigger: query.triggerId,
       kind: query.action ?? "query",
       title: query.text,
@@ -314,6 +317,30 @@ export function claimQueryLane(
       state: "failed",
     },
   };
+}
+
+/// The lane for a live summary, and the frame that opens its card: a new card
+/// that carries the request's id, or, on a re-summarise, an update of the
+/// existing card. When the lane can't be made, the frame fails the card
+/// instead, so the app does not await a card that never comes (code review
+/// 2026-11-29).
+export function openSummary(
+  make: (name: string) => Lane,
+  msg: Pick<Extract<Inbound, { type: "summarise_live" }>, "id" | "cardId">,
+  nextCardId: () => string
+): { cardId: string; lane?: Lane; frame: Outbound } {
+  const cardId = msg.cardId ?? nextCardId();
+  const frame = (body: string, state: CardState): Outbound =>
+    msg.cardId !== undefined
+      ? { type: "card_update", id: cardId, body, state }
+      : { type: "card", id: cardId, request: msg.id, kind: "summary", title: "Summary", body, state };
+  try {
+    return { cardId, lane: make("summary"), frame: frame("…", "pending") };
+  } catch (err) {
+    const reason = `couldn't start an agent: ${err instanceof Error ? err.message : String(err)}`;
+    log(`summary refused: ${reason}`);
+    return { cardId, frame: frame(`failed: ${reason}`, "failed") };
+  }
 }
 
 /// The research pool: persistent lanes, `research0…`, grown to a size the app

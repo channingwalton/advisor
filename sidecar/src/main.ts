@@ -10,7 +10,7 @@ import { ProcessCardIDs } from "./cardIds.js";
 import { Inbound, log, logSync, send, utteranceLogLine } from "./protocol.js";
 import { handleCancel } from "./cancel.js";
 import { cardUpdateFrame, guardedRun } from "./guardedRun.js";
-import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
+import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, openSummary, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
 import { AutoPipeline } from "./autoPipeline.js";
 import {
   cardKind,
@@ -100,9 +100,10 @@ function runCard(
   title: string,
   task: string,
   triggerId?: string,
-  textSent?: () => void
+  textSent?: () => void,
+  request?: string
 ): Promise<void> {
-  return runCardWith(lane, kind, title, task, triggerId, cardDeps, textSent);
+  return runCardWith(lane, kind, title, task, triggerId, cardDeps, textSent, request);
 }
 
 /// Answer a follow-up typed into an existing card. Runs on a transient one-shot
@@ -233,16 +234,11 @@ const summaryLanes: Lane[] = [];
 /// a new card; a re-summarise passes the existing card id and updates it in place
 /// (card_update), so there is only ever one summary card per session.
 async function runSummariseLive(msg: Extract<Inbound, { type: "summarise_live" }>): Promise<void> {
-  const reusing = msg.cardId !== undefined;
-  const cardId = msg.cardId ?? cardIDs.next();
-  const lane = makeLane("summary");
+  const { cardId, lane, frame } = openSummary(makeLane, msg, () => cardIDs.next());
+  send(frame);
+  if (!lane) return; // the frame failed the card
   lane.currentCardId = cardId;
   summaryLanes.push(lane);
-  if (reusing) {
-    send({ type: "card_update", id: cardId, body: "…", state: "pending" });
-  } else {
-    send({ type: "card", id: cardId, kind: "summary", title: "Summary", body: "…", state: "pending" });
-  }
   try {
     await guardedRun(
       lane.session, cardId, summaryTask(msg.transcript), cardUpdateFrame(cardId),
@@ -328,12 +324,14 @@ function handle(msg: Inbound): void {
           msg.action,
           msg.text,
           researchTask(kind, msg.text, msg.text),
-          msg.triggerId
+          msg.triggerId,
+          undefined,
+          msg.id
         )
           .finally(done)
           .catch(guard("query action"));
       } else {
-        void runCard(lane, "query", msg.text, `Question: ${msg.text}`)
+        void runCard(lane, "query", msg.text, `Question: ${msg.text}`, undefined, undefined, msg.id)
           .finally(done)
           .catch(guard("query"));
       }

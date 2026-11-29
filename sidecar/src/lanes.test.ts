@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TaskResult } from "./agent.js";
 import type { Outbound } from "./protocol.js";
-import { cardLaneOptions, claimQueryLane, LanePool, LiveSession, QueryLanes, runCard, Transcript, type Lane, type RunCardDeps } from "./lanes.js";
+import { cardLaneOptions, claimQueryLane, LanePool, LiveSession, openSummary, QueryLanes, runCard, Transcript, type Lane, type RunCardDeps } from "./lanes.js";
 import { loadPastSessionsFolder, loadReadableFolders, mergeConfig } from "./config.js";
 
 /// A session that records each prompt and answers from a script; `reset()` is
@@ -39,6 +39,45 @@ function deps(transcript: Transcript): RunCardDeps & { sent: Outbound[] } {
 }
 
 const say = (t: Transcript, id: string, text: string) => t.push({ id, source: "them", text, ts: 0 });
+
+// The app matches a card to the request that opened it, so a card for a
+// request of a closed recording is refused there (code review 2026-11-29).
+test("#close-awaited-cards a card opened for a request carries the request's id; an automatic card none", async () => {
+  const d = deps(new Transcript());
+  await runCard(scriptedLane([]), "query", "Cedar", "Question: what is Cedar?", undefined, d, undefined, "q1");
+  await runCard(scriptedLane([]), "answer", "owner", "Answer: who owns it?", "u1", d);
+  const opened = d.sent.filter((m) => m.type === "card");
+  assert.deepEqual(opened.map((m) => m.request), ["q1", undefined]);
+});
+
+test("#close-awaited-cards a summary opens its card with the request's id, or updates its card on a re-summarise", () => {
+  const lane = scriptedLane([]);
+  const opened = openSummary(() => lane, { id: "s1" }, () => "c4");
+  assert.deepEqual(opened, {
+    cardId: "c4", lane,
+    frame: { type: "card", id: "c4", request: "s1", kind: "summary", title: "Summary", body: "…", state: "pending" },
+  });
+  assert.deepEqual(openSummary(() => lane, { id: "s2", cardId: "c4" }, () => "c5"), {
+    cardId: "c4", lane, frame: { type: "card_update", id: "c4", body: "…", state: "pending" },
+  });
+});
+
+// The app awaits the card of a new summary, so a lane that can't be made must
+// still send it, failed, or the close waits for it (code review 2026-11-29).
+test("#close-awaited-cards a summary whose agent can't start fails its card", () => {
+  const broken = () => { throw new Error("no agent"); };
+  assert.deepEqual(openSummary(broken, { id: "s1" }, () => "c4"), {
+    cardId: "c4",
+    frame: {
+      type: "card", id: "c4", request: "s1", kind: "summary", title: "Summary",
+      body: "failed: couldn't start an agent: no agent", state: "failed",
+    },
+  });
+  assert.deepEqual(openSummary(broken, { id: "s2", cardId: "c4" }, () => "c5"), {
+    cardId: "c4",
+    frame: { type: "card_update", id: "c4", body: "failed: couldn't start an agent: no agent", state: "failed" },
+  });
+});
 
 test("runCard reports a card's first text once, as it is sent", async () => {
   const t = new Transcript();
@@ -553,10 +592,11 @@ test("#query-busy a query past the cap gets a failed card that holds it", () => 
   queries.take();
   queries.take();
   queries.take();
-  const claim = claimQueryLane(queries, { text: "a selected line", action: "factcheck", triggerId: "u1" }, () => "c9");
+  const claim = claimQueryLane(
+    queries, { id: "q9", text: "a selected line", action: "factcheck", triggerId: "u1" }, () => "c9");
   assert.deepEqual(claim, {
     refusal: {
-      type: "card", id: "c9", trigger: "u1", kind: "factcheck", title: "a selected line",
+      type: "card", id: "c9", request: "q9", trigger: "u1", kind: "factcheck", title: "a selected line",
       body: "failed: too many questions in flight — wait for one to finish", state: "failed",
     },
   });
@@ -569,12 +609,12 @@ test("#query-busy a query whose extra lane can't be made gets a failed card with
     if (name !== "query0") throw new Error("no agent");
     return first;
   });
-  const claimed = claimQueryLane(queries, { text: "first" }, () => "c1");
+  const claimed = claimQueryLane(queries, { id: "q1", text: "first" }, () => "c1");
   assert.deepEqual(claimed, { lane: first });
-  const refused = claimQueryLane(queries, { text: "second" }, () => "c2");
+  const refused = claimQueryLane(queries, { id: "q2", text: "second" }, () => "c2");
   assert.ok("refusal" in refused);
   assert.deepEqual(refused.refusal, {
-    type: "card", id: "c2", trigger: undefined, kind: "query", title: "second",
+    type: "card", id: "c2", request: "q2", trigger: undefined, kind: "query", title: "second",
     body: "failed: couldn't start an agent: no agent", state: "failed",
   });
   assert.deepEqual(queries.all, [first], "no lane added");

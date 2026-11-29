@@ -81,7 +81,8 @@ export type Inbound =
   // delta) and produces a single "summary" card. `cardId` is set on re-summarise
   // to the existing summary card, so the sidecar updates it in place rather than
   // emitting a second card; absent the first time. Streamed back as card/card_update.
-  | { type: "summarise_live"; cardId?: string; transcript: string }
+  // `id` names the request: a new summary card carries it as `request`.
+  | { type: "summarise_live"; id: string; cardId?: string; transcript: string }
   // Summarise a saved past transcript (the history browser). Self-contained like
   // ask_document; streamed back as document_answer on the request id.
   | { type: "summarise_document"; id: string; transcript: string }
@@ -94,6 +95,10 @@ export type Outbound =
   | {
       type: "card";
       id: string;
+      // The `id` of the `query` or `summarise_live` that opened this card, so
+      // the app can match the card to its request and refuse one for a
+      // request of a closed recording. Absent for automatic cards.
+      request?: string;
       // Utterance id this card answers, so the app anchors it under that
       // sentence rather than at research-completion time. Absent for user queries.
       trigger?: string;

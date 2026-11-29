@@ -185,15 +185,42 @@ final class SessionWriter {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Render the note with cards embedded inline in the conversation (the same
-    /// format the window shows). See `SessionMarkdown.inline`.
-    private func write() {
-        debounce.written()
-        guard let fileURL, let started else { return }
-        let md = SessionMarkdown.inline(
+    /// The last save before the writer lets go of its note (the close, ⌘Q).
+    /// When the note cannot be written, the note goes into `recovery` under its
+    /// own file name instead: the store is cleared next, so its content would
+    /// be lost (code review 2026-11-29). Nil when the note was saved, or when
+    /// there is no note.
+    func saveFinal(recoveringInto recovery: URL) -> UnsavedNote? {
+        pendingWrite?.cancel()
+        guard let fileURL, let error = write(), let markdown = render() else { return nil }
+        let reason = error.localizedDescription
+        let copy = recovery.appendingPathComponent(fileURL.lastPathComponent)
+        do {
+            try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+            try markdown.write(to: copy, atomically: true, encoding: .utf8)
+        } catch {
+            appLog.write("[advisor] session note recovery copy failed: \(error)")
+            return UnsavedNote(note: fileURL, reason: reason, copy: nil)
+        }
+        appLog.write("[advisor] session note kept as a recovery copy: \(copy.path)")
+        return UnsavedNote(note: fileURL, reason: reason, copy: copy)
+    }
+
+    /// The note with cards embedded inline in the conversation (the same
+    /// format the window shows), or nil with no note. See `SessionMarkdown.inline`.
+    private func render() -> String? {
+        guard let started else { return nil }
+        return SessionMarkdown.inline(
             utterances: store.utterances, cards: store.cards, notes: store.notes,
             started: started, ended: ended,
             context: context, name: name, tags: tags)
+    }
+
+    /// Write the note, and return the error when the write failed.
+    @discardableResult
+    private func write() -> Error? {
+        debounce.written()
+        guard let fileURL, let md = render() else { return nil }
         do {
             try md.write(to: fileURL, atomically: true, encoding: .utf8)
         } catch {
@@ -203,7 +230,7 @@ final class SessionWriter {
             // the on-disk note updated.
             store.status = "⚠️ session note not saved: \(error.localizedDescription)"
             appLog.write("[advisor] session note write failed: \(error)")
-            return
+            return error
         }
         // A live rename only reaches the Sessions browser once the note it titles
         // is rewritten — post now that the new name is on disk, so its sidebar
@@ -212,5 +239,14 @@ final class SessionWriter {
             browserRefreshPending = false
             NotificationCenter.default.post(name: .advisorSessionsChanged, object: nil)
         }
+        return nil
     }
+}
+
+/// A final save that failed: the note that it should have written, why, and
+/// the recovery copy (nil when that write failed too).
+struct UnsavedNote: Equatable {
+    let note: URL
+    let reason: String
+    let copy: URL?
 }
