@@ -695,7 +695,28 @@ form counts as unusable, because Swift's dictionary merges them.
   values that the app cannot know. Residual, as before this change: a file
   that decodes as a whole is not checked against the sidecar's read, so a
   trailing comma or two equal `provider` keys can give the sidecar the key of
-  a provider that it does not run.
+  a provider that it does not run. The next entry changes this rule and
+  closes the residual.
+- **The sidecar key's read checks every file** (2026-11-29, issue #151),
+  also one that decodes as a whole, so a file that the sidecar reads in
+  another way gives no key. For a file that the sidecar refuses, the key for
+  its default provider was rejected: `ConfigFile.read` does not tell a
+  refused file from one that the sidecar reads to other values, and for two
+  equal `provider` keys the sidecar does not run its default. So a trailing
+  comma with `authMode` `apiKey` now gives no key, where it gave the
+  Anthropic key: the sidecar runs on the CLI login, and Preferences shows the
+  file as unusable. Each such read writes one line to the app log, because a
+  user with no CLI login sees only the cards fail.
+  - **Every file that Preferences calls unusable gives no key**, also one in
+    which the sidecar runs the file's provider: a repeated key that is not
+    `provider`, at any level, or two top-level keys that differ only in
+    Unicode normal form. Before this change, such a file that decodes as a
+    whole gave the correct key. A narrower check was rejected: it would
+    withhold the key only when Node refuses the file or the file repeats
+    `provider`, and so needs `readsAsTheSidecar` to give its reason. That
+    adds a second rule for the key beside the one that Preferences shows,
+    and the case needs a hand edit, which Preferences already tells the user
+    to correct.
 - **A view that reloads on `advisorConfigChanged` keeps what it shows** when
   the file cannot be used (`loadIfUsable`). The Files tab posts the notice for
   such a file, and the defaults would reset the appearance, the triggers and

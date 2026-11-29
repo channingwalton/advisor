@@ -326,7 +326,12 @@ paste an Anthropic or OpenAI key, to match the provider. Preferences checks the
 key with the provider when you enter it. The key is kept in your macOS
 Keychain, not in `config.json`. Use of the key is billed to that key, not to
 your subscription. A change of authentication, key or provider applies at the
-next recording session.
+next recording session. If a hand edit leaves `config.json` with a syntax
+error (a trailing comma, for example), a repeated key, or text that is not
+UTF-8, the agents use the CLI login and not the key until you correct the file.
+Preferences shows that it cannot use the file, and the app log says why. For a
+syntax error, the agents also use the default for every other setting, so they
+run on Claude even when the file names Codex.
 
 Advisor itself knows nothing about your notes. On Claude, the research agents
 load your own Claude configuration (`~/.claude/CLAUDE.md`), which is where note

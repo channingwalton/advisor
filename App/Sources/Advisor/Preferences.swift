@@ -212,18 +212,26 @@ struct AdvisorConfig: Codable, Equatable {
 
     /// The settings that choose the API key for the sidecar (`provider` and
     /// `authMode`). The key must match the provider that the sidecar runs. A
-    /// file that decodes as a whole gives its settings, as before issue #137.
-    /// A file with a key that does not decode gives the keys that decode, as
-    /// the sidecar merges them, but only when the sidecar reads the file as
-    /// the app does (`ConfigFile.read`). For any other such file the sidecar
-    /// runs on its defaults or on values that the app cannot know, so this
-    /// gives the defaults: no key.
-    static func loadForSidecarKey(from url: URL = fileURL) -> AdvisorConfig {
-        guard let data = try? Data(contentsOf: url) else { return AdvisorConfig() }
-        if let config = try? JSONDecoder().decode(AdvisorConfig.self, from: data) { return config }
-        // The bytes that passed the check are the bytes that are decoded.
-        guard case .object(_, let checked) = ConfigFile.read(at: url) else { return AdvisorConfig() }
-        return lenient(checked) ?? AdvisorConfig()
+    /// file that the sidecar reads as the app does (`ConfigFile.read`) gives
+    /// the keys that decode, as the sidecar merges them. For any other file
+    /// the sidecar runs on its defaults or on values that the app cannot
+    /// know, so this gives the defaults: no key. That is so also for a file
+    /// that decodes as a whole, such as one with a trailing comma (issue #151).
+    /// `log` gets one line for such a file: a user on API-key auth with no CLI
+    /// login then sees each card fail, and the line says why.
+    static func loadForSidecarKey(
+        from url: URL = fileURL, log: (String) -> Void = { appLog.write($0) }
+    ) -> AdvisorConfig {
+        switch ConfigFile.read(at: url) {
+        case .missing:
+            return AdvisorConfig()
+        case .unusable:
+            log("config.json cannot be read, or the sidecar reads it in another way, so the sidecar uses the CLI login")
+            return AdvisorConfig()
+        case .object(_, let checked):
+            // The bytes that passed the check are the bytes that are decoded.
+            return lenient(checked) ?? AdvisorConfig()
+        }
     }
 
     /// Write this config to `url`; false when the write failed.

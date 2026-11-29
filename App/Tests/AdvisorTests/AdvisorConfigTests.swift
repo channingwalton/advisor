@@ -665,9 +665,42 @@ private func canonical(_ json: Any) throws -> Data {
     #expect(try key(#"{"provider":"codex","authMode":"apiKey","allowMcpActions":"true",}"#) == ["claude", "subscription"])
     #expect(try key(#"{"provider":"claude","provider":"codex","authMode":"apiKey","model":5}"#) == ["claude", "subscription"])
     #expect(try key(#"{"provider":"codex","authMode":"apiKey""#) == ["claude", "subscription"])
-    // As before issue #137: a trailing comma in a file that decodes. The
-    // sidecar runs its default provider, and the key for it still arrives.
-    #expect(try key(#"{"authMode":"apiKey",}"#) == ["claude", "apiKey"])
+    // A file that decodes as a whole is checked too (issue #151). Swift's
+    // decoder reads each of these, and the sidecar reads them in another way:
+    // it refuses a trailing comma and runs its default provider, and it keeps
+    // the last of two equal keys. No key, also where both sides run `claude`.
+    #expect(try key(#"{"provider":"codex","authMode":"apiKey",}"#) == ["claude", "subscription"])
+    #expect(try key(#"{"authMode":"apiKey",}"#) == ["claude", "subscription"])
+    #expect(try key(#"{"provider":"claude","authMode":"apiKey","provider":"codex"}"#) == ["claude", "subscription"])
+    #expect(try key(#"{"provider":"codex","authMode":"apiKey","provider":"claude"}"#) == ["claude", "subscription"])
+    // On purpose (2026-11-29): no key also where the sidecar runs the file's
+    // provider, here for a repeated key that is not `provider`. Every file that
+    // Preferences calls unusable gives no key.
+    #expect(try key(#"{"provider":"codex","authMode":"apiKey","model":"a","model":"b"}"#) == ["claude", "subscription"])
+}
+
+// A user on API-key auth with no CLI login sees cards fail when the key is
+// withheld, so the log says why (issue #151).
+@Test func theSidecarKeyReadLogsAFileThatItCannotUse() throws {
+    let (dir, file) = tempConfigFile()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let lines = { (body: String?) -> [String] in
+        if let body { try Data(body.utf8).write(to: file) }
+        var lines: [String] = []
+        _ = AdvisorConfig.loadForSidecarKey(from: file, log: { lines.append($0) })
+        return lines
+    }
+    #expect(try lines(nil).isEmpty, "no file")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    #expect(try lines(#"{"provider":"codex","authMode":"apiKey"}"#).isEmpty)
+    #expect(try lines(#"{"authMode":"apiKey","allowMcpActions":"true"}"#).isEmpty)
+    for body in [#"{"authMode":"apiKey",}"#, #"{"provider":"claude","provider":"codex"}"#, #"{"authMode":"apiKey""#, "[]"] {
+        #expect(try lines(body).count == 1, "\(body)")
+    }
+    // A path that cannot be read as a file.
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+    #expect(try lines(nil).count == 1, "a folder at the path")
 }
 
 // The sidecar merges each trigger flag, so the reader keeps the flags that
