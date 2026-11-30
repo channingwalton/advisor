@@ -70,7 +70,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
-**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
+**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
@@ -151,7 +151,7 @@ The placeholder-then-stream pattern keeps the card visible early. Until 2026-10-
 
 ## Error handling
 
-- **Sidecar crash** → in-flight cards fail and pending document requests fail; supervised restart with backoff and session replay (above); the status line shows the crash and each attempt; until the next spawn, a write that fails after the crash and a message dropped while no sidecar runs do not replace the crash status; once the budget is spent it asks the user to stop and start listening again. Inside the sidecar, a stray rejection or exception is logged rather than killing the process.
+- **Sidecar crash** → in-flight cards fail and pending document requests fail; supervised restart with backoff and session replay (above); the status line shows the crash and each attempt; until the next spawn, a write that fails after the crash and a message dropped while no sidecar runs do not replace the crash status; once the budget is spent it asks the user to press Stop, then Resume, which starts a new sidecar in the same session. Inside the sidecar, a stray rejection or exception is logged rather than killing the process.
 - **Apple STT result-stream failure** (for example a Speech helper disconnect, `NSCocoaErrorDomain` 4099) → the status line shows recovery, audio sources drain before both speech engines restart, then sources resume; simultaneous mic/system failures coalesce, and a failure during that restart stops listening with the error.
 - **Lost microphone or system-audio stream** (a device change, a capture-session error, a ScreenCaptureKit stop) → only that source starts again, up to three times a minute; past that, the status line keeps a warning and the session continues. See *A lost capture source starts again*.
 - **Agent failure or timeout** → the card flips to `failed` with the reason, never silently; a failed pooled lane is reset and replays the conversation on its next card; a failed classify is re-fed (bounded), and a classifier that starts again gets the recent conversation as context.
@@ -4392,6 +4392,55 @@ old status. A mutation that drops every write failure, one that removes the
 flag check, and one that keeps the flag after a stop each failed a test. Not
 seen in the running app: the faults need a crash with frames in the queue,
 or a line spoken after a crash.
+
+## Resume starts a sidecar that is down (2026-11-30, issue #160)
+
+Decision: Resume on a stopped session starts the sidecar again when none
+runs. `resumeRecording` calls `SidecarManager.restartIfDown`. That method
+acts only when no sidecar runs and a session is live (`lastSessionId`). It
+resets the restart budget, then calls `restart`, which sends the lanes, the
+auto setting and `session_start` again, as a backoff restart does.
+
+Reason: when the restart attempts were spent, the status line said "stop and
+start listening again". Before, Resume started only the audio, into the same
+session. No code path started the sidecar again, except a new session from
+the idle state and a relaunch. So the session continued with no cards, and
+questions were lost. A Resume that starts the sidecar keeps the session, its
+note and its transcript.
+
+Details:
+
+- The budget is fresh, because the user asked for the restart. A sidecar
+  that crashes again after Resume gets five more attempts.
+- In the backoff after a crash, Resume starts the sidecar at once. The spawn
+  changes the generation, so the restart that the backoff scheduled does
+  nothing.
+- While a sidecar runs, Resume does not touch it.
+- The status now says "press Stop, then Resume". It names the two
+  controls, because in the stopped state the button says Resume, not Listen.
+
+Rejected: a change of the status text only, to name a step that works, such
+as closing the window and starting a new session. The user would lose the
+session.
+
+Accepted limits:
+
+- The new sidecar knows only the conversation after the restart, as after a
+  backoff restart. Utterances are not sent again (see *SidecarManager*), and
+  notes are not sent again either (#162).
+- The status line keeps "restart attempts exhausted" until another status
+  replaces it. When the audio starts, the recorder sets its own status.
+
+Verified: in `SidecarAuthenticationTests`, a test spends the budget in a
+crash loop, calls `restartIfDown`, and checks that a new child gets the lanes,
+the auto setting and `session_start` with the same session id and context.
+It then crashes that child and checks for "restarting (1/5)". A second test
+checks that the call starts no sidecar while one runs, before a session, or
+after a stop. Three mutations each failed a test: no budget reset, no check
+for a live session, and no check for a running sidecar. In the running app,
+the user stopped the sidecar six times in a minute (`pkill -P` on the app's
+`dist/main.js` child), then pressed Stop and Resume. A new sidecar started,
+and a question got its card.
 
 ## Revisit as it grows
 

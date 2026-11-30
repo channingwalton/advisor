@@ -25,6 +25,11 @@ three times in a minute, the status line shows a warning and the session
 continues with the source that still works. If the microphone has gone, press
 **Stop**, choose another input, then press **Resume**.
 
+If the agent process that writes the cards stops, Advisor starts it again and
+the status line says so. If it still fails after five restarts, the status
+line asks you to press **Stop**, then **Resume**. The session continues, but
+the new agent process knows only the conversation after the restart.
+
 The recording window and the Sessions detail show the same feed: the
 conversation as plain text, with the time of each paragraph in the margin, and
 cards and notes in place on a faint fill. A past session reads as it did live.

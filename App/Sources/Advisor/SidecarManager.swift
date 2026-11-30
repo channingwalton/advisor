@@ -431,7 +431,7 @@ final class SidecarManager {
     private func scheduleRestart(reason: String) {
         downAfterFailure = true
         guard restartAttempts < maxRestarts else {
-            store.status = "\(reason) — restart attempts exhausted; stop and start listening again"
+            store.status = "\(reason) — restart attempts exhausted; press Stop, then Resume"
             return
         }
         restartAttempts += 1
@@ -453,6 +453,17 @@ final class SidecarManager {
         if let lastLanes { sendLanes(lastLanes) }
         if let lastAuto { sendAuto(lastAuto) }
         if let lastSessionId { sendSessionStartFrame(lastSessionId, context: lastSessionContext) }
+    }
+
+    /// Resume on a stopped session (issue #160): a sidecar that is down after
+    /// a crash or a failed spawn starts again now, with a fresh restart
+    /// budget, and gets the session again. This is what "restart attempts
+    /// exhausted; press Stop, then Resume" asks the user to do. In the
+    /// backoff, the new spawn makes the scheduled restart stale.
+    func restartIfDown() {
+        guard process == nil, lastSessionId != nil else { return }
+        restartAttempts = 0
+        restart()
     }
 
     @MainActor

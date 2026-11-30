@@ -423,7 +423,7 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     try #require(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
     h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "still talking", latencyMs: 0))
     h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "and again", latencyMs: 0))
-    #expect(h.store.status == "sidecar crashed (7) — restart attempts exhausted; stop and start listening again")
+    #expect(h.store.status == "sidecar crashed (7) — restart attempts exhausted; press Stop, then Resume")
 }
 
 /// With no crash status, a dropped message sets the status as before: before
@@ -467,7 +467,55 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     #expect(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
     #expect(h.children.count == 6, "the first spawn plus five restarts: \(h.children.count)")
     #expect(h.store.status.contains("sidecar crashed (7)"))
-    #expect(h.store.status.contains("stop and start listening again"))
+    #expect(h.store.status.contains("press Stop, then Resume"))
+}
+
+/// When the restarts are spent, the status asks the user to stop and start
+/// listening again. Resume does what it asks: a new sidecar starts, gets the
+/// session again, and has a fresh restart budget (issue #160).
+@MainActor
+@Test func req_sidecar_crash_resumeAfterTheLastRestartStartsTheSidecarAgain() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.start()
+    h.manager.sendLanes(2)
+    h.manager.sendAuto(true)
+    h.manager.sendSessionStart("s1", context: "the context")
+    #expect(await waitFor(seconds: 5) { h.messageTypes(0).last == "session_start" })
+    h.childScript = "exit 7" // each restart dies at once
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
+    let resumed = h.children.count
+    h.childScript = AuthHarness.childScript
+
+    h.manager.restartIfDown()
+
+    try #require(h.children.count == resumed + 1)
+    #expect(await waitFor(seconds: 5) { h.messageTypes(resumed).contains("session_start") })
+    #expect(h.messageTypes(resumed) == ["config", "config", "session_start"], "\(h.messageTypes(resumed))")
+    let start = h.messages(resumed).last { $0["type"] as? String == "session_start" }
+    #expect(start?["sessionId"] as? String == "s1")
+    #expect(start?["context"] as? String == "the context")
+    // A fresh budget: the next crash is restart 1 again, not "exhausted".
+    h.children[resumed].terminate()
+    #expect(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") }, "\(h.store.status)")
+}
+
+/// Resume starts a sidecar only for a live session whose sidecar is down: not
+/// while one runs, and not before a session or after a stop (issue #160).
+@MainActor
+@Test func req_sidecar_crash_resumeStartsNoSidecarWhenOneRunsOrNoSessionIsLive() throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.restartIfDown()
+    #expect(h.children.isEmpty, "no session yet")
+    h.manager.start()
+    h.manager.sendSessionStart("s1")
+    h.manager.restartIfDown()
+    #expect(h.children.count == 1, "a sidecar runs")
+    h.manager.stop()
+    h.manager.restartIfDown()
+    #expect(h.children.count == 1, "the stop ended the session")
 }
 
 @MainActor

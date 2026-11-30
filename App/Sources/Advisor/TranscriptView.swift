@@ -593,8 +593,11 @@ struct TranscriptView: View {
     /// so the timer continues from where it froze, then restart audio into the
     /// same session (no generation bump, so existing utterances are kept; no new
     /// `session_start`/note). The frozen-timer state holds until audio is live.
+    /// A sidecar that is down after a failure starts again, with the same
+    /// session (issue #160).
     private func resumeRecording() {
         guard let recorder, !services.isClosingRecording else { return }
+        services.sidecar.restartIfDown()
         recordingControl.resume(recorder: recorder,
             device: selectedDevice, captureSystem: captureSystem)
     }
