@@ -28,7 +28,10 @@ continues with the source that still works. If the microphone has gone, press
 If the agent process that writes the cards stops, Advisor starts it again and
 the status line says so. If it still fails after five restarts, the status
 line asks you to press **Stop**, then **Resume**. The session continues, but
-the new agent process knows only the conversation after the restart.
+the new agent process knows only the conversation after the restart. A
+question, a right-click action or a summary that you send while the agent
+process does not run shows as a failed card that says "sidecar not running".
+Send it again when the agent process runs.
 
 The recording window and the Sessions detail show the same feed: the
 conversation as plain text, with the time of each paragraph in the margin, and
@@ -66,8 +69,9 @@ controls then lose their labels.
   answers come at the same time. When too many are in progress (normally
   three), or a question cannot start, it shows as a failed card with your
   question and the reason, so that you can ask it again later. The same
-  happens when the agent process crashes, or restarts for an authentication
-  change, before the answer starts.
+  happens when the agent process is not running when you send the question,
+  and when it crashes, or restarts for an authentication change, before the
+  answer starts.
 - **Note** (⇧⌘N) opens a box for your own context, such as a name that the
   audio misheard, or what "the migration" means. It shows as a green **Note**
   card at this point in the conversation, and the assistant reads it as part of

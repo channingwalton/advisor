@@ -442,6 +442,104 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     #expect(h.store.status == "sidecar not running — message dropped")
 }
 
+// A request sent while no sidecar runs (issue #161). Before, it was lost with
+// no sign: the Ask box cleared, and the status line hid "message dropped", or
+// after a crash, `send` set no status. Now it shows as a failed card with the
+// reason, as a request that a crash loses does, and the crash status stays.
+
+/// The failed card for a request that no sidecar took.
+private let notRunning = "failed: sidecar not running"
+
+@MainActor
+@Test func req_lost_requests_fail_queryAfterACrash() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no restart in the test: no sidecar runs after the crash
+    h.manager.start()
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+    let crashStatus = h.store.status
+
+    #expect(h.manager.sendQuery("What is Cedar?") == nil, "not sent")
+
+    #expect(!h.manager.isAwaitingCards, "no card can come for it")
+    #expect(h.store.cards.count == 1, "\(h.store.cards)")
+    let failed = try #require(h.store.cards.first)
+    #expect(failed.kind == "query")
+    #expect(failed.title == "What is Cedar?")
+    #expect(failed.state == "failed")
+    #expect(failed.body == notRunning)
+    #expect(h.store.status == crashStatus)
+}
+
+@MainActor
+@Test func req_lost_requests_fail_actionAfterTheLastRestart() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.childScript = "exit 7" // dies at once, every time
+    h.manager.start()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
+    let line = Utterance(
+        time: Date(timeIntervalSinceNow: -60), source: .them, text: "It takes 100 a second.", latencyMs: 0)
+    h.store.utterances = [line]
+
+    #expect(h.manager.sendAction("factcheck", text: "100 a second", triggerId: line.id.uuidString) == nil)
+
+    #expect(!h.manager.isAwaitingCards)
+    #expect(h.store.cards.count == 1, "\(h.store.cards)")
+    let failed = try #require(h.store.cards.first)
+    #expect(failed.kind == "factcheck")
+    #expect(failed.title == "100 a second")
+    #expect(failed.triggerId == line.id.uuidString)
+    #expect(failed.created == line.time, "the card shows under its line")
+    #expect(failed.state == "failed")
+    #expect(failed.body == notRunning)
+    #expect(h.store.status == "sidecar crashed (7) — restart attempts exhausted; press Stop, then Resume")
+}
+
+@MainActor
+@Test func req_lost_requests_fail_summaryAfterACrash() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no restart in the test: no sidecar runs after the crash
+    h.manager.start()
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+
+    #expect(!h.manager.sendSummariseLive(cardId: nil, transcript: "them: Cedar is the billing rewrite."))
+
+    #expect(!h.manager.isAwaitingSummary, "Summarise is free again")
+    #expect(h.store.cards.count == 1, "\(h.store.cards)")
+    let failed = try #require(h.store.cards.first)
+    #expect(failed.kind == "summary")
+    #expect(failed.title == "Summary")
+    #expect(failed.state == "failed")
+    #expect(failed.body == notRunning)
+}
+
+/// A re-summarise updates the summary card in place, so it opens no card. The
+/// summary stays, with a line that says why it was not updated, as for a
+/// re-summarise that the sidecar fails.
+@MainActor
+@Test func req_lost_requests_fail_resummariseAfterACrash() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no restart in the test: no sidecar runs after the crash
+    h.manager.start()
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+    var summary = Card(id: "c1", created: Date(), kind: "summary", title: "Summary", body: "…", state: "pending")
+    summary.apply(body: "The call settled on Cedar.", state: "done")
+    h.store.cards = [summary]
+
+    #expect(!h.manager.sendSummariseLive(cardId: "c1", transcript: "them: Cedar is the billing rewrite."))
+
+    #expect(h.store.cards.count == 1, "\(h.store.cards)")
+    let card = try #require(h.store.cards.first)
+    #expect(card.state == "failed")
+    #expect(card.body == "The call settled on Cedar.\n\n*Couldn't update the summary: sidecar not running*")
+}
+
 /// The other side of issue #150: while the sidecar runs, a write failure is
 /// the only sign of the fault, so it shows.
 @MainActor

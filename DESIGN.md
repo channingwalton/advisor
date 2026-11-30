@@ -70,7 +70,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
-**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
+**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
@@ -4372,7 +4372,8 @@ Accepted limits:
 - A question, a right-click action or a summary that is not sent gives no
   visible sign, with or without a crash: the Ask box clears, and the status
   line hides "message dropped". After a crash, the crash status at least
-  shows that no sidecar runs. This is as before.
+  shows that no sidecar runs. This is as before. (Superseded 2026-11-30: see
+  *A request sent while no sidecar runs fails visibly*.)
 - Other code that sets the status, such as capture recovery and the session
   writer, can still replace the crash status. A dropped message does not
   bring it back.
@@ -4441,6 +4442,67 @@ for a live session, and no check for a running sidecar. In the running app,
 the user stopped the sidecar six times in a minute (`pkill -P` on the app's
 `dist/main.js` child), then pressed Stop and Resume. A new sidecar started,
 and a question got its card.
+
+## A request sent while no sidecar runs fails visibly (2026-11-30, issue #161)
+
+Decision: a question, a right-click action or a new summary that `send`
+cannot send, because no sidecar runs, opens a failed card at once.
+`awaitCard` opens the same card as `failAwaitedCards` (`openFailedCard`): the
+request's kind, its title (the question, the selected text or "Summary"),
+its trigger line, the state "failed" and the body "failed: sidecar not
+running". A re-summarise opens no card, so `sendSummariseLive` fails the
+summary card, as the sidecar does for a re-summarise that cannot run. The
+card keeps the summary, with the line "*Couldn't update the summary: sidecar
+not running*".
+
+Reason: no sidecar runs in the backoff after a crash (1 to 8 s), after a
+failed spawn, after the restart attempts are spent, and after a stop. Before,
+a request sent then was lost with no sign. The Ask box cleared. `send` set
+"sidecar not running — message dropped", which the status line hides, and
+after a crash it set no status (#150). The guide already said that a question
+that cannot start shows as a failed card with the reason. A failed card
+shows the question, so the user can send it again. It needs no status text,
+so the crash status stays.
+
+Details:
+
+- The reason names the sidecar, as the other reasons do ("sidecar crashed
+  (n)", "sidecar stopped"). It does not repeat the crash status: the status
+  line says why no sidecar runs and what to do.
+- `sendQuery` and `sendAction` still return nil, and `sendSummariseLive`
+  false, when the message was not sent. No view reads the result now.
+  Summarise follows `AppServices.summaryInFlight` (#144), and a failed card
+  neither awaits nor researches, so Summarise is on again at once.
+- The Ask box still clears at the send, because the failed card holds the
+  question. A follow-up typed into a card is not sent, and its text stays in
+  the box (#124). That path is unchanged.
+- With no crash before it, `send` still sets "sidecar not running — message
+  dropped". The status line hides it, as before.
+
+Rejected: a status text that the status line shows, for example "message
+dropped" with one of the words that `shouldShowStatus` looks for. It would
+replace the crash status, which #150 keeps. It would also not say which
+request was lost, and the next status would replace it.
+
+Rejected: the question stays in the Ask box, as a follow-up stays in its
+card. The Ask box closes at the send, and the guide says that a question
+that cannot start shows as a failed card.
+
+Accepted limits:
+
+- A failed card is not sent again when a sidecar runs again. The user sends
+  the request again.
+- The Sessions browser's requests on a saved session are not part of this
+  change. They report a sidecar that is down in that window.
+
+Verified: in `SidecarAuthenticationTests`, four tests crash the child and
+keep the sidecar down, in the backoff or after the last restart. They send a
+question, a right-click action, a new summary and a re-summarise. Before the
+fix, the first three opened no card, and the re-summarise left the summary
+card as it was. After it, each one shows its failed card with the reason, no
+request awaits a card, the action's card is under its line, and the crash
+status stays. Not seen in the running app: the fault needs a request sent in
+the seconds after a crash, or after the last restart.
 
 ## Revisit as it grows
 

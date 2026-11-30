@@ -403,13 +403,23 @@ final class SidecarManager {
         let lost = awaitedCards
         awaitedCards.removeAll()
         for (id, request) in lost.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-            var frame: [String: Any] = [
-                "id": id, "kind": request.kind, "title": request.title,
-                "body": "failed: \(reason)", "state": "failed",
-            ]
-            if let triggerId = request.triggerId { frame["trigger"] = triggerId }
-            openCard(frame)
+            openFailedCard(id: id, request, reason: reason)
         }
+    }
+
+    /// The reason on the card of a request that was not sent, because no
+    /// sidecar runs (#161).
+    private static let notRunning = "sidecar not running"
+
+    /// Add the failed card of a request that no sidecar can answer, with the
+    /// reason. The card takes the request's id, which no sidecar card has.
+    private func openFailedCard(id: String, _ request: AwaitedCard, reason: String) {
+        var frame: [String: Any] = [
+            "id": id, "kind": request.kind, "title": request.title,
+            "body": "failed: \(reason)", "state": "failed",
+        ]
+        if let triggerId = request.triggerId { frame["trigger"] = triggerId }
+        openCard(frame)
     }
 
     /// A spawn that threw before the process ever ran (issue #63): no
@@ -606,7 +616,8 @@ final class SidecarManager {
         ])
     }
 
-    /// Returns the request id, or nil when the message was not sent.
+    /// Returns the request id, or nil when the message was not sent. A question
+    /// that was not sent shows as a failed card.
     @discardableResult
     func sendQuery(_ text: String) -> String? {
         awaitCard(AwaitedCard(kind: "query", title: text, triggerId: nil)) {
@@ -616,9 +627,14 @@ final class SidecarManager {
 
     /// Send a request that opens `card`, and await that card under the
     /// request's id. Returns the id, or nil when the message was not sent.
+    /// When no sidecar runs, the message is not sent and no card can come, so
+    /// the request shows as a failed card at once, with the reason (#161).
     private func awaitCard(_ card: AwaitedCard, _ message: (String) -> [String: Any]) -> String? {
         let id = UUID().uuidString
-        guard send(message(id)) else { return nil }
+        guard send(message(id)) else {
+            openFailedCard(id: id, card, reason: Self.notRunning)
+            return nil
+        }
         var card = card
         card.sequence = awaitedSequence
         awaitedSequence += 1
@@ -630,8 +646,9 @@ final class SidecarManager {
     /// conversation so far; `cardId` is the existing summary card on a re-summarise
     /// (so the sidecar updates it in place) or nil the first time. The summary
     /// streams back as a `summary`-kind card / card_update. Returns whether the
-    /// message was sent, so the caller can clear its in-flight guard if the
-    /// sidecar is down (no card is coming).
+    /// message was sent. When no sidecar runs, it is not sent: a new summary
+    /// shows as a failed card, and an existing summary card keeps its summary
+    /// with a line that says why it was not updated (#161).
     @discardableResult
     func sendSummariseLive(cardId: String?, transcript: String) -> Bool {
         // A re-summarise updates its card in place, so only a new one awaits a card.
@@ -642,7 +659,13 @@ final class SidecarManager {
         }
         guard send([
             "type": "summarise_live", "id": UUID().uuidString, "cardId": cardId, "transcript": transcript,
-        ]) else { return false }
+        ]) else {
+            // Fail the card as the sidecar fails a re-summarise that cannot run.
+            if let idx = store.cards.firstIndex(where: { $0.id == cardId }) {
+                store.cards[idx].apply(body: "failed: \(Self.notRunning)", state: "failed")
+            }
+            return false
+        }
         // Mark the card as the sidecar's first frame will, so the close guard
         // counts the re-summarise and Stop and Close cancels it from the send.
         if let idx = store.cards.firstIndex(where: { $0.id == cardId }) {
@@ -744,7 +767,8 @@ final class SidecarManager {
     /// Manual right-click action on selected transcript text. `action` is the
     /// card kind ("answer" | "context" | "factcheck"); `triggerId` anchors the
     /// resulting card under the utterance the selection came from. Returns the
-    /// request id, or nil when the message was not sent.
+    /// request id, or nil when the message was not sent. An action that was
+    /// not sent shows as a failed card under that utterance.
     @discardableResult
     func sendAction(_ action: String, text: String, triggerId: String) -> String? {
         awaitCard(AwaitedCard(kind: action, title: text, triggerId: triggerId)) {
