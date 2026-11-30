@@ -46,8 +46,12 @@ private final class AuthHarness {
         environment: environment,
         exitGrace: exitGrace,
         restartDelay: { [unowned self] _ in self.restartDelay },
-        now: { [unowned self] in self.now }
+        now: { [unowned self] in self.now },
+        writeQueue: writeQueue
     )
+    /// The manager's stdin writes. A test holds it to keep a frame in the
+    /// queue until after a crash (issue #150).
+    let writeQueue = DispatchQueue(label: "advisor.test.write")
     /// Fast in tests: the crash path's logic is under test, not its timing.
     var restartDelay: TimeInterval = 0.01
     /// The manager's time. A test moves it, so the healthy-run window does not
@@ -370,6 +374,87 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     let start = h.messages(1).last { $0["type"] as? String == "session_start" }
     #expect(start?["sessionId"] as? String == "s1")
     #expect(start?["context"] as? String == "the context")
+}
+
+/// A frame still in the write queue at a crash is written to the dead sidecar
+/// and fails. That failure must not replace the restart status (issue #150).
+@MainActor
+@Test func req_sidecar_crash_aWriteThatFailsAfterTheCrashKeepsTheRestartStatus() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no restart in the test: the window after the crash stays open
+    h.manager.start()
+    // Hold the write queue, so the frame below is written after the crash.
+    let gate = DispatchSemaphore(value: 0)
+    h.writeQueue.async { gate.wait() }
+    h.manager.sendLanes(2)
+    h.children[0].terminate() // a crash, from the manager's point of view
+    #expect(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+    gate.signal()
+    // The write ran and queued its report for the main actor; let it run.
+    await withCheckedContinuation { done in h.writeQueue.async { done.resume() } }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(h.store.status.contains("restarting (1/5)"), "\(h.store.status)")
+}
+
+/// A line spoken after a crash finds no sidecar and is dropped. The crash
+/// status says that already, and it must stay (found with issue #150).
+@MainActor
+@Test func req_sidecar_crash_aMessageDroppedInTheRestartWindowKeepsTheRestartStatus() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no restart in the test: the window after the crash stays open
+    h.manager.start()
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+    let crashStatus = h.store.status
+    h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "still talking", latencyMs: 0))
+    #expect(h.store.status == crashStatus)
+}
+
+/// When the restarts are spent, the status tells the user what to do. A line
+/// spoken after that must not hide it (found with issue #150).
+@MainActor
+@Test func req_sidecar_crash_aMessageDroppedAfterTheLastRestartKeepsTheInstruction() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.childScript = "exit 7" // dies at once, every time
+    h.manager.start()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
+    h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "still talking", latencyMs: 0))
+    h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "and again", latencyMs: 0))
+    #expect(h.store.status == "sidecar crashed (7) — restart attempts exhausted; stop and start listening again")
+}
+
+/// With no crash status, a dropped message sets the status as before: before
+/// the first start, and after a stop, which ends the crash state.
+@MainActor
+@Test func req_sidecar_crash_aMessageDroppedWithNoCrashShowsTheOldStatus() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "before any start", latencyMs: 0))
+    #expect(h.store.status == "sidecar not running — message dropped")
+    h.childScript = "exit 7"
+    h.manager.start()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restart attempts exhausted") })
+    h.manager.stop()
+    h.manager.sendUtterance(Utterance(time: Date(), source: .them, text: "after a stop", latencyMs: 0))
+    #expect(h.store.status == "sidecar not running — message dropped")
+}
+
+/// The other side of issue #150: while the sidecar runs, a write failure is
+/// the only sign of the fault, so it shows.
+@MainActor
+@Test func req_sidecar_crash_aWriteFailureWhileTheSidecarRunsShows() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    // The child closes its stdin, says so, and stays: a write to it fails.
+    h.childScript = #"exec 0<&-; : > "$ADVISOR_TEST_ENV"; exec sleep 30"#
+    h.manager.start()
+    try #require(await waitFor(seconds: 5) { FileManager.default.fileExists(atPath: h.envFile(0).path) })
+    h.manager.sendLanes(2)
+    #expect(await waitFor(seconds: 5) { h.store.status.contains("sidecar write failed") }, "\(h.store.status)")
+    #expect(h.children[0].isRunning)
 }
 
 @MainActor

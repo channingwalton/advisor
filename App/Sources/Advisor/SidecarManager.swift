@@ -160,8 +160,9 @@ final class SidecarManager {
     private var spawnedAuth: [String: String]?
     private var generation = 0
     /// stdin writes run here, off the main thread: a hung sidecar that stops
-    /// draining its stdin must not block the UI on a full-pipe `write`.
-    private let writeQueue = DispatchQueue(label: "advisor.sidecar.write")
+    /// draining its stdin must not block the UI on a full-pipe `write`. A test
+    /// gives its own queue, so it can hold a write until after a crash (#150).
+    private let writeQueue: DispatchQueue
 
     // Crash recovery: a crashed sidecar leaves listening alive but mute (no
     // cards, no query). Restart with backoff and replay the session context the
@@ -171,6 +172,10 @@ final class SidecarManager {
     // no flag: it bumps the generation, which every crash, spawn-failure and
     // backoff callback checks first.
     private var restartAttempts = 0
+    /// True from a crash or a failed spawn until the next spawn or a stop. The
+    /// crash status then says why no sidecar runs and, once the restarts are
+    /// spent, what to do, so a dropped message does not replace it (#150).
+    private var downAfterFailure = false
     /// How long a sidecar gets to leave on its own after its stdin closes
     /// before it is terminated (see discardProcess).
     private let exitGrace: TimeInterval
@@ -230,9 +235,11 @@ final class SidecarManager {
         exitGrace: TimeInterval = 2,
         healthyRunSeconds: TimeInterval = 60,
         restartDelay: @escaping (Int) -> TimeInterval = SidecarManager.defaultRestartDelay,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        writeQueue: DispatchQueue = DispatchQueue(label: "advisor.sidecar.write")
     ) {
         self.store = store
+        self.writeQueue = writeQueue
         self.loadConfig = loadConfig
         self.readKey = readKey
         self.launchProcess = launchProcess
@@ -344,6 +351,7 @@ final class SidecarManager {
         do {
             try launchProcess(p)
             process = p
+            downAfterFailure = false
             stdinHandle = inPipe.fileHandleForWriting
             spawnedAuth = auth
             lastSpawn = now()
@@ -421,6 +429,7 @@ final class SidecarManager {
     /// exhaustion. `reason` is the failure prefix for the status line.
     @MainActor
     private func scheduleRestart(reason: String) {
+        downAfterFailure = true
         guard restartAttempts < maxRestarts else {
             store.status = "\(reason) — restart attempts exhausted; stop and start listening again"
             return
@@ -498,6 +507,7 @@ final class SidecarManager {
         }
         process = nil
         spawnedAuth = nil
+        downAfterFailure = false
     }
 
     // MARK: outbound
@@ -776,11 +786,12 @@ final class SidecarManager {
 
     /// Returns whether the message was accepted (sidecar up and JSON encodable).
     /// The write itself happens asynchronously on `writeQueue`; a write failure
-    /// surfaces on the status line rather than in the return value.
+    /// surfaces in the status rather than in the return value, and so does a
+    /// dropped message. After a crash, neither replaces the crash status (#150).
     @discardableResult
     private func send(_ message: [String: Any]) -> Bool {
         guard let stdinHandle else {
-            setStatus("sidecar not running — message dropped")
+            if !downAfterFailure { setStatus("sidecar not running — message dropped") }
             return false
         }
         guard var data = try? JSONSerialization.data(withJSONObject: message) else { return false }
@@ -791,7 +802,10 @@ final class SidecarManager {
                 try stdinHandle.write(contentsOf: data)
             } catch {
                 Task { @MainActor in
-                    guard let self, self.generation == generation else { return }
+                    // A crash leaves the generation as it is until the next
+                    // spawn. A write that fails after the crash is a result of
+                    // it, and must not replace the crash's status (#150).
+                    guard let self, self.generation == generation, self.process != nil else { return }
                     self.store.status = "sidecar write failed: \(error.localizedDescription)"
                 }
             }

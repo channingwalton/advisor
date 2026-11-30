@@ -70,7 +70,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
-**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar surface on the status line. Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
+**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
@@ -151,7 +151,7 @@ The placeholder-then-stream pattern keeps the card visible early. Until 2026-10-
 
 ## Error handling
 
-- **Sidecar crash** → in-flight cards fail and pending document requests fail; supervised restart with backoff and session replay (above); the status line shows the crash and each attempt; once the budget is spent it asks the user to stop and start listening again. Inside the sidecar, a stray rejection or exception is logged rather than killing the process.
+- **Sidecar crash** → in-flight cards fail and pending document requests fail; supervised restart with backoff and session replay (above); the status line shows the crash and each attempt; until the next spawn, a write that fails after the crash and a message dropped while no sidecar runs do not replace the crash status; once the budget is spent it asks the user to stop and start listening again. Inside the sidecar, a stray rejection or exception is logged rather than killing the process.
 - **Apple STT result-stream failure** (for example a Speech helper disconnect, `NSCocoaErrorDomain` 4099) → the status line shows recovery, audio sources drain before both speech engines restart, then sources resume; simultaneous mic/system failures coalesce, and a failure during that restart stops listening with the error.
 - **Lost microphone or system-audio stream** (a device change, a capture-session error, a ScreenCaptureKit stop) → only that source starts again, up to three times a minute; past that, the status line keeps a warning and the session continues. See *A lost capture source starts again*.
 - **Agent failure or timeout** → the card flips to `failed` with the reason, never silently; a failed pooled lane is reset and replays the conversation on its next card; a failed classify is re-fed (bounded), and a classifier that starts again gets the recent conversation as context.
@@ -2646,7 +2646,9 @@ healthy run, and the replay to the new sidecar. The backoff delay and the
 healthy-run threshold are injectable, so the tests take under a second.
 (2026-11-15, issue #149: the time is injectable too. With the real time and a
 0.5 s threshold, a slow CI runner put a crash after the threshold, and the
-budget reset too early in the test.) Commits:
+budget reset too early in the test.) (2026-11-30, issue #150: the write queue
+is injectable too, so a test can hold a frame in it across a crash. See *A
+crash status is not replaced by its results*.) Commits:
 `5fa0507`, `5efbe83`.
 
 **Two files became seven.** `AdvisorApp.swift` (1,200 lines) and
@@ -4331,6 +4333,65 @@ step. The drawn list, selection and detail agreed with the log:
    it, listed the moved notes at their new paths, and selected the first.
 5. A write in the folder that the notes left did not reload the list. A
    write in the third folder did.
+
+## A crash status is not replaced by its results (2026-11-30, issue #150)
+
+Decision: after a sidecar crash or a failed spawn, two results of the crash
+no longer replace the crash status, until the next spawn or a stop:
+
+- **A write that fails after the crash.** `send` writes each frame on
+  `writeQueue`, so a frame queued before the crash can be written to the dead
+  sidecar after the manager handled the crash. That write failed, and
+  "sidecar write failed: …" replaced "restarting (n/5)…". The generation
+  check did not stop it, because the generation changes at a spawn and at a
+  stop, not at a crash. The report now also needs `process != nil`, so a
+  write failure shows only until the manager handles the crash. This was
+  seen in a test (#149). By the same code, it could replace "restart attempts
+  exhausted" and stay, but that case was not seen.
+- **A message dropped while no sidecar runs.** Each spoken line goes to
+  `sendUtterance`, so the first line after a crash replaced the crash status
+  with "sidecar not running — message dropped". The status line hides that
+  text, because it has none of the words that `shouldShowStatus` looks for.
+  So the first spoken line after a crash removed the status line, and after
+  the last restart the user lost "stop and start listening again". Found in
+  the review of the first fix. `downAfterFailure` is true from a crash or a
+  failed spawn until the next spawn or a stop, and `send` then drops the
+  message without a status.
+
+Reason: the crash status says why no sidecar runs and, after the last
+restart, what to do. A write failure or a dropped message after a crash is a
+result of the crash, and adds nothing to it.
+
+Rejected: adding "— message dropped" to the crash status. The status line
+has one line, so the note is cut off after a long status, such as the one
+after the last restart. And each spoken line adds it, so it shows even when
+the user sent nothing.
+
+Accepted limits:
+
+- A question, a right-click action or a summary that is not sent gives no
+  visible sign, with or without a crash: the Ask box clears, and the status
+  line hides "message dropped". After a crash, the crash status at least
+  shows that no sidecar runs. This is as before.
+- Other code that sets the status, such as capture recovery and the session
+  writer, can still replace the crash status. A dropped message does not
+  bring it back.
+- A write that fails after the sidecar exits, but before the manager handles
+  the exit, shows for a moment. The crash status then replaces it.
+- After a successful restart, the status line still shows the crash status
+  until another status replaces it, as before.
+
+Verified: in `SidecarAuthenticationTests`, a test holds the write queue
+across a crash. Before the fix, the status became "sidecar write failed: The
+file couldn’t be saved.", and after it the restart status stays. Two tests
+send a line after a crash, in the restart window and after the last restart.
+Before the fix, each status became "sidecar not running — message dropped".
+Two more tests keep the other side: a write failure shows while the sidecar
+runs, and a message dropped before the first start or after a stop sets the
+old status. A mutation that drops every write failure, one that removes the
+flag check, and one that keeps the flag after a stop each failed a test. Not
+seen in the running app: the faults need a crash with frames in the queue,
+or a line spoken after a crash.
 
 ## Revisit as it grows
 
