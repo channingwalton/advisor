@@ -27,11 +27,12 @@ continues with the source that still works. If the microphone has gone, press
 
 If the agent process that writes the cards stops, Advisor starts it again and
 the status line says so. If it still fails after five restarts, the status
-line asks you to press **Stop**, then **Resume**. The session continues, but
-the new agent process knows only the conversation after the restart. A
-question, a right-click action or a summary that you send while the agent
-process does not run shows as a failed card that says "sidecar not running".
-Send it again when the agent process runs.
+line asks you to press **Stop**, then **Resume**. The session continues. The
+new agent process gets the session's notes again, except the notes that you
+deleted, but it hears only the speech after the restart. A question, a
+right-click action or a summary that you send while the agent process does
+not run shows as a failed card that says "sidecar not running". Send it
+again when the agent process runs.
 
 The recording window and the Sessions detail show the same feed: the
 conversation as plain text, with the time of each paragraph in the margin, and

@@ -70,7 +70,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
-**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
+**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone), and after `session_start` the notes that the session shows (see *A restarted sidecar gets the session's notes*). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
@@ -1583,7 +1583,9 @@ window restyle* and *One feed for both windows*.) Commit: `19382f0`.
 
 The user can add a note at a transcript line, for context that the audio
 missed. It shows as a green **NOTE** card. Notes can be added and deleted, not
-edited. A delete does not take back what the agents already read.
+edited. A delete does not take back what the agents already read. (Since
+2026-11-30, a restarted sidecar gets the notes that the session still shows,
+so not a deleted note: see *A restarted sidecar gets the session's notes*.)
 
 The note goes to the agents in the transcript stream, not on a separate
 channel. The app sends a `note` frame (`SidecarManager.sendNote`), and the
@@ -2920,6 +2922,8 @@ bar, and replaces the modal prompt of the right-click.
   margin time, because a card saved meanwhile shifts the block offsets.
 - **Notes and Asks before Listen.** `TranscriptStore.beginSession` keeps them,
   and `SidecarManager.sendSessionStart` sends each note after `session_start`.
+  (When that spawn fails, the restart sends them since 2026-11-30: see *A
+  restarted sidecar gets the session's notes*.)
   `session_start` no longer aborts a busy query lane: `QueryLanes` retires it
   and gives the session a new lane, `query<n>`, because names key the transcript
   cursors. `session_end` clears the transcript and the session prompt of the
@@ -4428,7 +4432,8 @@ Accepted limits:
 
 - The new sidecar knows only the conversation after the restart, as after a
   backoff restart. Utterances are not sent again (see *SidecarManager*), and
-  notes are not sent again either (#162).
+  notes were not sent again either. (Since #162 the restart sends the notes:
+  see *A restarted sidecar gets the session's notes*.)
 - The status line keeps "restart attempts exhausted" until another status
   replaces it. When the audio starts, the recorder sets its own status.
 
@@ -4503,6 +4508,78 @@ card as it was. After it, each one shows its failed card with the reason, no
 request awaits a card, the action's card is under its line, and the crash
 status stays. Not seen in the running app: the fault needs a request sent in
 the seconds after a crash, or after the last restart.
+
+## A restarted sidecar gets the session's notes (2026-11-30, issue #162)
+
+Decision: when the sidecar restarts during a session, `restart` sends the
+notes that the session shows, after `session_start`, in the order that the
+user added them. This applies to a backoff restart after a crash or a failed
+spawn, and to Resume (`restartIfDown`). The manager reads the notes from
+`TranscriptStore.notes` at the restart.
+
+Reason: a note is context that the user typed on purpose, and a restarted
+sidecar starts with an empty transcript. Before, the notes typed before Listen
+reached the sidecar only when the spawn at Listen worked. When that spawn
+failed, `sendSessionStart` returned before it sent the notes, and the restart
+sent `session_start` with no notes. So no agent read them. A crash later in
+the session lost the notes that the old sidecar had read in the same way, and
+a note added while no sidecar ran was dropped.
+
+Details:
+
+- **Which notes.** The notes in the store: the ones typed before Listen
+  (`beginSession` keeps them), and the ones added during the session. `send`
+  drops a note that is added while no sidecar runs, but the store keeps it,
+  so the next sidecar gets it.
+- **A deleted note is not sent again.** A delete
+  (`TranscriptStore.dismissNote`) removes the note from the store only. The
+  protocol has no delete message, so the old sidecar keeps the note (see
+  *Editorial notes injected into the transcript*). A restarted sidecar starts
+  empty, so it gets only the notes that are still in the store. Listen does
+  the same with a note deleted before Listen, because `beginSession` returns
+  the notes in the store.
+- **When.** Only while a session is live (`lastSessionId`). The Stop button
+  keeps the session live, so a restart while stopped sends the notes.
+  `sendSessionEnd` (at the window close) and `stop()` (at quit) clear the
+  session, so a restart after them sends no `session_start` and no notes.
+  The window shows its notes until the close clears the store. A new session
+  start replaces the session, and the store then holds the notes typed
+  before that Listen.
+- Each note keeps its id, text and time. Utterances are still not sent again
+  (see *SidecarManager*).
+
+Rejected:
+
+- A copy of the notes in the manager, as it keeps `lastSessionContext` (the
+  direction in the issue). The store already holds the session's notes in the
+  order that the user added them, with the deletes applied. A copy needs a
+  call from the view at each delete, so that it stays the same as the store.
+  The manager keeps the context because only the view's draft holds it.
+- Send a deleted note again, so that the new sidecar has the same notes as the
+  old one. The new sidecar does not have the old one's utterances either, and
+  the user took the note out of the session.
+
+Accepted limits:
+
+- Each replayed note schedules a classify on the new sidecar, as a note sent
+  at Listen does. The new sidecar has no record of the subjects that the old
+  one researched, so a note can start an automatic card again, for a subject
+  that already has a card.
+- Before Listen no session is live, so a restart sends no notes. A question
+  asked before Listen, after such a restart, does not read the notes typed
+  before it. Listen sends them.
+
+Verified: four tests in `SidecarAuthenticationTests`
+(`req_notes_after_restart_*`, tag `#notes-after-restart`). A spawn at Listen
+fails once, and the restarted child gets `session_start` and then the note
+typed before Listen. A crash later in the session: the restarted child gets
+the note typed before Listen and the note added during the session, in
+order. A note added in the backoff reaches the child that Resume starts, and
+a deleted note does not. After the session end, a restart sends no notes.
+Before the fix, the first three failed. A mutation that sends the notes
+outside the check for a live session failed the fourth. Not seen in the
+running app: the faults need a failed spawn or a crash with notes in the
+session.
 
 ## Revisit as it grows
 

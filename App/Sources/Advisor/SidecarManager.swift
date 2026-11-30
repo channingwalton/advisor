@@ -168,7 +168,9 @@ final class SidecarManager {
     // cards, no query). Restart with backoff and replay the session context the
     // running conversation depends on. (In-flight utterances at crash time are
     // not replayed — the classifier session is gone; new utterances flow into a
-    // fresh session via the replayed session_start.) A deliberate stop() needs
+    // fresh session via the replayed session_start.) The session's notes are
+    // replayed after session_start, because the user typed them on purpose
+    // (issue #162). A deliberate stop() needs
     // no flag: it bumps the generation, which every crash, spawn-failure and
     // backoff callback checks first.
     private var restartAttempts = 0
@@ -462,7 +464,14 @@ final class SidecarManager {
         // Replay the session context the running conversation depends on.
         if let lastLanes { sendLanes(lastLanes) }
         if let lastAuto { sendAuto(lastAuto) }
-        if let lastSessionId { sendSessionStartFrame(lastSessionId, context: lastSessionContext) }
+        if let lastSessionId {
+            sendSessionStartFrame(lastSessionId, context: lastSessionContext)
+            // The notes that the session shows, in the order that the user
+            // added them (issue #162): the ones typed before Listen, and the
+            // ones added since, also while no sidecar ran. A note that the
+            // user deleted is not in the store, so it is not sent.
+            store.notes.forEach(sendNote)
+        }
     }
 
     /// Resume on a stopped session (issue #160): a sidecar that is down after
@@ -535,7 +544,8 @@ final class SidecarManager {
 
     /// Start a session on the sidecar, which clears its transcript, then send
     /// `notes` — the ones typed before Listen (issue #104) — so the agents read
-    /// them.
+    /// them. When the spawn here fails, the restart sends the session start
+    /// and the store's notes (issue #162).
     func sendSessionStart(_ id: String, context: String = "", notes: [EditorialNote] = []) {
         lastSessionId = id
         lastSessionContext = context // replayed verbatim if the sidecar restarts
@@ -550,7 +560,7 @@ final class SidecarManager {
             failAwaitedCards(reason: "authentication changed — request cancelled")
             restartAttempts = 0
             spawn(auth: auth)
-            guard process != nil else { return } // recovery replays session_start
+            guard process != nil else { return } // recovery replays session_start and the notes
             if let lastLanes { sendLanes(lastLanes) }
             if let lastAuto { sendAuto(lastAuto) }
         }
@@ -607,6 +617,7 @@ final class SidecarManager {
     /// Forward an editorial note (issue #34) into the sidecar's transcript stream,
     /// where the classifier and every research/query lane read it as labelled user
     /// context. Append-only like utterances — a later delete is display-only.
+    /// A restarted sidecar gets the notes that the store still holds (issue #162).
     func sendNote(_ note: EditorialNote) {
         send([
             "type": "note",

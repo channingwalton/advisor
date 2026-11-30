@@ -118,7 +118,8 @@ final class TranscriptStore: ObservableObject {
 
     /// Remove an editorial note (issue #34). The note already consumed by the
     /// agents stays in their context — like a transcript correction, removal is
-    /// display/persistence only, never re-sent to the sidecar.
+    /// display/persistence only, never re-sent to the sidecar. A restarted
+    /// sidecar gets only the notes that are still here (issue #162).
     func dismissNote(_ id: UUID) {
         notes.removeAll { $0.id == id }
     }

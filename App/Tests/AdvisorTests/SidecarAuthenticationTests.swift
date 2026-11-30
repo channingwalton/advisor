@@ -14,6 +14,9 @@ private final class AuthHarness {
     var useDevShell = false
     /// What the fake sidecar runs; the default reads stdin until it closes.
     var childScript = AuthHarness.childScript
+    /// The number of launches that throw before one runs, as a spawn that
+    /// fails does (issue #162). A failed launch adds no child.
+    var failingLaunches = 0
 
     init() throws {
         directory = FileManager.default.temporaryDirectory
@@ -26,6 +29,10 @@ private final class AuthHarness {
         loadConfig: { [unowned self] in self.config },
         readKey: { [unowned self] in self.keys[$0] },
         launchProcess: { [unowned self] process in
+            if self.failingLaunches > 0 {
+                self.failingLaunches -= 1
+                throw CocoaError(.fileNoSuchFile)
+            }
             // Real harmless subprocess: retain production pipes, environment
             // and termination callbacks without Node, providers or Keychain.
             if !self.useDevShell {
@@ -634,4 +641,116 @@ private let notRunning = "failed: sidecar not running"
     h.now += 61 // a healthy run: longer than the 60 s window
     h.children[2].terminate()
     #expect(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+}
+
+// Notes after a restart (issue #162, `#notes-after-restart`). A restarted
+// sidecar gets the notes that the session shows, after `session_start`,
+// because the user typed them on purpose. Utterances are not sent again
+// (DESIGN.md: SidecarManager).
+
+/// The ids of the notes that child `child` received, in order.
+@MainActor
+private func noteIds(_ h: AuthHarness, _ child: Int) -> [String] {
+    h.messages(child).filter { $0["type"] as? String == "note" }.compactMap { $0["id"] as? String }
+}
+
+/// The spawn at Listen fails once. The restart sends the notes typed before
+/// Listen after `session_start`, so the agents read them.
+@MainActor
+@Test func req_notes_after_restart_aFailedSpawnAtListenSendsTheNotesTypedBefore() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.start()
+    h.manager.sendLanes(2)
+    // A note typed before Listen, as `TranscriptView.addNote` adds it.
+    let note = try #require(h.store.addNote("Bob is the CFO", at: Date()))
+    h.manager.sendNote(note)
+    // A login change at Listen replaces the sidecar, and that spawn fails.
+    h.config.authMode = "apiKey"
+    h.keys[.anthropic] = "placeholder-key"
+    h.failingLaunches = 1
+    h.manager.sendSessionStart("s1", context: "the context", notes: h.store.beginSession())
+    #expect(h.children.count == 1, "the spawn at Listen failed")
+
+    #expect(await waitFor(seconds: 5) { h.children.count == 2 })
+    #expect(await waitFor(seconds: 5) { h.messageTypes(1).last == "note" }, "\(h.messageTypes(1))")
+    #expect(h.messageTypes(1) == ["config", "session_start", "note"], "\(h.messageTypes(1))")
+    #expect(noteIds(h, 1) == [note.id.uuidString])
+    let sent = h.messages(1).last
+    #expect(sent?["text"] as? String == "Bob is the CFO")
+    #expect(sent?["ts"] as? Double == note.time.timeIntervalSince1970)
+}
+
+/// A crash later in the session: the restarted sidecar gets every note that
+/// the first one read, typed before Listen and during the session, in order.
+@MainActor
+@Test func req_notes_after_restart_aCrashLaterSendsTheSessionNotesAgain() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.start()
+    h.manager.sendLanes(2)
+    h.manager.sendAuto(true)
+    let before = try #require(h.store.addNote("Bob is the CFO", at: Date()))
+    h.manager.sendNote(before)
+    h.manager.sendSessionStart("s1", context: "the context", notes: h.store.beginSession())
+    let during = try #require(h.store.addNote("the migration is the Q1 one", at: Date()))
+    h.manager.sendNote(during)
+    let both = [before.id.uuidString, during.id.uuidString]
+    #expect(await waitFor(seconds: 5) { noteIds(h, 0).suffix(2) == both[...] })
+
+    h.children[0].terminate() // a crash, from the manager's point of view
+
+    #expect(await waitFor(seconds: 5) { h.children.count == 2 })
+    #expect(await waitFor(seconds: 5) { h.messageTypes(1).count == 5 }, "\(h.messageTypes(1))")
+    #expect(h.messageTypes(1) == ["config", "config", "session_start", "note", "note"], "\(h.messageTypes(1))")
+    #expect(noteIds(h, 1) == both)
+}
+
+/// A note added while no sidecar runs is dropped by the send, but the next
+/// sidecar gets it. A note that the user deleted is not sent again: the user
+/// took it out of the session.
+@MainActor
+@Test func req_notes_after_restart_aNoteAddedWhileDownIsSentButADeletedNoteIsNot() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 30 // no backoff restart in the test: Resume starts the sidecar
+    h.manager.start()
+    let kept = try #require(h.store.addNote("Bob is the CFO", at: Date()))
+    let deleted = try #require(h.store.addNote("Alice is the CFO", at: Date()))
+    h.manager.sendSessionStart("s1", notes: h.store.beginSession())
+    #expect(await waitFor(seconds: 5) { noteIds(h, 0).count == 2 })
+    h.children[0].terminate()
+    try #require(await waitFor(seconds: 5) { h.store.status.contains("restarting (1/5)") })
+
+    let whileDown = try #require(h.store.addNote("the migration is the Q1 one", at: Date()))
+    h.manager.sendNote(whileDown)
+    h.store.dismissNote(deleted.id)
+    h.manager.restartIfDown()
+
+    try #require(h.children.count == 2)
+    #expect(await waitFor(seconds: 5) { noteIds(h, 1).count == 2 }, "\(h.messageTypes(1))")
+    #expect(h.messageTypes(1) == ["session_start", "note", "note"], "\(h.messageTypes(1))")
+    #expect(noteIds(h, 1) == [kept.id.uuidString, whileDown.id.uuidString])
+}
+
+/// After the session ends, a restart starts no session, so it sends no notes,
+/// although the window shows them until it closes.
+@MainActor
+@Test func req_notes_after_restart_noneAfterTheSessionEnds() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.manager.start()
+    h.manager.sendLanes(2)
+    _ = try #require(h.store.addNote("Bob is the CFO", at: Date()))
+    h.manager.sendSessionStart("s1", notes: h.store.beginSession())
+    h.manager.sendSessionEnd()
+    #expect(await waitFor(seconds: 5) { h.messageTypes(0).last == "session_end" })
+
+    h.children[0].terminate()
+
+    #expect(await waitFor(seconds: 5) { h.children.count == 2 })
+    #expect(await waitFor(seconds: 5) { h.messageTypes(1) == ["config"] }, "\(h.messageTypes(1))")
+    // Give a wrong frame the time to arrive.
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(h.messageTypes(1) == ["config"], "\(h.messageTypes(1))")
 }
