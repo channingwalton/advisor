@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The Ask and Note popovers' shared body (issue #104): a title, a line saying
@@ -19,10 +20,8 @@ struct ComposerForm: View {
     let onSubmit: () -> Void
 
     @FocusState private var focused: Bool
-    /// Where the caret goes on opening: the end of the draft. Focusing a field
-    /// otherwise selects all of it, and the first key typed would replace a
-    /// draft kept from a click away.
-    @State private var selection: TextSelection?
+    /// The popover's window, where the field's editor is the first responder.
+    @State private var host = HostWindow()
 
     private var canSubmit: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -45,7 +44,11 @@ struct ComposerForm: View {
                     }
                 }
             }
-            TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+            // No `selection:` binding (issue #164): SwiftUI puts a bound selection
+            // back into the field when the view updates, and the recording window
+            // updates while the user types. A selection that lagged the typing
+            // then moved the caret.
+            TextField(placeholder, text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .lineLimit(1...8)
@@ -67,16 +70,33 @@ struct ComposerForm: View {
         // the popover past its field.
         .frame(width: 340)
         .padding(14)
+        .background(HostWindow.Reader(host: host))
         .onAppear { focused = true }
-        // Once focused, which selects the whole field, put the caret at the end.
+        // Focusing a field selects all of it, and the first key typed would
+        // replace a draft kept from a click away. Once focused, put the caret at
+        // the end, once: AppKit installs the field editor after this change.
         .onChange(of: focused) { _, isFocused in
-            if isFocused { selection = TextSelection(insertionPoint: text.endIndex) }
+            guard isFocused else { return }
+            DispatchQueue.main.async { ComposerCaret.moveToEnd(in: host.window) }
         }
     }
 
     private func submit() {
         guard canSubmit else { return }
         onSubmit()
+    }
+}
+
+/// Puts the caret at the end of a composer's field (issue #164).
+enum ComposerCaret {
+    /// Moves the caret to the end of the text that `window`'s first responder
+    /// edits. False, with nothing changed, when no editable text has the focus
+    /// there.
+    @MainActor @discardableResult
+    static func moveToEnd(in window: NSWindow?) -> Bool {
+        guard let field = window?.firstResponder as? NSTextView, field.isEditable else { return false }
+        field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
+        return true
     }
 }
 
