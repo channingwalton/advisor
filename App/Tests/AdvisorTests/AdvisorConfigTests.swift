@@ -323,8 +323,11 @@ private func canonical(_ json: Any) throws -> Data {
     var window = PreferencesFile(url: file)
     #expect(window.unusable)
     let held = window.saved // the defaults, which the locked controls show
+    // A file that is not a JSON object gives the defaults, as for the
+    // readers (`load`).
+    #expect(held == AdvisorConfig())
     let failedReload = window.reload(keeping: held)
-    #expect(failedReload == nil)
+    #expect(failedReload == AdvisorConfig())
     #expect(try Data(contentsOf: file) == broken)
     // The user corrects the file.
     var fixed = AdvisorConfig()
@@ -459,9 +462,14 @@ private func canonical(_ json: Any) throws -> Data {
     #expect(window.unusable)
     #expect(window.notSaved)
     #expect(try Data(contentsOf: file) == broken)
+    // The reload shows the file's settings as the readers take them, with
+    // the change kept over them.
     let stillBroken = window.reload(keeping: shown)
-    #expect(stillBroken == nil)
+    #expect(stillBroken?.appearance == "dark")
+    let failedAgain = try window.commit(#require(stillBroken))
+    #expect(!failedAgain)
     #expect(window.notSaved)
+    #expect(try Data(contentsOf: file) == broken)
     // The user corrects the file.
     var fixed = AdvisorConfig()
     fixed.appearance = "light"
@@ -478,6 +486,92 @@ private func canonical(_ json: Any) throws -> Data {
     let saved = AdvisorConfig.load(from: file)
     #expect(saved.appearance == "dark")
     #expect(saved.triggerSensitivity == "eager")
+}
+
+// A file with one value that does not decode: the locked window shows the
+// settings that the app uses (`load`), not the defaults, and names the
+// setting that it cannot use. Before, it showed the default session folder
+// while a recording went to the file's (issue #153).
+@Test func preferencesFileShowsTheSettingsInUseForAFileWithABadValue() throws {
+    let (dir, file) = tempConfigFile()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let broken = Data(#"{"sessionDir":"/Notes/Advisor","tags":"work","provider":"codex"}"#.utf8)
+    try broken.write(to: file)
+    var window = PreferencesFile(url: file)
+    #expect(window.unusable)
+    #expect(window.saved == AdvisorConfig.load(from: file))
+    #expect(window.saved.sessionDir == "/Notes/Advisor")
+    #expect(window.saved.provider == "codex")
+    #expect(window.unusableSettings == ["tags"])
+    let notice = try #require(window.notice)
+    #expect(notice.contains("Advisor cannot use these settings in it: tags."))
+    // The window's reload, as at its open: the same settings, and no write.
+    let reloaded = window.reload(keeping: window.saved)
+    let shown = try #require(reloaded)
+    let wrote = window.commit(shown)
+    #expect(shown.sessionDir == "/Notes/Advisor")
+    #expect(!wrote)
+    #expect(!window.notSaved)
+    #expect(try Data(contentsOf: file) == broken)
+    // The user corrects the file: the notice goes, and nothing is written.
+    var fixed = AdvisorConfig()
+    fixed.sessionDir = "/Notes/Advisor"
+    fixed.provider = "codex"
+    fixed.tags = [SavedTag(name: "work", colorHex: "0x3A5CE0")]
+    fixed.save(to: file)
+    let reloadedCorrected = window.reload(keeping: shown)
+    let corrected = try #require(reloadedCorrected)
+    let wroteCorrected = window.commit(corrected)
+    #expect(corrected == fixed)
+    #expect(!wroteCorrected)
+    #expect(!window.unusable)
+    #expect(window.unusableSettings.isEmpty)
+    #expect(window.notice == nil)
+}
+
+// A window that read the file before it broke shows the settings in use at
+// the next reload, not its older copy (issue #153).
+@Test func preferencesFileReloadReplacesAnOlderCopyWhenTheFileBreaks() throws {
+    let (dir, file) = tempConfigFile()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var disk = AdvisorConfig()
+    disk.sessionDir = "/Old"
+    disk.save(to: file)
+    var window = PreferencesFile(url: file)
+    let shown = window.saved
+    try Data(#"{"sessionDir":"/New","allowMcpActions":"yes"}"#.utf8).write(to: file)
+    let reloadedBroken = window.reload(keeping: shown)
+    let reloaded = try #require(reloadedBroken)
+    #expect(window.unusable)
+    #expect(reloaded.sessionDir == "/New")
+    #expect(window.unusableSettings == ["allowMcpActions"])
+}
+
+// The names are the settings that the strict decode refuses: a value of the
+// wrong type, a library with a bad entry, and a trigger flag that is missing
+// or not a boolean (issue #153).
+@Test func loadNamesTheSettingsThatKeepTheirDefault() throws {
+    let (dir, file) = tempConfigFile()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let names = { (body: String) -> [String] in
+        try Data(body.utf8).write(to: file)
+        return AdvisorConfig.loadNamingSkipped(from: file).skipped
+    }
+    #expect(try names(#"{"provider":"codex","sessionDir":"/Notes"}"#).isEmpty)
+    #expect(try names(#"{"triggers":{"question":true}}"#) == ["triggers.context", "triggers.factcheck"])
+    let mixed = #"{"allowMcpActions":"true","triggers":{"question":1,"context":true,"factcheck":true},"contexts":"none","tags":[{"name":5}],"sessionDir":"/Notes"}"#
+    #expect(try Set(names(mixed)) == ["allowMcpActions", "triggers.question", "contexts", "tags"])
+    #expect(AdvisorConfig.loadNamingSkipped(from: file).config.sessionDir == "/Notes")
+    // Each named file is one that the strict decode refuses.
+    guard case .unusable = AdvisorConfig.fileState(at: file) else {
+        Issue.record("the file must stay unusable")
+        return
+    }
+    // A file that is not a JSON object names nothing: every setting is the default.
+    #expect(try names(#"{"sessionDir":"/Notes""#).isEmpty)
+    #expect(try names("[]").isEmpty)
 }
 
 // The provider picker clears the model only for a provider that the user

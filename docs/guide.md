@@ -346,6 +346,9 @@ next recording session. If a hand edit leaves `config.json` with a syntax
 error (a trailing comma, for example), a repeated key, or text that is not
 UTF-8, the agents use the CLI login and not the key until you correct the file.
 Preferences shows that it cannot use the file, and the app log says why. For a
+value of the wrong type, Preferences names the setting, and shows the settings
+that the app uses: the file's, with the default for that setting. They cannot
+be changed until you correct the file and press **Reload**. For a
 syntax error, the agents also use the default for every other setting, so they
 run on Claude even when the file names Codex.
 
