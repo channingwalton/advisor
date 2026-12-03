@@ -34,12 +34,18 @@ struct FeedView: View {
     let actions: FeedActions
 
     static let spacing: CGFloat = 14
+    /// The gap between paragraphs of one transcript run.
+    static let paragraphSpacing: CGFloat = 10
 
     var body: some View {
+        let continuing = Feed.continuingTranscript(items)
         ForEach(items) { item in
             switch item {
             case .transcript(let paragraphs):
                 FeedTranscriptRun(paragraphs: paragraphs, actions: actions)
+                    // A row of one paragraph after another such row (the
+                    // recording window, issue #163) keeps the gap of a run.
+                    .padding(.top, continuing.contains(item.id) ? Self.paragraphSpacing - Self.spacing : 0)
             case .card(let card):
                 FeedCardView(card: card, actions: actions)
                     .padding(.vertical, 6)
@@ -78,7 +84,7 @@ private struct FeedTranscriptRun: View {
     let actions: FeedActions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: FeedView.paragraphSpacing) {
             ForEach(paragraphs) { p in
                 SelectableTranscriptText(
                     text: p.text, toolTip: p.toolTip, actions: actions.transcriptActions,

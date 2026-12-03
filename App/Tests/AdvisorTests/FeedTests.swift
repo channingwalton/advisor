@@ -177,6 +177,40 @@ private func paragraphs(_ item: FeedItem) -> [FeedParagraph] {
     ])
 }
 
+@Test func recordingFeedKeepsEachParagraphAsItsOwnRowWithAStableId() {
+    let a = Utterance(time: at(17, 0, 0), source: .me, text: "One", latencyMs: 0)
+    let b = Utterance(time: at(17, 0, 5), source: .them, text: "Two", latencyMs: 0)
+    let c = Utterance(time: at(17, 0, 6), source: .them, text: "more", latencyMs: 0)
+    let before = Feed.filtered(Feed.live(utterances: [a, b], cards: [], notes: []), hideTranscript: false)
+    let after = Feed.filtered(Feed.live(utterances: [a, b, c], cards: [], notes: []), hideTranscript: false)
+
+    // A new line changes only the row of its own paragraph (issue #163).
+    #expect(before.map(\.id) == ["t-\(a.id.uuidString)", "t-\(b.id.uuidString)"])
+    #expect(after.map(\.id) == before.map(\.id))
+    #expect(after.map { paragraphs($0).map(\.text) } == [["One"], ["Two more"]])
+}
+
+@Test func recordingFeedHidesTranscriptButKeepsCardsAndNotes() {
+    let u = Utterance(time: at(17, 0, 0), source: .me, text: "Line", latencyMs: 0)
+    let card = Card(id: "c", created: u.time, kind: "answer", title: "T", body: "B", state: "done")
+    let note = EditorialNote(id: UUID(), time: u.time, text: "N")
+    let items = Feed.filtered(Feed.live(utterances: [u], cards: [card], notes: [note]), hideTranscript: true)
+
+    #expect(items.map(\.id) == ["n-\(note.id.uuidString)", "c-c"])
+}
+
+@Test func onlyTranscriptRowsAfterATranscriptRowContinueTheRun() {
+    let a = Utterance(time: at(17, 0, 0), source: .me, text: "One", latencyMs: 0)
+    let b = Utterance(time: at(17, 0, 5), source: .me, text: "Two", latencyMs: 0)
+    let c = Utterance(time: at(17, 0, 10), source: .me, text: "Three", latencyMs: 0)
+    let card = Card(id: "c", created: b.time, kind: "answer", title: "T", body: "B", state: "done")
+    let items = Feed.filtered(Feed.live(utterances: [a, b, c], cards: [card], notes: []), hideTranscript: false)
+
+    #expect(items.map(\.id) == ["t-\(a.id.uuidString)", "t-\(b.id.uuidString)", "c-c", "t-\(c.id.uuidString)"])
+    #expect(Feed.continuingTranscript(items) == ["t-\(b.id.uuidString)"])
+    #expect(Feed.continuingTranscript(Feed.grouped(items, hideTranscript: false)).isEmpty)
+}
+
 // MARK: saved feed
 
 @Test func savedFeedMirrorsBlocksWithTimesAndHidesTranscriptHeading() {

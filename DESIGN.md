@@ -4606,7 +4606,8 @@ Rejected:
 
 Related: issue #163 (the transcript goes blank on long transcripts) has the
 same trigger, the update when a line is copied into the body, which rebuilds
-and re-sorts the whole feed. This change does not fix it.
+and re-sorts the whole feed. This change does not fix it: see *Each
+paragraph is its own lazy row (2026-12-03, issue #163)*.
 
 Verified: two tests in `ComposerCaretTests`. Not seen in the running app: the
 fault needs a recording and typing at the moment a line is copied.
@@ -4653,6 +4654,42 @@ Verified: `preferencesFileShowsTheSettingsInUseForAFileWithABadValue`,
 `preferencesFileReloadReplacesAnOlderCopyWhenTheFileBreaks`,
 `loadNamesTheSettingsThatKeepTheirDefault` and
 `folderTagsAfterEditKeepTheTagsThatTheLibraryDoesNotHold`.
+
+## Each paragraph is its own lazy row (2026-12-03, issue #163)
+
+Decision: the recording window's lazy stack shows each transcript paragraph
+as its own row (`Feed.filtered`), with the id of its first line. It no longer
+merges the paragraphs between two cards into one run (`Feed.grouped`). A row
+that follows a transcript row closes the gap above it to the gap between the
+paragraphs of a run (`Feed.continuingTranscript`), so the page looks as
+before. The Sessions detail keeps `Feed.grouped`: its stack is not lazy.
+
+Reason: all the transcript between two cards was one row. With few cards,
+most of a session was one row of hundreds of text views. When a line was
+copied into the body, that row changed, and the lazy stack removed it and did
+not put it back until the next update. So the transcript went blank for
+seconds. A probe in the dev build appended a line every 2.5 s to 600 short
+paragraphs. Before the change, the row's text views went to none after a
+line, and the window drew no transcript for up to 4.3 s (rendered from the
+window's layer every 50 ms). The blank was not a stall: the main thread
+answered again within 1.0 s each time, and `advisor.log` (27 November to 3
+December) has no watchdog stall near a recording. After the change, no frame
+was blank in ten runs, with and without cards and at 3,000 paragraphs, only
+the visible paragraphs had text views (15 or fewer, not 600), and the main
+thread answered within 38 ms.
+
+Rejected:
+
+- Split a long paragraph into rows. A paragraph is a run of lines with no
+  pause over 2 s, and the real sessions in the log have none over 500
+  characters. The probe's paragraphs of 100 unbroken lines next to a card
+  still blank when a new paragraph starts: for 250 to 300 ms in four runs,
+  and for 2.4 s in one. Before the change, one run of that case blanked for
+  250 ms.
+- A plain `VStack`. It lays out the whole session on each line.
+
+Verified: three tests in `FeedTests`, and the probe above, which was removed
+before the commit. Not seen in a real recording.
 
 ## Revisit as it grows
 

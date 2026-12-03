@@ -149,13 +149,12 @@ enum Feed {
     /// `items` for display: adjacent transcript rows merge into one run, so
     /// transcript and cards read as distinct blocks. Hiding the transcript drops
     /// paragraphs and headings but keeps cards and notes — notes are the user's
-    /// own signal, not transcript chatter.
+    /// own signal, not transcript chatter. For a stack that is not lazy (the
+    /// Sessions detail): a lazy stack takes `filtered` instead (issue #163).
     static func grouped(_ items: [FeedItem], hideTranscript: Bool) -> [FeedItem] {
         var out: [FeedItem] = []
-        for item in items {
+        for item in filtered(items, hideTranscript: hideTranscript) {
             switch item {
-            case .transcript where hideTranscript, .heading where hideTranscript:
-                continue
             case .transcript(let ps):
                 if case .transcript(let run) = out.last {
                     out[out.count - 1] = .transcript(run + ps)
@@ -167,6 +166,32 @@ enum Feed {
             }
         }
         return out
+    }
+
+    /// `items` for display with each paragraph kept as its own row, for the
+    /// recording window's lazy stack (issue #163). A merged run is one row: the
+    /// lazy stack lays the whole run out again on each new line, and it dropped
+    /// the row, so the transcript went blank until the next update. Hiding the
+    /// transcript drops paragraphs and headings, as in `grouped`.
+    static func filtered(_ items: [FeedItem], hideTranscript: Bool) -> [FeedItem] {
+        guard hideTranscript else { return items }
+        return items.filter { item in
+            switch item {
+            case .transcript, .heading: false
+            case .card, .note: true
+            }
+        }
+    }
+
+    /// The ids of the transcript rows that follow a transcript row. The feed
+    /// closes the gap above them to the gap between paragraphs of one run, so
+    /// that rows of one paragraph each read as one run (issue #163).
+    static func continuingTranscript(_ items: [FeedItem]) -> Set<String> {
+        var ids = Set<String>()
+        for (previous, item) in zip(items, items.dropFirst()) {
+            if case .transcript = previous, case .transcript = item { ids.insert(item.id) }
+        }
+        return ids
     }
 
     /// `items` (one paragraph per transcript row, as `saved` returns them) with
