@@ -27,6 +27,10 @@ Read the document that matches the task:
   lines, drives automatic cards (`autoPipeline.ts`). `lanes.ts` holds the
   pooled research and query lanes and the one-shot reply, document and summary
   lanes. NDJSON over stdio to the app (`src/protocol.ts`, both directions).
+- `quint/`: a Quint spec of each stateful component, with a check script and
+  a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
+  `*TraceTests.swift` in the app) replay the spec's traces on the real code.
+  See *Spec-first changes* below.
 - `protocol/examples.json`: one example frame for each message type in each
   direction. Both test suites load it (`sidecar/src/protocol.test.ts`,
   `App/Tests/AdvisorTests/ProtocolContractTests.swift`), so a field renamed on
@@ -45,11 +49,13 @@ cd App && sh install.sh                # clean build + install to ~/Applications
 cd App && sh dmg.sh                    # signed + notarised DMG (runs sign.sh; one notary round)
 ```
 
-`mise.toml` defines two more tasks. Run a task with mise (`mise run <task>`),
+`mise.toml` defines more tasks. Run a task with mise (`mise run <task>`),
 or run the commands that the task lists:
 
 - `commit-check`: a clean build and test of both sides, with Swift warnings as
-  errors, as in CI.
+  errors, as in CI, and the Quint checks (`quint-check`, `quint-trace-test`),
+  which need `quint` 0.35+ and `jq`. CI has neither, so it replays the
+  committed traces in its normal test run.
 - `release`: the DMG, the `vVERSION` tag, a push and a GitHub release.
 
 The repo-root `VERSION` file is the single source of truth for the version:
@@ -66,6 +72,22 @@ sidecar on `ubuntu-latest`. Build both sides locally before you commit. The
 `commit-check` task and CI compile Swift with `-warnings-as-errors`, but a
 plain `swift build` does not. So a warning that a plain build accepts fails
 the commit check and CI.
+
+## Spec-first changes
+
+The Quint specs in `quint/` state what the stateful components do, and the
+code follows them. Work spec-first: add the property to the spec and see it go
+red, make the spec pass, and change the code last. Follow *Work spec-first* in
+[quint/README.md](quint/README.md) before you write code when you:
+
+- change what a component with a spec does, or fix a bug in one (the README
+  lists the specs);
+- add a component that holds state, such as a queue, a pool, a lifecycle or a
+  lock;
+- make the code rely on a behaviour of the Claude or Codex CLI.
+
+A plan or an issue for such a change names the spec, and the property that
+goes red first.
 
 ## Verifying UI changes
 

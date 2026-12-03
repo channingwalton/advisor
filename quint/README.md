@@ -1,0 +1,207 @@
+# Quint specs
+
+This folder holds an executable [Quint](https://quint-lang.org) spec of each
+stateful component of Advisor. Each spec models the fields of the code and an
+abstract model of what the component must do, and its invariants say that the
+two agree. Random runs of ten of the specs are replayed on the real code, so
+that a test fails when the code and its spec disagree.
+
+## Run the checks
+
+Tools: Quint 0.35 or later (`quint`), and `jq` for the traces. Run the scripts
+with bash.
+
+| Command | What it does |
+| --- | --- |
+| `bash quint/check.sh` (`mise run quint-check`) | Typecheck every file, run every scenario test, simulate each instance with its invariants and witnesses, and simulate each counterexample instance |
+| `bash quint/generate-traces.sh [SPEC...]` (`mise run quint-traces`) | Write the replay traces from the specs (all of them, or the specs that you name) |
+| `mise run quint-trace-test` | Write the traces, then run only the replay tests |
+| `devtool check` (`mise run commit-check`) | The commit check: it runs `quint-check` first and `quint-trace-test` last |
+
+`check.sh` reads these environment variables:
+
+- `STEPS`: the length of each run (default 30).
+- `SAMPLES`: the number of runs for each instance (default 10000).
+- `SEED`: the random seed (default 1, so that the result does not change from
+  one run to the next). `SEED=random` takes a new seed, and explores new runs.
+- `VERBOSE=1`: print the percentage of runs that reached each witness.
+
+The script fails when an invariant fails, when a scenario test fails, when a
+witness is reached in 0 runs (an action that never fires, or a state that the
+model cannot reach), or when a counterexample instance finds no violation.
+
+CI has no `quint` and no `jq`. It runs the replay tests in its normal
+`swift test` and `npm test`, on the traces that are committed.
+
+## How the replay works
+
+`generate-traces.sh` runs `quint run --mbt` with a fixed seed and writes each
+run in the Informal Trace Format (ITF). With `--mbt`, each state also holds the
+action that made it (`mbt::actionTaken`) and the values that the action picked
+(`mbt::nondetPicks`). The script removes the creation time, so that a file
+changes only when its run changes.
+
+A replay test reads the traces in order. For each state, it calls the same
+operation on the real object, with the picked values. Then it compares the
+private fields of the object, and the value that the call returned, with the
+state of the spec. A test that finds no trace files fails.
+
+```mermaid
+flowchart LR
+  spec["Spec (.qnt)"] -->|quint run --mbt --seed| gen[generate-traces.sh]
+  gen --> traces["Traces (ITF JSON)<br/>sidecar/test/traces/&lt;Spec&gt;<br/>App/Tests/Traces/&lt;Spec&gt;"]
+  traces --> replay["Replay test<br/>*.trace.test.ts<br/>*TraceTests.swift"]
+  code["Real code<br/>(TypeScript, Swift)"] --> replay
+  replay -->|"for each state: call the action,<br/>then compare fields and results"| verdict{Equal?}
+  verdict -->|yes| pass[Pass]
+  verdict -->|no| fail["Fail: names the trace,<br/>the state and the action"]
+```
+
+- TypeScript: the decoder is `sidecar/src/itf.ts`. A test reads a private
+  field as `obj["field"]`. The compiled test in `dist/` finds its traces
+  through `import.meta.url`.
+- Swift: the decoder is `App/Tests/AdvisorTests/Itf.swift`. A test reads a
+  private field through `Mirror(reflecting:)`, with `@testable import Advisor`.
+  It finds its traces through `#filePath`. The traces are outside the test
+  target, so `Package.swift` does not list them.
+- Where a spec models the environment (a clock, a timer, a classifier, an
+  agent), the test plays that part with a fake: for example the AutoPipeline
+  replay replaces `setTimeout`, answers the classifier by hand, and moves the
+  clock by 5 minutes for each `tick`.
+
+Some instances exist only for the replay. Their constants are the constants of
+the code (`AutoPipelineReplay`), or they make a rare state more frequent
+(`StallDetectorReplay`).
+
+## The specs
+
+The replayed specs are marked "yes" in the last column.
+
+| Spec | Source | Abstract model | Main invariants | Replay |
+| --- | --- | --- | --- | --- |
+| AsyncQueue | `sidecar/src/agent.ts` (`AsyncQueue`) | The values pushed and the result of each `next()` call | `fifo`, `noOvertake`, `noValueAndWaiterTogether`, `doneOnlyAfterEnd` | yes |
+| Transcript | `sidecar/src/lanes.ts` (`Transcript`) | The conversation, and the entries that each reader's session has had | `cursorsCountReceived`, `resultsAgree`, `recapAndDeltaCoverAll` | yes |
+| LanePool | `sidecar/src/lanes.ts` (`LanePool`) | The set of lanes that the caller holds | `namesUnique`, `busyIsClaimed`, `shedOnce`, `freeAgrees` | yes |
+| QueryLanes | `sidecar/src/lanes.ts` (`QueryLanes`) | The set of queries in flight | `namesUnique`, `busyIsClaimed`, `shedOnce`, `takeAgrees` | yes |
+| ClassifierSession | `sidecar/src/trigger.ts` (`ClassifierSession`, `classifyOn`) | The session prompt that the agent's conversation holds | `knownContextIsHeld`, `okPassSawContext`, `newConversationHasNoUpdate` | yes |
+| AutoPipeline | `sidecar/src/autoPipeline.ts`, with `Transcript` and the session handlers of `main.ts` | The history of lines: judged, given up or skipped, and the research that started | `noDoubleJudge`, `linesAccounted`, `oneClassifyAtATime`, `queueBounded`, `lanesAgree` | yes |
+| AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult` | no |
+| CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive` | no |
+| CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, and `Card.apply` in `SidecarManager.swift` | The frames that each card sent, and what the app shows | `openFirst`, `terminalIsFinal`, `throttleSpacing`, `cancelWins` | no |
+| WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
+| RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
+| StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `repliedAgrees` | yes |
+| MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall` | no |
+| DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames` | yes |
+| SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`) | The history of each request, and the live session | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noAutomaticCardOutsideASession` | no |
+| RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive` | no |
+
+Each spec's header gives its full scope. Each test file (`<Spec>_test.qnt`)
+follows the unit tests of its component.
+
+### Counterexample instances
+
+These instances must find a violation. `check.sh` fails if one does not.
+
+| Instance | What it removes | Violation |
+| --- | --- | --- |
+| `AutoPipelineUnlocked` | The `classifying` check | Two classify passes overlap, and a line goes to the classifier twice |
+| `MainThreadWatchdogUnlocked` | The `NSLock` | A lost write of `replied` gives a false stall |
+| `RecorderLifecycleUnguarded` | The epoch check | A superseded start turns the microphone on after a stop |
+| `CodexSessionUnlocked` | The `active` check | Two turns run on one thread |
+| `ClassifierSessionLostColdTurn` | The assumption that a lost turn is never the first turn of a conversation | The conversation holds no prompt, but the session thinks that it does |
+| `AgentSessionWarmUp` | The assumption that every interrupted turn ends with a `result` | A warm-up that times out can take the next task's result |
+
+The last two show what goes wrong without a behaviour of the Claude CLI, not
+without a guard in the code. `sidecar/src/agent.interrupt.sdk.test.ts` checks
+that behaviour on the bundled CLI: an interrupted turn ends with a `result`,
+and a first turn that fails or is interrupted stays in the conversation with
+its recap. `AgentSessionWarmUpCli` adds that behaviour to the warm-up overlap
+of a session start, and its invariants hold. If a new CLI fails that test,
+these two instances show the faults that follow.
+
+## What the specs do not cover
+
+- The text of prompts, frames and transcript lines, other than which value a
+  spec needs. Markdown, normalisation and escapes have their own unit tests.
+- Exceptions that the code does not catch, and a session reset that throws.
+- Real time. A clock is a small int that a `tick` action moves. Timers can
+  fire in any order that the spec allows.
+- The memory model of Swift and the order of the main actor's work, other than
+  the steps that each spec names. MainThreadWatchdog models its lock; the
+  other Swift specs assume the main actor.
+- The SDKs and the CLIs themselves (Claude Agent SDK, Codex SDK): the agent
+  specs model them as an environment with stated assumptions.
+- I/O: files, the session writer, NDJSON framing, audio and speech.
+- Performance, and liveness. The checks are bounded random runs
+  (`quint run`), not exhaustive model checking.
+- In the replay, a constant of the code that is large (for example
+  `MAX_RESEARCH_QUEUE = 20`) makes some states hard to reach in a short run.
+  The check instances reach them with small constants, but the replay of
+  AutoPipeline does not reach a full queue.
+
+## Work spec-first
+
+The spec states the behaviour, and the code follows it. A change goes red in
+the spec first, then in the code, and the code changes last.
+
+```mermaid
+flowchart LR
+  prop["1. Find the spec"] --> write["2. Write the property"]
+  write --> check{"check.sh<br/>fails?"}
+  check -->|"no: model the cause"| write
+  check -->|yes| spec["3. Change the spec<br/>until check.sh passes"]
+  spec --> red["4. Replay or unit test<br/>fails on the code"]
+  red --> code["5. Change the code<br/>until it passes"]
+  code --> commit["6. Commit together"]
+```
+
+### Update a spec
+
+Do these steps for a new behaviour and for a bug fix.
+
+1. Find the spec of the component in the table above. If the component holds
+   state and has no spec, add one first (see *Add a spec*).
+2. Write the property: an invariant, a witness or a scenario test that states
+   the intended behaviour. For a bug, the property states what the bug breaks.
+   Run `bash quint/check.sh`, and make sure that it fails. If it passes, the
+   spec does not model the cause yet: add the missing action, or the missing
+   assumption about the environment, until it fails.
+3. Change the spec until `check.sh` passes.
+4. Make a test fail on the current code:
+   - For a replayed spec, write its traces again
+     (`bash quint/generate-traces.sh <Spec>`), and run its replay test. It
+     fails when the traces reach the changed behaviour.
+   - Otherwise, or if the replay passes, write a unit test that fails.
+5. Change the code until the replay and unit tests pass. Run the commit check.
+6. Commit the spec, the traces and the code together.
+
+When a spec seems wrong, find out why before you change it. A spec changes to
+agree with the intended behaviour, not with the current code.
+
+### Assumptions about the CLIs
+
+The specs model the Claude and Codex CLIs as an environment. When the code
+relies on a behaviour of a CLI:
+
+1. State the behaviour as a `const` of the spec, and make the environment
+   actions follow it.
+2. Check the behaviour on the real CLI in a `*.sdk.test.ts`.
+3. Keep an instance without the behaviour as a counterexample in `check.sh`.
+   It shows what goes wrong if a new CLI fails the SDK test.
+
+For example, `INTERRUPT_ENDS_WITH_RESULT` in `AgentSession.qnt` is checked by
+`sidecar/src/agent.interrupt.sdk.test.ts`, and `AgentSessionWarmUp` is its
+counterexample instance.
+
+### Add a spec
+
+1. Write `<Spec>.qnt` and `<Spec>_test.qnt` on the pattern of the others: the
+   fields of the code, an abstract model, and invariants that compare the two.
+2. Give each action a witness.
+3. Model each lock or guard as a `const`, and add an instance without it. That
+   instance must find a violation.
+4. Add the instances to `check.sh`, and a row to the table in *The specs*.
+5. To replay the spec, add its instance to `generate-traces.sh`, and write a
+   `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the pattern of the
+   others.

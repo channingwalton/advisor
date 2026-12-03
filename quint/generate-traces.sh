@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Writes the Quint traces that the trace-replay tests read:
+#   sidecar/test/traces/<Spec>/  (node --test, sidecar/src/*.trace.test.ts)
+#   App/Tests/Traces/<Spec>/     (swift test, App/Tests/AdvisorTests/*TraceTests.swift)
+#
+# Run it after a change to a replayed spec, then run the tests and commit the
+# new traces with the spec. The seed is fixed, so the same spec gives the same
+# traces. `mise run quint-traces` runs this script.
+#
+# Usage: generate-traces.sh [SPEC...]   (no SPEC: every replayed spec)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+TRACES=${TRACES:-20}
+STEPS=${STEPS:-40}
+ONLY=("$@")
+
+# generate FILE MODULE FOLDER [TRACES] [STEPS]
+generate() {
+  local file=$1 main=$2 dir=$3 n=${4:-$TRACES} steps=${5:-$STEPS}
+  if [ ${#ONLY[@]} -gt 0 ] && [[ ! " ${ONLY[*]} " == *" ${file%.qnt} "* ]]; then return; fi
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  quint run "$file" --main="$main" --mbt --seed=1 \
+    --max-steps="$steps" --max-samples="$n" --n-traces="$n" \
+    --out-itf="$dir/trace_{seq}.itf.json" >/dev/null
+  # Remove the creation time, so that a file changes only when its trace does.
+  for f in "$dir"/*.itf.json; do
+    jq -c 'del(."#meta".description, ."#meta".timestamp)' "$f" >"$f.tmp"
+    mv "$f.tmp" "$f"
+  done
+  echo "Wrote $(find "$dir" -name '*.itf.json' | wc -l | tr -d ' ') traces to $dir"
+}
+
+SIDECAR=../sidecar/test/traces
+generate AsyncQueue.qnt AsyncQueueSmall "$SIDECAR/AsyncQueue"
+generate Transcript.qnt TranscriptSmall "$SIDECAR/Transcript"
+generate LanePool.qnt LanePoolSmall "$SIDECAR/LanePool"
+generate QueryLanes.qnt QueryLanesSmall "$SIDECAR/QueryLanes"
+generate ClassifierSession.qnt ClassifierSessionSmall "$SIDECAR/ClassifierSession"
+# AutoPipeline gets more and longer runs: a given-up window needs three
+# failed passes in one session.
+generate AutoPipeline.qnt AutoPipelineReplay "$SIDECAR/AutoPipeline" $((TRACES * 2)) $((STEPS * 3 / 2))
+
+APP=../App/Tests/Traces
+generate WriteDebounce.qnt WriteDebounceSmall "$APP/WriteDebounce"
+generate RestartBudget.qnt RestartBudgetSmall "$APP/RestartBudget"
+generate StallDetector.qnt StallDetectorReplay "$APP/StallDetector"
+generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall "$APP/DocumentRequestHandlers"

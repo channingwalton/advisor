@@ -1,0 +1,204 @@
+// -*- mode: Bluespec; -*-
+/// Scenario tests for AutoPipeline.qnt. They follow
+/// sidecar/src/autoPipeline.test.ts.
+module AutoPipeline_test {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true
+  ).* from "./AutoPipeline"
+
+  /// One classify pass that the classifier answers with `ts`.
+  action pass(ts: List[str]): bool =
+    timerFires.then(classifyEnds(st.nextPass - 1, Triggers(ts)))
+
+  /// A classify still running when Auto cards goes off starts no card.
+  run autoOffDropsRunningClassifyTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.inflight.length() == 1)
+      .then(setAuto(false))
+      .then(classifyEnds(0, Triggers(List("a"))))
+      .expect(ab.dispatched == List() and ab.staleResults == 1)
+
+  /// Research waiting for a lane is dropped when Auto cards goes off, and can come up again.
+  run autoOffDropsQueuedResearchTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .expect(st.busy == List(true, true))
+      .then(utterance)
+      .then(pass(List("d", "e")))
+      .expect(st.queue.length() == 2)
+      .then(setAuto(false))
+      .expect(and {
+        st.queue == List(),
+        not(st.covered.keys().contains("d")),
+        st.covered.keys().contains("b"),
+      })
+
+  /// A classify waiting out the pause is cancelled when Auto cards goes off.
+  run autoOffCancelsTimerTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .expect(st.timerArmed)
+      .then(setAuto(false))
+      .expect(not(st.timerArmed))
+      .then(timerFires.fail())
+
+  /// Turning Auto cards back on classifies only what is said from then on.
+  run autoResumeNewSpeechTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(setAuto(false))
+      .then(utterance)
+      .then(setAuto(true))
+      .expect(st.cursor == 2 and ab.skipped == Set(1, 2))
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.inflight[0].window == List(3))
+
+  /// A classify from before an off-and-on drops its result and keeps the skip.
+  run staleClassifyKeepsSkipTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(setAuto(false))
+      .then(setAuto(true))
+      .then(classifyEnds(0, Triggers(List("a"))))
+      .expect(st.cursor == 1 and ab.judged == List() and ab.dispatched == List())
+
+  /// A failed classify re-feeds its window; a successful one moves past it (#43).
+  run failedClassifyRefeedsTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(classifyEnds(0, Failed))
+      .expect(st.cursor == 0 and st.failStreak == 1)
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.inflight[0].window == List(1, 2))
+      .then(classifyEnds(1, Triggers(List())))
+      .expect(st.cursor == 2 and ab.judged == List(1, 2) and st.failStreak == 0)
+
+  /// A classify still running across a session restart neither starts cards nor moves the cursor.
+  run sessionRestartTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(sessionStart)
+      .then(utterance)
+      .then(classifyEnds(0, Triggers(List("a"))))
+      .expect(st.cursor == 0 and ab.dispatched == List() and st.entries == List(2))
+
+  /// Ending the session drops research still waiting for a lane.
+  run sessionEndDropsQueueTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .then(utterance)
+      .then(pass(List("a")))
+      .expect(st.queue.length() == 1)
+      .then(sessionEnd)
+      .expect(st.queue == List() and not(st.timerArmed))
+
+  /// After three failed classifies the window is given up on (#43).
+  run giveUpAfterThreeFailuresTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(classifyEnds(0, Failed))
+      .then(utterance)
+      .then(timerFires)
+      .then(classifyEnds(1, Failed))
+      .then(utterance)
+      .then(timerFires)
+      .then(classifyEnds(2, Failed))
+      .expect(st.cursor == 3 and ab.givenUp == Set(1, 2, 3) and st.failStreak == 0)
+
+  /// A covered subject makes no second card; its cover expires after the TTL.
+  run coveredSubjectTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(pass(List("a")))
+      .then(utterance)
+      .then(pass(List("a")))
+      .expect(ab.dispatched.length() == 1 and ab.coveredSkips == 1)
+      .then(tick).then(tick).then(tick)
+      .then(utterance)
+      .then(pass(List("e", "a")))
+      .expect(ab.expired == 1 and ab.dispatched.length() == 2 and st.queue == List({ subject: "a", anchor: 3 }))
+
+  /// A line heard while a classify runs makes it run again once it ends.
+  run rerunTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.rerunWanted and st.inflight.length() == 1)
+      .then(classifyEnds(0, Triggers(List())))
+      .expect(st.timerArmed and not(st.rerunWanted) and st.cursor == 1)
+      .then(timerFires)
+      .expect(st.inflight[0].window == List(2))
+
+  /// Research that the queue bound drops is not covered, so it can come up again.
+  run queueOverflowTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .then(utterance)
+      .then(pass(List("d", "e")))
+      .then(utterance)
+      .then(pass(List("a")))
+      .expect(and {
+        ab.overflows == 1,
+        st.queue.length() == 2,
+        not(st.covered.keys().contains("d")),
+      })
+
+  /// A finished research lane takes the next queued research.
+  run laneTakesQueuedResearchTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .then(utterance)
+      .then(pass(List("a")))
+      .then(researchEnds(0))
+      .expect(st.queue == List() and st.researching.get(0).subject == "a")
+}
+
+/// The race that the lock prevents, as a fixed trace.
+module AutoPipelineRace_test {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false
+  ).* from "./AutoPipeline"
+
+  /// A second pass starts while the first runs, from the same cursor, so the
+  /// first line goes to the classifier twice.
+  run doubleJudgeWithoutLockTest =
+    init
+      .then(sessionStart)
+      .then(utterance)
+      .then(timerFires)
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.inflight.length() == 2)
+      .then(classifyEnds(0, Triggers(List())))
+      .then(classifyEnds(1, Triggers(List())))
+      .expect(not(noDoubleJudge))
+}

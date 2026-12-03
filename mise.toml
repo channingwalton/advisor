@@ -4,8 +4,9 @@ run = "mise tasks ls --local --extended"
 
 [tasks.commit-check]
 alias = "cc"
-description = "Clean, build, and test the app and sidecar"
+description = "Clean, build, and test the app and sidecar, and run the Quint checks"
 run = [
+    "mise run quint-check",
     "cd App && sh xcode.sh swift package clean",
     "rm -rf sidecar/dist",
     # Warnings fail the check (tsc has no warnings of its own to promote).
@@ -13,7 +14,28 @@ run = [
     "cd App && sh xcode.sh swift test -Xswiftc -warnings-as-errors",
     "cd sidecar && npm ci --include=dev",
     "cd sidecar && npm run build",
-    "cd sidecar && npm test"
+    "cd sidecar && npm test",
+    # Writes the traces again from the specs, then replays them on the code.
+    "mise run quint-trace-test"
+]
+
+# The Quint tasks have no `sources`, so mise never skips them: they run
+# scripts whose inputs it cannot see. See quint/README.md.
+[tasks.quint-check]
+description = "Typecheck, test and simulate the Quint specs"
+run = "bash quint/check.sh"
+
+[tasks.quint-traces]
+description = "Write the replay traces from the Quint specs"
+run = "bash quint/generate-traces.sh"
+
+[tasks.quint-trace-test]
+description = "Write the replay traces, then replay them on the code"
+depends = ["quint-traces"]
+run = [
+    "cd sidecar && npm run build",
+    "cd sidecar && node --test dist/*.trace.test.js",
+    "cd App && sh xcode.sh swift test -Xswiftc -warnings-as-errors --filter TraceTests"
 ]
 
 [tasks.dmg]

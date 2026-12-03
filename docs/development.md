@@ -46,8 +46,9 @@ cd ../App && sh xcode.sh swift build
 
 Tests: `cd App && sh xcode.sh swift test` and `cd sidecar && npm test`. The sidecar suite
 includes the `*.sdk.test.ts` files, which check the tool sandbox, the tools the
-classifier is offered, effort, streaming and the logged-out failure shape
-against the real bundled Claude CLI (a local fake model or no credentials at
+classifier is offered, effort, streaming, the logged-out failure shape, and
+what the CLI keeps after an interrupted or failed turn, against the real
+bundled Claude CLI (a local fake model or no credentials at
 all; no network). The `commit-check` task
 (below) runs the same clean build and tests as CI. To watch the trigger
 classifier on a real transcript, `sh sidecar/test/replay.sh` feeds
@@ -69,8 +70,13 @@ Audio Recording permissions. A packaged app prompts as Advisor; a bare
 mise (`mise run <task>`), or run the commands that the task lists in
 `mise.toml`:
 
-- `commit-check` (alias `cc`): a clean build and test of both sides. Swift
-  warnings fail it.
+- `commit-check` (alias `cc`): a clean build and test of both sides, and the
+  Quint checks. Swift warnings fail it. It needs `quint` (0.35 or later) and
+  `jq`.
+- `quint-check`: typecheck, test and simulate the Quint specs in `quint/`.
+- `quint-traces`: write the replay traces from the specs.
+- `quint-trace-test`: write the replay traces, then replay them on the code
+  ([quint/README.md](../quint/README.md)).
 - `run`: run the debug build.
 - `dmg`: create `App/dist/Advisor-<version>.dmg`.
 - `release`: the DMG, the `vVERSION` tag, a push and a GitHub release.
