@@ -4581,6 +4581,35 @@ outside the check for a live session failed the fourth. Not seen in the
 running app: the faults need a failed spawn or a crash with notes in the
 session.
 
+## The composer field binds no selection (2026-12-02, issue #164)
+
+Decision: the Ask and Note popovers' field (`ComposerForm`) has no
+`selection:` binding. It puts the caret at the end of the draft once, when it
+takes the focus, through AppKit (`ComposerCaret.moveToEnd`), on the field
+editor of the popover's window.
+
+Reason: SwiftUI puts a bound selection back into the field each time the view
+updates. The recording window updates on each store change, and its toolbar
+holds the popovers, so the field updated while the user typed. When the
+binding's selection lagged the typing, the update moved the caret. The user
+saw it when a line was copied into the transcript body: that update is the
+largest, so the lag is longest. The binding was there only to put the caret
+at the end on opening (issue #104): focusing a field selects all of it, and
+the first key typed would replace a draft kept from a click away.
+
+Rejected:
+
+- Keep the binding and stop the recording window's updates from reaching the
+  popover. The toolbar reads the store, and the popovers' closures make each
+  update a new view, so any later change could bring the fault back.
+
+Related: issue #163 (the transcript goes blank on long transcripts) has the
+same trigger, the update when a line is copied into the body, which rebuilds
+and re-sorts the whole feed. This change does not fix it.
+
+Verified: two tests in `ComposerCaretTests`. Not seen in the running app: the
+fault needs a recording and typing at the moment a line is copied.
+
 ## Revisit as it grows
 
 - The approach to echo suppression.
