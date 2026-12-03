@@ -144,6 +144,12 @@ struct ItfTraces {
             .appendingPathComponent(spec)
     }
 
+    /// The message of a test that finds no traces. Git ignores the traces, so
+    /// a new checkout has none until the script writes them.
+    var noTraces: String {
+        "no traces in \(folder.path): run `bash quint/generate-traces.sh` first"
+    }
+
     /// The trace files, named `trace_0.itf.json`, `trace_1.itf.json` and so
     /// on, in number order. Empty when the folder has no traces.
     var files: [String] {

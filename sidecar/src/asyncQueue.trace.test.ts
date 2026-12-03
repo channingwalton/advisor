@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncQueue } from "./agent.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 type Result = { tag: "Waiting" } | { tag: "Value"; value: number } | { tag: "Done" };
 
@@ -40,7 +40,7 @@ function realQueue(q: AsyncQueue<number>) {
 const traces = loadTraces(traceFolder("AsyncQueue"));
 
 test("the AsyncQueue traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

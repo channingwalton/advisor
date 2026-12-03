@@ -8,15 +8,16 @@ that a test fails when the code and its spec disagree.
 
 ## Run the checks
 
-Tools: Quint 0.35 or later (`quint`), and `jq` for the traces. Run the scripts
-with bash.
+Tools: Quint 0.35.0 (`quint`), and `jq` for the traces. Run the scripts with
+bash. CI pins this version in `.github/actions/quint-traces/action.yml`;
+another version may write other traces from the same seed.
 
 | Command | What it does |
 | --- | --- |
 | `bash quint/check.sh` (`mise run quint-check`) | Typecheck every file, run every scenario test, simulate each instance with its invariants and witnesses, and simulate each counterexample instance |
 | `bash quint/generate-traces.sh [SPEC...]` (`mise run quint-traces`) | Write the replay traces from the specs (all of them, or the specs that you name) |
 | `mise run quint-trace-test` | Write the traces, then run only the replay tests |
-| `devtool check` (`mise run commit-check`) | The commit check: it runs `quint-check` first and `quint-trace-test` last |
+| `devtool check` (`mise run commit-check`) | The commit check: it runs `quint-check` and `quint-traces` first, so that its `swift test` and `npm test` replay fresh traces |
 
 `check.sh` reads these environment variables:
 
@@ -30,8 +31,9 @@ The script fails when an invariant fails, when a scenario test fails, when a
 witness is reached in 0 runs (an action that never fires, or a state that the
 model cannot reach), or when a counterexample instance finds no violation.
 
-CI has no `quint` and no `jq`. It runs the replay tests in its normal
-`swift test` and `npm test`, on the traces that are committed.
+CI (`.github/workflows/ci.yml`) installs the same Quint. Each job writes the
+traces before its tests, so the replay tests always read traces that agree
+with the specs of the commit. The sidecar job also runs `check.sh`.
 
 ## How the replay works
 
@@ -40,6 +42,12 @@ run in the Informal Trace Format (ITF). With `--mbt`, each state also holds the
 action that made it (`mbt::actionTaken`) and the values that the action picked
 (`mbt::nondetPicks`). The script removes the creation time, so that a file
 changes only when its run changes.
+
+Git ignores the traces (`sidecar/test/traces/`, `App/Tests/Traces/`), because
+the specs and the seed define them. The commit check and CI write them before
+the replay tests. Before a plain `npm test` or `swift test`, run
+`bash quint/generate-traces.sh`. Without traces, each replay suite fails with
+that instruction.
 
 A replay test reads the traces in order. For each state, it calls the same
 operation on the real object, with the picked values. Then it compares the
@@ -174,7 +182,7 @@ Do these steps for a new behaviour and for a bug fix.
      fails when the traces reach the changed behaviour.
    - Otherwise, or if the replay passes, write a unit test that fails.
 5. Change the code until the replay and unit tests pass. Run the commit check.
-6. Commit the spec, the traces and the code together.
+6. Commit the spec and the code together. Git ignores the traces.
 
 When a spec seems wrong, find out why before you change it. A spec changes to
 agree with the intended behaviour, not with the current code.

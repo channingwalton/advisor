@@ -15,3 +15,8 @@ sidecar/dist/
 docs/demo/out/
 
 .DS_Store
+
+# Quint replay traces: quint/generate-traces.sh writes them from the specs
+# before the tests (quint/README.md)
+sidecar/test/traces/
+App/Tests/Traces/

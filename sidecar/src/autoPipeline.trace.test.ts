@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { AutoPipeline } from "./autoPipeline.js";
 import { LiveSession, type Lane } from "./lanes.js";
 import type { ClassifyResult } from "./trigger.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 /// One tick of the spec's clock. COVERED_TTL_MS (10 minutes) is TTL = 2 ticks.
 const TICK_MS = 5 * 60 * 1000;
@@ -134,7 +134,7 @@ const passes = (state: ItfState) => itf.list(itf.field(state.variable("st"), "in
 const traces = loadTraces(traceFolder("AutoPipeline"));
 
 test("the AutoPipeline traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

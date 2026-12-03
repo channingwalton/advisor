@@ -36,7 +36,7 @@ private func realState(_ debounce: WriteDebounce) throws -> DebounceState {
 }
 
 @Test func theWriteDebounceTracesExist() {
-    #expect(!traces.files.isEmpty, "no traces in \(traces.folder.path)")
+    #expect(!traces.files.isEmpty, "\(traces.noTraces)")
 }
 
 @Test(arguments: traces.files)

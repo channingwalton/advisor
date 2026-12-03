@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { QueryLanes, type Lane } from "./lanes.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 function harness(max: number) {
   const ids = new Map<Lane, number>();
@@ -60,7 +60,7 @@ function spec(state: ItfState) {
 const traces = loadTraces(traceFolder("QueryLanes"));
 
 test("the QueryLanes traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

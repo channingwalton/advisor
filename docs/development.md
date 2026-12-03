@@ -71,10 +71,11 @@ mise (`mise run <task>`), or run the commands that the task lists in
 `mise.toml`:
 
 - `commit-check` (alias `cc`): a clean build and test of both sides, and the
-  Quint checks. Swift warnings fail it. It needs `quint` (0.35 or later) and
-  `jq`.
+  Quint checks. Swift warnings fail it. It needs `quint` 0.35.0, the version
+  that CI pins, and `jq`.
 - `quint-check`: typecheck, test and simulate the Quint specs in `quint/`.
-- `quint-traces`: write the replay traces from the specs.
+- `quint-traces`: write the replay traces from the specs. Git ignores the
+  traces, so run it before a plain `npm test` or `swift test`.
 - `quint-trace-test`: write the replay traces, then replay them on the code
   ([quint/README.md](../quint/README.md)).
 - `run`: run the debug build.

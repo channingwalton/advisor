@@ -1,0 +1,27 @@
+name: Quint traces
+description: >
+  Install Quint, and write the replay traces from the specs in quint/. Git
+  ignores the traces, so the replay tests that run after it check the code
+  against the specs of this commit (quint/README.md). Run it after
+  actions/setup-node.
+inputs:
+  quint-version:
+    description: >
+      The Quint that writes the traces. Keep it exact, as every pin: another
+      version may write other traces from the same seed.
+    default: "0.35.0"
+runs:
+  using: composite
+  steps:
+    # Quint downloads its Rust evaluator to ~/.quint on its first run.
+    - uses: actions/cache@v4
+      with:
+        path: ~/.quint
+        key: quint-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quint-version }}
+    - name: Install Quint
+      shell: bash
+      run: npm install -g "@informalsystems/quint@${{ inputs.quint-version }}"
+    - name: Write the traces
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: bash quint/generate-traces.sh

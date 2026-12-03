@@ -18,6 +18,12 @@ jobs:
         working-directory: App
     steps:
       - uses: actions/checkout@v4
+      # Quint runs on Node. The replay tests in `swift test` then read traces
+      # that agree with the specs of this commit.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+      - uses: ./.github/actions/quint-traces
       # Every swift step runs under the Xcode .xcode-version pins (xcode.sh),
       # as locally, not the image's default.
       - name: Swift version
@@ -41,6 +47,11 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
           cache-dependency-path: sidecar/package-lock.json
+      # The replay tests in `npm test` then read traces that agree with the
+      # specs of this commit.
+      - uses: ./.github/actions/quint-traces
+      - name: Quint checks
+        run: bash ../quint/check.sh
       - name: Install
         run: npm ci --include=dev
       - name: Build

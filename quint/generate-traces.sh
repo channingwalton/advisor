@@ -3,9 +3,10 @@
 #   sidecar/test/traces/<Spec>/  (node --test, sidecar/src/*.trace.test.ts)
 #   App/Tests/Traces/<Spec>/     (swift test, App/Tests/AdvisorTests/*TraceTests.swift)
 #
-# Run it after a change to a replayed spec, then run the tests and commit the
-# new traces with the spec. The seed is fixed, so the same spec gives the same
-# traces. `mise run quint-traces` runs this script.
+# Git ignores the traces. Run it before a plain `npm test` or `swift test`, and
+# after a change to a replayed spec; the commit check and CI run it before
+# their tests. The seed is fixed, so the same spec gives the same traces.
+# `mise run quint-traces` runs this script.
 #
 # Usage: generate-traces.sh [SPEC...]   (no SPEC: every replayed spec)
 set -euo pipefail

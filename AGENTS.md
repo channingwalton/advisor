@@ -39,6 +39,7 @@ Read the document that matches the task:
 ## Build & test
 
 ```sh
+bash quint/generate-traces.sh          # the Quint replay traces (git ignores them): before a plain swift test or npm test
 cd App && sh xcode.sh swift build      # app, under the Xcode .xcode-version pins
 cd App && sh xcode.sh swift test       # app tests
 cd sidecar && npm run build            # tsc (npm install --include=dev first)
@@ -53,9 +54,8 @@ cd App && sh dmg.sh                    # signed + notarised DMG (runs sign.sh; o
 or run the commands that the task lists:
 
 - `commit-check`: a clean build and test of both sides, with Swift warnings as
-  errors, as in CI, and the Quint checks (`quint-check`, `quint-trace-test`),
-  which need `quint` 0.35+ and `jq`. CI has neither, so it replays the
-  committed traces in its normal test run.
+  errors, as in CI, and the Quint checks (`quint-check`, `quint-traces`),
+  which need `quint` 0.35.0 and `jq`.
 - `release`: the DMG, the `vVERSION` tag, a push and a GitHub release.
 
 The repo-root `VERSION` file is the single source of truth for the version:
@@ -68,7 +68,9 @@ Resolve runtime resources through `AppResources` (the bundle when packaged,
 
 CI (`.github/workflows/ci.yml`) builds and tests both sides on each push to
 `main` and on each PR: the app on `macos-26` under the pinned Xcode, the
-sidecar on `ubuntu-latest`. Build both sides locally before you commit. The
+sidecar on `ubuntu-latest`. Each job first writes the Quint traces from the
+specs (`.github/actions/quint-traces`), and the sidecar job also runs
+`quint/check.sh`. Build both sides locally before you commit. The
 `commit-check` task and CI compile Swift with `-warnings-as-errors`, but a
 plain `swift build` does not. So a warning that a plain build accepts fails
 the commit check and CI.

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { ClassifierSession, SESSION_CONTEXT_REMOVED } from "./trigger.js";
 import { sessionContextPrefix } from "./prompts.js";
 import type { Agent, TaskResult } from "./agent.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 type Conversation = { tag: "Fresh" } | { tag: "Holds"; prompt: string };
 type Outcome = "Ok" | "FailKept" | "FailDropped" | "FailLost";
@@ -102,7 +102,7 @@ function updateText(v: unknown): string {
 const traces = loadTraces(traceFolder("ClassifierSession"));
 
 test("the ClassifierSession traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

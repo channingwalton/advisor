@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Transcript, type TranscriptEntry } from "./lanes.js";
 import { escapeTags, transcriptLine } from "./prompts.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 const entry = (id: number): TranscriptEntry => ({ id: String(id), source: "them", text: `line ${id}`, ts: id });
 
@@ -34,7 +34,7 @@ function realState(t: Transcript) {
 const traces = loadTraces(traceFolder("Transcript"));
 
 test("the Transcript traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

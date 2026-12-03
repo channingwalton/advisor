@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LanePool, type Lane } from "./lanes.js";
-import { itf, loadTraces, traceFolder, type ItfState } from "./itf.js";
+import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 /// The pool's lanes as the spec sees them: ids in creation order.
 function harness(size: number) {
@@ -61,7 +61,7 @@ function spec(state: ItfState) {
 const traces = loadTraces(traceFolder("LanePool"));
 
 test("the LanePool traces exist", () => {
-  assert.ok(traces.length > 0);
+  assert.ok(traces.length > 0, NO_TRACES);
 });
 
 for (const { file, states } of traces) {

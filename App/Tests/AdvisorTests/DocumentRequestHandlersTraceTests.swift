@@ -46,7 +46,7 @@ private func realState(_ registry: DocumentRequestHandlers, _ log: [String: [Fra
 }
 
 @Test func theDocumentRequestHandlersTracesExist() {
-    #expect(!traces.files.isEmpty, "no traces in \(traces.folder.path)")
+    #expect(!traces.files.isEmpty, "\(traces.noTraces)")
 }
 
 @MainActor

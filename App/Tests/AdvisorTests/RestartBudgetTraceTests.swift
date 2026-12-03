@@ -32,7 +32,7 @@ private func realState(_ budget: RestartBudget) throws -> BudgetState {
 }
 
 @Test func theRestartBudgetTracesExist() {
-    #expect(!traces.files.isEmpty, "no traces in \(traces.folder.path)")
+    #expect(!traces.files.isEmpty, "\(traces.noTraces)")
 }
 
 @Test(arguments: traces.files)

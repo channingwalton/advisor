@@ -58,6 +58,10 @@ export function traceFolder(spec: string): URL {
   return new URL(`../test/traces/${spec}/`, import.meta.url);
 }
 
+/// The message of a test that finds no traces. Git ignores the traces, so a
+/// new checkout has none until the script writes them.
+export const NO_TRACES = "no traces: run `bash quint/generate-traces.sh` first";
+
 function fail(what: string, value: unknown): never {
   throw new Error(`ITF: expected ${what}, got ${JSON.stringify(value)}`);
 }
