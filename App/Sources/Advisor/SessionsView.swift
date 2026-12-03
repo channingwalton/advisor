@@ -788,9 +788,13 @@ struct SessionsView: View {
 
     /// Save the tags inherited by recordings started from this folder (issue #76).
     /// Canonicalise through the archive formatter so the button immediately shows
-    /// the same de-duplicated list that will be read back from disk.
+    /// the same de-duplicated list that will be read back from disk. The
+    /// folder's tags that the library does not hold stay in the file
+    /// (`TagLibrary.folderTagsAfterEdit`, issue #152).
     private func saveFolderTags(_ tags: [String], for folder: String) {
-        guard SessionArchive.setFolderTags(tags, for: folder) else { return }
+        let written = TagLibrary.folderTagsAfterEdit(
+            tags, stored: SessionArchive.folderTags(folder), library: tagLibrary)
+        guard SessionArchive.setFolderTags(written, for: folder) else { return }
         folderTags[folder] = SessionArchive.parseTags(SessionArchive.tagsLine(tags))
     }
 

@@ -41,7 +41,14 @@ struct AdvisorConfig: Codable, Equatable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let lenient = decoder.userInfo[AdvisorConfig.lenientKey] as? Bool == true
             func flag(_ key: CodingKeys, _ fallback: Bool) throws -> Bool {
-                lenient ? (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? fallback : try c.decode(Bool.self, forKey: key)
+                guard lenient else { return try c.decode(Bool.self, forKey: key) }
+                do {
+                    return try c.decode(Bool.self, forKey: key)
+                } catch {
+                    // A missing flag too: the strict decode refuses it.
+                    SkippedSettings.of(decoder)?.add(c.codingPath + [key])
+                    return fallback
+                }
             }
             question = try flag(.question, question)
             context = try flag(.context, context)
@@ -138,9 +145,15 @@ struct AdvisorConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // For a reader (`load`), a key that does not decode keeps its default.
         let lenient = decoder.userInfo[Self.lenientKey] as? Bool == true
+        let skipped = SkippedSettings.of(decoder)
         func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
-            if lenient { return (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
-            return try c.decodeIfPresent(T.self, forKey: key) ?? fallback
+            guard lenient else { return try c.decodeIfPresent(T.self, forKey: key) ?? fallback }
+            do {
+                return try c.decodeIfPresent(T.self, forKey: key) ?? fallback
+            } catch {
+                skipped?.add([key])
+                return fallback
+            }
         }
         triggerSensitivity = try value(.triggerSensitivity, "balanced")
         triggers = try value(.triggers, Triggers())
@@ -158,7 +171,15 @@ struct AdvisorConfig: Codable, Equatable {
         // filter the tags of the notes by the library.
         func library<T: Decodable>(_ key: CodingKeys) throws -> [T] {
             if lenient {
-                return (try? c.decodeIfPresent([Lossy<T>].self, forKey: key))?.compactMap(\.value) ?? []
+                let entries: [Lossy<T>]
+                do {
+                    entries = try c.decodeIfPresent([Lossy<T>].self, forKey: key) ?? []
+                } catch {
+                    skipped?.add([key])
+                    return []
+                }
+                if entries.contains(where: { $0.value == nil }) { skipped?.add([key]) }
+                return entries.compactMap(\.value)
             }
             return try c.decodeIfPresent([T].self, forKey: key) ?? []
         }
@@ -176,6 +197,26 @@ struct AdvisorConfig: Codable, Equatable {
 
     /// Set in a decoder's `userInfo` for the reader's decode (`load`).
     fileprivate static let lenientKey = CodingUserInfoKey(rawValue: "advisor.lenient")!
+
+    /// The settings to which the lenient decode gave the default, because
+    /// the strict decode refuses their value: a key, `triggers.question` for
+    /// a trigger flag. Preferences names them in its notice (issue #153).
+    /// `@unchecked Sendable` for the decoder's `userInfo`: one decode, on one
+    /// thread, fills it.
+    fileprivate final class SkippedSettings: @unchecked Sendable {
+        private(set) var names: [String] = []
+
+        func add(_ path: [CodingKey]) {
+            let name = path.map(\.stringValue).joined(separator: ".")
+            if !names.contains(name) { names.append(name) }
+        }
+
+        static let key = CodingUserInfoKey(rawValue: "advisor.skippedSettings")!
+
+        static func of(_ decoder: Decoder) -> SkippedSettings? {
+            decoder.userInfo[key] as? SkippedSettings
+        }
+    }
 
     /// A list entry that is kept only when it decodes.
     private struct Lossy<T: Decodable>: Decodable {
@@ -200,14 +241,30 @@ struct AdvisorConfig: Codable, Equatable {
     /// file stays unusable (`fileState`), so a default never reaches the file.
     /// The defaults when the file is missing or is not a JSON object.
     static func load(from url: URL = fileURL) -> AdvisorConfig {
-        (try? Data(contentsOf: url)).flatMap(lenient) ?? AdvisorConfig()
+        loadNamingSkipped(from: url).config
+    }
+
+    /// `load()`, with the name of each setting that keeps its default because
+    /// its value does not decode, in the order of the decode (issue #153).
+    /// No names when the file is missing, cannot be read, or is not a JSON
+    /// object: then every setting is the default.
+    static func loadNamingSkipped(from url: URL = fileURL) -> (config: AdvisorConfig, skipped: [String]) {
+        (try? Data(contentsOf: url)).flatMap(lenientNamingSkipped) ?? (AdvisorConfig(), [])
     }
 
     /// `data` in the lenient mode of the decode; nil when it is not a JSON object.
     private static func lenient(_ data: Data) -> AdvisorConfig? {
+        lenientNamingSkipped(data)?.config
+    }
+
+    /// `lenient`, with the settings that keep their default.
+    private static func lenientNamingSkipped(_ data: Data) -> (config: AdvisorConfig, skipped: [String])? {
         let decoder = JSONDecoder()
+        let skipped = SkippedSettings()
         decoder.userInfo[lenientKey] = true
-        return try? decoder.decode(AdvisorConfig.self, from: data)
+        decoder.userInfo[SkippedSettings.key] = skipped
+        guard let config = try? decoder.decode(AdvisorConfig.self, from: data) else { return nil }
+        return (config, skipped.names)
     }
 
     /// The settings that choose the API key for the sidecar (`provider` and
@@ -863,12 +920,18 @@ struct PreferencesFile {
     let url: URL
     /// The settings as the window last read or wrote them.
     private(set) var saved = AdvisorConfig()
-    /// The file cannot be read or does not decode, so the window's copy is
-    /// not the file's: the defaults, or an older copy. The window takes no
-    /// edits until a reload finds a file that it can use. The Files tab edits
+    /// The file cannot be read or does not decode. The window shows the
+    /// settings that the app's readers take from it (`AdvisorConfig.load`):
+    /// the file's, with the default for each value that does not decode
+    /// (issue #153). The window takes no edits until a reload finds a file
+    /// that it can use: a save would write those defaults. The Files tab edits
     /// its list in the raw file, so the list stays usable; its past-sessions
     /// toggle is a setting of the window's copy, so it is locked too.
     private(set) var unusable = false
+    /// The settings in the file whose value does not decode, by name, for the
+    /// notice. Empty when the file can be used, and when it cannot be read as
+    /// a JSON object or the sidecar reads it in another way.
+    private(set) var unusableSettings: [String] = []
     /// The window shows a change that the file does not hold, because its
     /// write failed. The next change, or a reload, writes it again.
     private(set) var notSaved = false
@@ -883,14 +946,23 @@ struct PreferencesFile {
     /// which it differs from `saved` is a change that could not be written,
     /// and it keeps the window's value over the file's, so that the next
     /// `commit` writes it again. Before, a reload showed the file's value, and
-    /// the change was lost (code review 2026-11-11). Nil when the file cannot
-    /// be used: the window keeps what it shows.
+    /// the change was lost (code review 2026-11-11). For a file that cannot be
+    /// used, the file's settings are the ones that the app's readers take
+    /// (`AdvisorConfig.load`). Before, the window kept what it showed: the
+    /// defaults at its first open, so it showed a session folder that the app
+    /// did not use (issue #153). Nil when a kept change cannot be applied.
     mutating func reload(keeping shown: AdvisorConfig) -> AdvisorConfig? {
-        guard let disk = AdvisorConfig.loadIfUsable(from: url) else {
+        let disk: AdvisorConfig
+        if let usable = AdvisorConfig.loadIfUsable(from: url) {
+            disk = usable
+            unusable = false
+            unusableSettings = []
+        } else {
+            let read = AdvisorConfig.loadNamingSkipped(from: url)
+            disk = read.config
+            unusableSettings = read.skipped
             unusable = true
-            return nil
         }
-        unusable = false
         if shown == saved {
             saved = disk
             return disk
@@ -925,8 +997,27 @@ struct PreferencesFile {
         }
         // The window keeps the change, and a reload keeps it over the file.
         notSaved = true
-        if case .unusable = AdvisorConfig.fileState(at: url) { unusable = true }
+        if case .unusable = AdvisorConfig.fileState(at: url) {
+            unusable = true
+            unusableSettings = AdvisorConfig.loadNamingSkipped(from: url).skipped
+        }
         return false
+    }
+
+    /// The notice at the foot of the window; nil when there is nothing to say.
+    var notice: String? {
+        let named = unusableSettings.isEmpty
+            ? "" : " Advisor cannot use these settings in it: \(unusableSettings.joined(separator: ", "))."
+        if unusable && notSaved {
+            return "config.json cannot be read, or holds a value that Advisor cannot use, so your last change is not saved.\(named) The settings below cannot be changed. Correct or delete the file, then reload to save your change."
+        }
+        if unusable {
+            return "config.json cannot be read, or holds a value that Advisor cannot use.\(named) The settings below have the default for each value that Advisor cannot use, and cannot be changed. Correct or delete the file, then reload."
+        }
+        if notSaved {
+            return "Advisor could not write config.json, so your last change is not saved. Advisor tries again at your next change."
+        }
+        return nil
     }
 }
 
@@ -986,9 +1077,7 @@ struct PreferencesView: View {
         .safeAreaInset(edge: .bottom) {
             if file.unusable {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(file.notSaved
-                        ? "config.json cannot be read, or holds a value that Advisor cannot use, so your last change is not saved. The settings below can differ from the file and cannot be changed. Correct or delete the file, then reload to save your change."
-                        : "config.json cannot be read, or holds a value that Advisor cannot use. The settings from it below can differ from the file and cannot be changed. Correct or delete the file, then reload.")
+                    Text(file.notice ?? "")
                         .font(.caption)
                         .foregroundStyle(.red)
                     Button("Reload") {
@@ -1001,8 +1090,8 @@ struct PreferencesView: View {
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 8)
-            } else if file.notSaved {
-                Text("Advisor could not write config.json, so your last change is not saved. Advisor tries again at your next change.")
+            } else if let notice = file.notice {
+                Text(notice)
                     .font(.caption)
                     .foregroundStyle(.red)
                     .padding(.horizontal)
