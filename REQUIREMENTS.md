@@ -1,6 +1,6 @@
 # Advisor — Requirements
 
-**Status:** Living document — last revised 2026-11-06 (first draft 2026-06-11).
+**Status:** Living document (first draft 2026-06-11).
 Decision history is in [DESIGN.md](DESIGN.md).
 **Owner:** Channing
 
@@ -52,6 +52,8 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Turning Auto cards back on classifies only what is said from then on. `#auto-resume-new-speech`
   - A detected subject in any script (not only Latin) produces a card, and is deduplicated as itself. `#trigger-subject-any-script`
 - F8a. Auto cards: one toolbar toggle turns automatic cards (answers, context, fact-checks) off and on mid-session without stopping listening; manual actions and Ask keep working while it's off.
+- F8b. Parallel agents: a preference sets how many research lanes run automatic cards at the same time.
+  - A research lane starts when a card first needs one, up to the set number. A smaller number takes effect at once: an idle lane past it closes, and a lane past it that runs a card finishes the card and takes no more. A session start stops each card that runs and gives each lane a fresh session; a stopped card cannot move the new lane's place in the conversation. `#lane-pool`
 - F9. Surface background context for detected entities (relevant notes, tickets, docs, prior discussion).
 - F10. Fact-check claims against web/internal sources, citing the source; say "couldn't verify" rather than guess when a claim can't be confirmed.
 - F11. Search across: the web, work tools via the user's MCP connectors (e.g. Jira, Confluence, Slack), and the user's own notes and local files/repos (read-only; credential paths excluded). A Codex card searches local files through Advisor's own read-only file tools (N15), not through the shell (N12). Advisor holds no notes location of its own: personal context, such as where notes live, comes from the user's own agent configuration (for Claude, `~/.claude/CLAUDE.md`).
@@ -59,8 +61,10 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 
 ### Agent backend
 - F12a. Choose the agent backend in Preferences — Claude (Agent SDK) or Codex — with a model; one choice serves every agent lane (classifier, research, query).
+  - A turn that fails shows as a failed card, never as an answer, also when the CLI reports the failure as a success (as a logged-out CLI does) or echoes it as text. The card gives the CLI's own reason on one short line, and keeps the text written before the failure. A failure that the CLI survives keeps its warm session. `#result-error`
 - F12b. Authentication defaults to the chosen provider's CLI subscription login; an API key is never required. An opt-in API-key mode takes an Anthropic or OpenAI key, kept in the macOS Keychain (never in the config file) and checked with the provider when entered.
 - F12c. Effort (Claude only): a preference sets how much Claude thinks before answering — Default (the user's own Claude Code setting) or Low through Max — trading card speed for depth. It applies to every card, follow-up, Ask and Summarise, not to the trigger classifier.
+  - Default sends the effort from the user's own Claude Code settings, and a chosen level replaces it. A level that the model does not support is lowered to one that it supports, so the card does not fail. `#effort-pref`
 
 ### Interface
 - F13. Live recording window: compact; updates as the conversation flows without stealing focus; can be kept on top of other windows on request (Float).
@@ -68,6 +72,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - After a close and a reopen, Float and the recording window agree: the window floats while Float shows on (issue #132).
 - F14. On-demand query: Ask (a toolbar popover, ⌘K) about the current conversation or anything else, with conversation transcript as context.
   - An Ask or a right-click action while another runs gets its own card at once, within a cap on busy query lanes (three, plus a fresh lane after a session start); one past the cap gets a failed card that holds the question, never a silent refusal (issue #110). `#query-busy`
+  - A session start gives Ask and right-click actions a fresh query lane. An answer that is still being written on the old lane finishes, and the old lane then closes. `#query-lane`
 - F14a. In-situ actions: right-click selected transcript text to run an action (Answer / Context / Fact check) on it — the same kinds the auto-classifier detects, gated by the same per-kind toggles; the resulting card is anchored under the originating line.
 - F14b. Editorial notes (issue #34): right-click a transcript line to inject the user's own context as a distinct green NOTE card anchored at that line; the agents read it as part of the transcript (so it can inform or trigger research). Deletable; persisted with the session.
   - The toolbar's Note (⇧⌘N) adds one at the current point in the conversation, or at the end of a saved transcript; right-click opens the same popover placed at its line (issue #104).
@@ -133,6 +138,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Denied paths stay unreadable through the real CLI, including reads the SDK would approve before `canUseTool` (inside the working directory, or by an allow rule in the user's settings). `#sandbox-sdk-gate`
   - A search pattern cannot redirect a search outside its checked root (absolute, `~` and `..` patterns are refused, also when a brace alternative, a class or an escape spells them). `#sandbox-glob-pattern`
   - Only web, ToolSearch, read/search and gated connector tools run; every other tool is refused. `#sandbox-tool-allowlist`
+  - With connector actions off, a connector tool runs only when its name says that it reads or searches. A tool that acts (such as `share_file`), and a compound name (such as `findAndReplace`), are refused. This holds through the real CLI. `#sandbox-mcp-gate`
   - File tools take absolute or `~` paths (not relative ones), so the policy judges the file the CLI opens. `#sandbox-explicit-paths`
   - A spelling that the filesystem treats as a denied path (such as `~/.ſsh` for `~/.ssh` on APFS) is denied. `#sandbox-fold-spelling`
   - Common credential stores are denied: shell history, cloud and registry credentials, the configuration of other MCP clients, and browser and app profiles. `#sandbox-credential-stores`
@@ -165,6 +171,12 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - A Codex card lane reads local files through Advisor's own Read, Grep and Glob, with connector actions on and off; the classifier does not get them. Each call applies the Claude read policy: a path outside the readable folders, or in a credential path such as `~/.ssh` or `~/.codex`, is refused, and the refusal names the readable folders. The tools run under the Codex Seatbelt profile, and take the folder list of the turn. Glob and Grep walk the folder and follow no symlink, so no pattern takes them out of it. Each task names the folders and the tools. `#codex-files`
 - N16. **Card links (GHSA-3xvp-r46q-p3gm):**
   - A link that Advisor shows in a card, a NOTE card or an Ask answer, live or saved, opens only an `http`, `https` or `mailto` address. A link with any other scheme (such as `file`, `shortcuts`, `smb` or `javascript`), or with no scheme, shows as its label and cannot be clicked. `#card-link-schemes`
+- N17. **Agent process lifecycle:**
+  - When the agent process stops during a session, the cards that it can never finish fail, and the app starts it again with the session's settings and session start. It restarts at most five times; a run longer than a minute starts the count again. After the last restart, the status line says to press Stop, then Resume; Resume starts the agent process again, with a new count, for a live session whose agent process is down. A dropped line does not hide the restart status, and a failed write to a running agent process shows in the status line. `#sidecar-crash`
+  - The agent process exits at once when its input closes, through its exit handlers, which stop the CLI processes that it started. `#shutdown`
+  - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. Quit waits at most 2 s for the exit, then terminates the process. `#sidecar-shutdown`
+- N18. **Protocol contract:**
+  - `protocol/examples.json` holds one example frame for each message type in each direction. Each frame that the app sends has the fields of its example, and the app handles each example frame that the sidecar sends. `#protocol-every`
 
 ## Risks
 
