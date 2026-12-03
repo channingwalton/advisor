@@ -4627,19 +4627,21 @@ not put it back until the next update. So the transcript went blank for
 seconds. A probe in the dev build appended a line every 2.5 s to 600 short
 paragraphs. Before the change, the row's text views went to none after a
 line, and the window drew no transcript for up to 4.3 s (rendered from the
-window's layer every 50 ms). The main thread did not stall: the longest
-update took 93 ms, and `advisor.log` has no watchdog stall near a recording.
-After the change, no frame was blank in ten runs, with and without cards
-and at 3,000 paragraphs, and only the visible paragraphs had text views (15,
-not 600). An update after a line took at most 38 ms.
+window's layer every 50 ms). The blank was not a stall: the main thread
+answered again within 1.0 s each time, and `advisor.log` (27 November to 3
+December) has no watchdog stall near a recording. After the change, no frame
+was blank in ten runs, with and without cards and at 3,000 paragraphs, only
+the visible paragraphs had text views (15 or fewer, not 600), and the main
+thread answered within 38 ms.
 
 Rejected:
 
 - Split a long paragraph into rows. A paragraph is a run of lines with no
   pause over 2 s, and the real sessions in the log have none over 500
   characters. The probe's paragraphs of 100 unbroken lines next to a card
-  still blank for about 250 ms when a new paragraph starts, as before the
-  change.
+  still blank when a new paragraph starts: for 250 to 300 ms in four runs,
+  and for 2.4 s in one. Before the change, one run of that case blanked for
+  250 ms.
 - A plain `VStack`. It lays out the whole session on each line.
 
 Verified: three tests in `FeedTests`, and the probe above, which was removed
