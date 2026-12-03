@@ -103,3 +103,18 @@ import Testing
     let decoded = try JSONDecoder().decode(AdvisorConfig.self, from: data)
     #expect(decoded.tags == config.tags)
 }
+
+// An edit of a folder's tags in the Sessions browser keeps the folder's tags
+// that the library does not hold: the browser hides them, so the edit cannot
+// remove them. Before, a bad library entry in config.json dropped its tag
+// from the folder at the next edit (issue #152).
+@Test func folderTagsAfterEditKeepTheTagsThatTheLibraryDoesNotHold() {
+    let library = [SavedTag(name: "work", colorHex: "0x3A5CE0"), SavedTag(name: "home", colorHex: "0xC0392B")]
+    let stored = ["work", "Client", "home"]
+    // The user removes `home` and adds nothing.
+    #expect(TagLibrary.folderTagsAfterEdit(["work"], stored: stored, library: library) == ["work", "Client"])
+    // The user removes every tag that the browser shows.
+    #expect(TagLibrary.folderTagsAfterEdit([], stored: stored, library: library) == ["Client"])
+    // A library tag that the user removes is not kept, whatever its case.
+    #expect(TagLibrary.folderTagsAfterEdit([], stored: ["WORK"], library: library).isEmpty)
+}

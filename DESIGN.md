@@ -649,9 +649,10 @@ form counts as unusable, because Swift's dictionary merges them.
   both. The tab then calls the file unusable while the sidecar uses its list,
   so the tab does not say that agents read nothing.
 - **A file that the `AdvisorConfig` decode refuses** is left as it is by the
-  window's save and by `saveContext`. The window then holds the defaults or
-  an older copy, not the file's settings, so the controls for the file's
-  settings take no edits, and it offers **Reload**. A change there would show
+  window's save and by `saveContext`. The window then shows the settings that
+  the app's readers take from it (`load()`, below), with the default for each
+  value that does not decode, so the controls for the file's settings take no
+  edits, and it offers **Reload** (issue #153). A change there would show
   a value that the file does not hold, and a library edit would replace the
   file's list. The parallel-agent count and system-audio capture
   (UserDefaults) and the API key (Keychain) stay editable, and so does the
@@ -670,18 +671,18 @@ form counts as unusable, because Swift's dictionary merges them.
   reverse the rejection above: the reason for it was a default that reaches
   the file at the next save, and no save uses `load()`. For a save the file
   stays unusable (`fileState`), and the window's save and `saveContext` leave
-  it as it is. So Preferences shows its notice and locked settings that can
-  differ from the ones in use. The lenient mode is one decode with the same
+  it as it is. So Preferences shows its notice and locked settings. Until
+  issue #153 those were the defaults or an older copy, and could differ from
+  the ones in use. The lenient mode is one decode with the same
   parser. A first version wrote each key out again to decode it alone, and
   that write raises an exception that Swift cannot catch for a number out of
   range (code review 2026-11-15). In `contexts` and `tags`, one bad entry
   drops that entry only: the windows filter the tags of the notes by the
   library, so an empty library would hide them all. Limits: a file that is
   not a JSON object gives the defaults. A partial library still hides the
-  tags that it does not hold, and "no save uses `load()`" is true for
-  `config.json` only: the windows filter a folder's tags by the library, so
-  an edit of those tags there writes the list without a tag whose entry was
-  dropped. Before, the same edit wrote it without every tag. For a file that Swift's decoder reads and Node
+  tags that it does not hold. Until issue #152, an edit of a folder's tags
+  in the Sessions browser wrote the list without a tag whose entry was
+  dropped; it now keeps the hidden tags (`TagLibrary.folderTagsAfterEdit`). For a file that Swift's decoder reads and Node
   refuses (a trailing comma for example), the app uses the file's values and
   the sidecar its defaults, also for the keys that both sides read
   (`triggers`, `logTranscriptText`). That was so before this change for a
@@ -4609,6 +4610,49 @@ and re-sorts the whole feed. This change does not fix it.
 
 Verified: two tests in `ComposerCaretTests`. Not seen in the running app: the
 fault needs a recording and typing at the moment a line is copied.
+
+## Preferences shows the settings in use for a file it cannot save (2026-12-03, issue #153)
+
+Decision: for a `config.json` that the strict decode refuses,
+`PreferencesFile.reload` takes the file's settings from the lenient read
+(`AdvisorConfig.loadNamingSkipped`, the read behind `load()`), and the window
+shows them, locked. The notice names each setting whose value does not
+decode: a key, or `triggers.question` for a trigger flag. A change that the
+window could not write is kept over those settings, as over a usable file.
+An edit of a folder's tags in the Sessions browser keeps the folder's tags
+that the library does not hold (issue #152, closed into #153).
+
+Reason: since issue #137 the readers (the session folder, the recorder, the
+appearance at launch) take each key that decodes, but the window kept what it
+showed for such a file: the defaults at its first open, or an older copy. With
+`sessionDir` set and `tags` of the wrong type, a recording went to the file's
+folder while Preferences showed the default folder. Nothing named the bad
+key, because the lenient decode drops each failure. The names come from the
+same decode, so they cost no second read, and `load()`, which runs at each
+`SessionArchive.directory` read, logs nothing.
+
+The window still takes no edits for such a file: a save of the shown copy
+would write the defaults in place of the bad values, which the entry *A file
+that the `AdvisorConfig` decode refuses* rules out.
+
+Rejected:
+
+- A log line for the bad key. The notice is where the user looks when the
+  window is locked, and a line per `load()` would flood the log.
+
+Limits: the windows that reload on `advisorConfigChanged` with
+`loadIfUsable` (the appearance, the recording window, the Sessions browser)
+still keep what they show for such a file, so they can differ from
+Preferences until the app reopens them. A recording that starts in a folder
+still filters the folder's tags by the library (`FolderRecordingDefaults`),
+so its note does not carry a hidden tag. For a file that the sidecar reads in
+another way (a trailing comma), the notice names no setting, and the agents
+use their defaults, as before.
+
+Verified: `preferencesFileShowsTheSettingsInUseForAFileWithABadValue`,
+`preferencesFileReloadReplacesAnOlderCopyWhenTheFileBreaks`,
+`loadNamesTheSettingsThatKeepTheirDefault` and
+`folderTagsAfterEditKeepTheTagsThatTheLibraryDoesNotHold`.
 
 ## Revisit as it grows
 

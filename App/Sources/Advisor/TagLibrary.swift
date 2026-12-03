@@ -61,6 +61,19 @@ enum TagLibrary {
         return tags.first { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
     }
 
+    /// A folder's tags to write after an edit in the Sessions browser:
+    /// `edited`, the library tags that the browser shows, then each tag of
+    /// `stored`, the folder's file, that `library` does not hold. The browser
+    /// hides those tags, so the edit cannot remove them, and must not drop
+    /// them: a library entry that does not decode is missing from the library
+    /// that the browser reads (`AdvisorConfig.load`), and its tag was lost at
+    /// the next edit (issue #152). A tag deleted in Preferences is already gone
+    /// from each folder's file (`SessionArchive.removeTagFromFolderDefaults`),
+    /// so this does not bring it back.
+    static func folderTagsAfterEdit(_ edited: [String], stored: [String], library: [SavedTag]) -> [String] {
+        edited + stored.filter { named($0, in: library) == nil }
+    }
+
     /// Library tags not yet applied to a session (names compared case-insensitively),
     /// in library order. Drives the session tag pick-list (issue #15).
     static func suggestions(_ tags: [SavedTag], applied: [String]) -> [SavedTag] {
