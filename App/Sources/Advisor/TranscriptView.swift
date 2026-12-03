@@ -328,11 +328,11 @@ struct TranscriptView: View {
         case bottom
     }
 
-    /// The live session as the shared feed shows it: paragraphs grouped into
-    /// transcript runs between cards and notes; with the transcript hidden, only
-    /// cards and notes.
+    /// The live session as the shared feed shows it: each paragraph its own
+    /// lazy row, so a new line lays out only its own paragraph (issue #163);
+    /// with the transcript hidden, only cards and notes.
     private var feedItems: [FeedItem] {
-        Feed.grouped(
+        Feed.filtered(
             Feed.live(utterances: store.utterances, cards: store.cards, notes: store.notes),
             hideTranscript: hideTranscript)
     }

@@ -4605,10 +4605,45 @@ Rejected:
 
 Related: issue #163 (the transcript goes blank on long transcripts) has the
 same trigger, the update when a line is copied into the body, which rebuilds
-and re-sorts the whole feed. This change does not fix it.
+and re-sorts the whole feed. This change does not fix it: see *Each
+paragraph is its own lazy row (2026-12-03, issue #163)*.
 
 Verified: two tests in `ComposerCaretTests`. Not seen in the running app: the
 fault needs a recording and typing at the moment a line is copied.
+
+## Each paragraph is its own lazy row (2026-12-03, issue #163)
+
+Decision: the recording window's lazy stack shows each transcript paragraph
+as its own row (`Feed.filtered`), with the id of its first line. It no longer
+merges the paragraphs between two cards into one run (`Feed.grouped`). A row
+that follows a transcript row closes the gap above it to the gap between the
+paragraphs of a run (`Feed.continuingTranscript`), so the page looks as
+before. The Sessions detail keeps `Feed.grouped`: its stack is not lazy.
+
+Reason: all the transcript between two cards was one row. With few cards,
+most of a session was one row of hundreds of text views. When a line was
+copied into the body, that row changed, and the lazy stack removed it and did
+not put it back until the next update. So the transcript went blank for
+seconds. A probe in the dev build appended a line every 2.5 s to 600 short
+paragraphs. Before the change, the row's text views went to none after a
+line, and the window drew no transcript for up to 4.3 s (rendered from the
+window's layer every 50 ms). The main thread did not stall: the longest
+update took 93 ms, and `advisor.log` has no watchdog stall near a recording.
+After the change, no frame was blank in ten runs, with and without cards
+and at 3,000 paragraphs, and only the visible paragraphs had text views (15,
+not 600). An update after a line took at most 38 ms.
+
+Rejected:
+
+- Split a long paragraph into rows. A paragraph is a run of lines with no
+  pause over 2 s, and the real sessions in the log have none over 500
+  characters. The probe's paragraphs of 100 unbroken lines next to a card
+  still blank for about 250 ms when a new paragraph starts, as before the
+  change.
+- A plain `VStack`. It lays out the whole session on each line.
+
+Verified: three tests in `FeedTests`, and the probe above, which was removed
+before the commit. Not seen in a real recording.
 
 ## Revisit as it grows
 
