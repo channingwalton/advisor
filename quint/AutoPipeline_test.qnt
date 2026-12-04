@@ -11,10 +11,14 @@ module AutoPipeline_test {
   action pass(ts: List[str]): bool =
     timerFires.then(classifyEnds(st.nextPass - 1, Triggers(ts)))
 
+  /// A session start whose warm-up has ended, so that every lane is free.
+  action freshSession: bool =
+    sessionStart.then(warmUpEnds(0))
+
   /// A classify still running when Auto cards goes off starts no card.
   run autoOffDropsRunningClassifyTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .expect(st.inflight.length() == 1)
@@ -25,7 +29,7 @@ module AutoPipeline_test {
   /// Research waiting for a lane is dropped when Auto cards goes off, and can come up again.
   run autoOffDropsQueuedResearchTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(pass(List("b", "c")))
       .expect(st.busy == List(true, true))
@@ -42,7 +46,7 @@ module AutoPipeline_test {
   /// A classify waiting out the pause is cancelled when Auto cards goes off.
   run autoOffCancelsTimerTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .expect(st.timerArmed)
       .then(setAuto(false))
@@ -52,7 +56,7 @@ module AutoPipeline_test {
   /// Turning Auto cards back on classifies only what is said from then on.
   run autoResumeNewSpeechTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(setAuto(false))
       .then(utterance)
@@ -65,7 +69,7 @@ module AutoPipeline_test {
   /// A classify from before an off-and-on drops its result and keeps the skip.
   run staleClassifyKeepsSkipTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .then(setAuto(false))
@@ -76,7 +80,7 @@ module AutoPipeline_test {
   /// A failed classify re-feeds its window; a successful one moves past it (#43).
   run failedClassifyRefeedsTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .then(classifyEnds(0, Failed))
@@ -90,7 +94,7 @@ module AutoPipeline_test {
   /// A classify still running across a session restart neither starts cards nor moves the cursor.
   run sessionRestartTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .then(sessionStart)
@@ -101,7 +105,7 @@ module AutoPipeline_test {
   /// Ending the session drops research still waiting for a lane.
   run sessionEndDropsQueueTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(pass(List("b", "c")))
       .then(utterance)
@@ -113,7 +117,7 @@ module AutoPipeline_test {
   /// After three failed classifies the window is given up on (#43).
   run giveUpAfterThreeFailuresTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .then(classifyEnds(0, Failed))
@@ -128,7 +132,7 @@ module AutoPipeline_test {
   /// A covered subject makes no second card; its cover expires after the TTL.
   run coveredSubjectTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(pass(List("a")))
       .then(utterance)
@@ -142,7 +146,7 @@ module AutoPipeline_test {
   /// A line heard while a classify runs makes it run again once it ends.
   run rerunTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(timerFires)
       .then(utterance)
@@ -156,7 +160,7 @@ module AutoPipeline_test {
   /// Research that the queue bound drops is not covered, so it can come up again.
   run queueOverflowTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(pass(List("b", "c")))
       .then(utterance)
@@ -169,10 +173,31 @@ module AutoPipeline_test {
         not(st.covered.keys().contains("d")),
       })
 
+  /// The warm-up at a session start holds its lane, so the first card takes
+  /// another lane or waits; the end of the warm-up hands the lane to the
+  /// card that waits (#168).
+  run warmUpHoldsItsLaneTest =
+    init
+      .then(sessionStart)
+      .expect(st.warming == Set(0) and st.busy == List(true, false))
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .expect(and {
+        st.researching.keys() == Set(1),
+        st.queue == List({ subject: "c", anchor: 1 }),
+        noCardBehindWarmUp,
+      })
+      .then(warmUpEnds(0))
+      .expect(and {
+        st.warming == Set(),
+        st.queue == List(),
+        st.researching.get(0).subject == "c",
+      })
+
   /// A finished research lane takes the next queued research.
   run laneTakesQueuedResearchTest =
     init
-      .then(sessionStart)
+      .then(freshSession)
       .then(utterance)
       .then(pass(List("b", "c")))
       .then(utterance)

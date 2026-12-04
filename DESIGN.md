@@ -80,7 +80,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **main.ts.** Reads NDJSON from stdin and dispatches it; holds the live session prompt (seeded by `session_start`, replaced by `session_context`, prefixed to each task), the lane pools and the transient-lane runners. Sends `hello` on startup. Stray rejections and exceptions are logged, not fatal (issue #45).
 
-**AutoPipeline** (`autoPipeline.ts`). Each utterance or note restarts a 1.5 s quiet debounce; then the classifier gets only the lines past its cursor, consecutive same-source lines merged. The cursor commits only on a successful classify (a failed window is re-fed, up to 3 times). A pass that starts a new classifier session or thread also carries the last 8,000 characters before its window, as context only (#116). New subjects are deduped for 10 minutes (normalised in any script), queued (≤20) and dispatched to free research lanes, anchored to the last line of the window. Turning Auto cards off drops the pending classify, queued research and any in-flight classify result.
+**AutoPipeline** (`autoPipeline.ts`). Each utterance or note restarts a 1.5 s quiet debounce; then the classifier gets only the lines past its cursor, consecutive same-source lines merged. The cursor commits only on a successful classify (a failed window is re-fed, up to 3 times). A pass that starts a new classifier session or thread also carries the last 8,000 characters before its window, as context only (#116). New subjects are deduped for 10 minutes (normalised in any script), queued (≤20) and dispatched to free research lanes, anchored to the last line of the window. At a session start, the warm-up of a research lane holds that lane as a card does, and its end releases the lane and dispatches the queue (`warmUp`, #168). Turning Auto cards off drops the pending classify, queued research and any in-flight classify result.
 
 **Classifier** (`trigger.ts`). A persistent session on the shared provider and model, offered no tools (`noTools`; on Codex, no web search or network) and none of the user's settings; returns triggers of kind `question | context | factcheck` (only the kinds enabled in Preferences, at most 2 per pass) with a subject and query, steered by the sensitivity preference (conservative / balanced / eager) and by the live session prompt, which a conversation gets once and again after each edit. After 30 passes the session starts a new conversation, which opens with the recap (see *The classifier starts a new conversation every 30 passes*). Warmed at session start; 30 s timeout. A `question` becomes an `answer` card.
 
@@ -1038,7 +1038,10 @@ latency log of each stage stays on, on one `[sidecar +Xs]` timeline. Findings:
 - **Warm-ups.** The SDK starts a CLI subprocess on the first `run()` of each
   session (5–10 s; a cold Haiku classifier took 5.7–9.4 s). `session_start`
   warms the classifier (`warmClassifier()`) and the lead research lane, so the
-  first question does not wait for either.
+  first question does not wait for either. (This holds for a question that
+  comes after the warm-ups end. Since 2026-12-04, a card that comes while the
+  research warm-up runs takes another lane or waits for that lane: see *The
+  research warm-up holds its lane*.)
 
 The remaining floor is STT finalisation (about 8–12 s, in the app) and the time
 to gather local data. The ≤5 s aspiration is not met for agentic answers.
@@ -3089,7 +3092,8 @@ have this fault. A real interrupted Claude turn resolves as
 can stop a different turn. On the real CLI, a task queued behind an
 interrupted Claude turn still runs to success, and the session keeps it
 (checked 2026-11-02). So a Claude card queued behind the warm-up keeps the
-conversation.
+conversation. (Since 2026-12-04, no card waits behind the research warm-up:
+see *The research warm-up holds its lane*.)
 
 Rejected:
 - Forget the cursor on every cancelled card. It resends the conversation into
@@ -4690,6 +4694,78 @@ Rejected:
 
 Verified: three tests in `FeedTests`, and the probe above, which was removed
 before the commit. Not seen in a real recording.
+
+## The research warm-up holds its lane (2026-12-04, issue #168)
+
+Decision: at a session start, the warm-up of a research lane holds the lane
+as a card does (`AutoPipeline.warmUp`). A card that comes after the warm-up
+ends takes the warmed lane, as before. A card that comes while the warm-up
+runs takes another lane, or waits in the research queue. The end of the
+warm-up, with an answer or an error, releases the lane and dispatches the
+queue.
+
+Reason: the warm-up did not mark lane 0 busy, so the first card could take
+lane 0 while the warm-up ran. The card's task then waited behind the
+warm-up's turn in the same Claude CLI. A cancel of that card interrupted the
+CLI's current turn, which was the warm-up's turn. The app showed the card as
+cancelled, but the card's turn ran to its end: it sent its model requests and
+held the lane. No card showed a wrong answer, because the bundled CLI ends an
+interrupted turn with a `result` (`agent.interrupt.sdk.test.ts`). Codex did
+not have the fault: its `interrupt()` discards the queued card with the
+active turn (*Codex session ordering*). There, the change keeps the two
+providers alike.
+
+```mermaid
+sequenceDiagram
+  participant S as Sidecar
+  participant L0 as research0 CLI
+  participant L1 as research1 CLI
+  Note over S,L1: Before: the card waits behind the warm-up
+  S->>L0: warm-up turn
+  S->>L0: card turn (queued in the CLI)
+  S->>L0: cancel: interrupt()
+  L0-->>S: warm-up turn ends (error_during_execution)
+  L0-->>S: card turn runs to its end
+  Note over S,L1: After: the warm-up holds research0
+  S->>L0: warm-up turn (research0 busy)
+  S->>L1: card turn
+  S->>L1: cancel: interrupt()
+  L1-->>S: card turn ends (error_during_execution)
+  L0-->>S: warm-up ends: release research0, drain the queue
+```
+
+Rejected:
+
+- Keep lane 0 free, and interrupt the card's turn again when it starts. It
+  changes `AgentSession`, which must then know which turn belongs to which
+  card, and the card's turn still starts after the cancel.
+- Hold the lane, with no drain at the end of the warm-up. A card that waits
+  for that lane then waits for the next drain: the end of another card, the
+  next classify pass, or a change to the number of lanes. The spec finds this
+  (`queueOnlyWhenLanesBusy`).
+
+Cost: only a card that comes while the warm-up runs. It no longer uses the
+warm-up's CLI. With more than one lane (3 by default), it starts a cold CLI
+on another lane (5–10 s). With one lane, it waits for the end of the
+warm-up, as it waited behind the warm-up's turn before. If a Claude warm-up
+times out (15 s), that waiting card also pays a cold start. The drain starts
+it at the timeout, while the timed-out task is still at the head of the
+session's queue, so its `run()` recycles the session (issue #46). Before this
+change, the card ran in the same CLI when the interrupted turn ended. The
+first card comes only after a line, the 1.5 s pause and a classify pass.
+
+Verified: `noCardBehindWarmUp` in `AutoPipeline.qnt` failed on a model of the
+old code, and `queueOnlyWhenLanesBusy` failed on a model with no drain. Four
+unit tests in `autoPipeline.test.ts` cover the change. The AutoPipeline
+replay failed on each trace before the change. With the drain removed, the
+replay and one unit test failed. A script, not in the repo, ran the real
+`LanePool`, `AutoPipeline`, `AgentSession` and `handleCancel` on the bundled
+CLI against the fake Messages API (`fakeModel.ts`), with two lanes. With the
+old warm-up, the card ran on research0, the cancel interrupted the warm-up's
+request, and the card sent its own request after the cancel. With the
+change, the card ran on research1, and the cancel interrupted the card's own
+request. With one lane and a warm-up that timed out, the waiting card
+recycled the session, as *Cost* says.
 
 ## Revisit as it grows
 

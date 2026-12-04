@@ -240,9 +240,10 @@ export class CodexAgentSession implements Agent {
   }
 
   async interrupt(): Promise<void> {
-    // A lane assigns its card before run(), so that card can still be queued
-    // behind a warm-up. Explicit cancellation must discard that queued work,
-    // whereas an internal warm-up timeout may advance it.
+    // A lane assigns its card before run(), so that card can be queued behind
+    // earlier work in this session. (Since #168 no card waits behind a research
+    // warm-up.) Explicit cancellation must discard that queued work, whereas
+    // an internal warm-up timeout may advance it.
     // Queued work never reached the thread, and the stop drops the thread.
     const pending = this.pending.splice(0);
     this.active?.stop();

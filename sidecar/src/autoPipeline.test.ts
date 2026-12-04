@@ -493,3 +493,84 @@ test("#lane-pool a finished research lane is handed back through releaseLane", a
   assert.deepEqual(released, ["research0"]);
   assert.equal(lane.busy, false);
 });
+
+/// A pipeline over `n` research lanes that records the lane of each card, and
+/// a warm-up that the test ends by hand.
+function warmUpHarness(n: number) {
+  const transcript = new Transcript();
+  const pool: Lane[] = Array.from({ length: n }, (_, i) => ({
+    name: `research${i}`, busy: false,
+    session: { run: async () => ({ text: "" }), reset: () => {}, interrupt: async () => {} },
+  }));
+  const cards: string[] = [];
+  const released: string[] = [];
+  const logs: string[] = [];
+  const pipeline = new AutoPipeline({
+    transcript,
+    debounceMs: 0,
+    classify: async () => ({ ok: true, triggers: [{ kind: "question", subject: "Cedar", query: "Cedar" }] }),
+    freeLane: () => pool.find((l) => !l.busy),
+    releaseLane: (l) => { released.push(l.name); l.busy = false; },
+    research: async (lane) => { cards.push(lane.name); },
+    log: (line) => logs.push(line),
+  });
+  const warmedOn: string[] = [];
+  let endWarmUp: (ok: boolean) => void = () => assert.fail("no warm-up runs");
+  const startWarmUp = () =>
+    pipeline.warmUp((lane) => {
+      warmedOn.push(lane.name);
+      return new Promise((resolve, reject) => {
+        endWarmUp = (ok) => (ok ? resolve({ text: "READY" }) : reject(new Error("agent session reset")));
+      });
+    });
+  const say = (text: string) => {
+    transcript.push({ id: `u${transcript.entries.length + 1}`, source: "them", text, ts: 1 });
+    pipeline.heard();
+  };
+  return { pipeline, pool, cards, released, logs, warmedOn, startWarmUp, endWarmUp: (ok: boolean) => endWarmUp(ok), say };
+}
+
+test("#lane-pool the warm-up at a session start holds its lane, so the first card takes another (issue #168)", async () => {
+  const h = warmUpHarness(2);
+  h.pipeline.start();
+  h.startWarmUp();
+  assert.deepEqual(h.warmedOn, ["research0"]);
+  assert.equal(h.pool[0].busy, true, "the warm-up holds its lane");
+
+  h.say("What is Cedar?");
+  await settle();
+  assert.deepEqual(h.cards, ["research1"], "the card does not wait behind the warm-up's turn");
+});
+
+test("#lane-pool a card that waits for the warm-up's lane starts when the warm-up ends (issue #168)", async () => {
+  const h = warmUpHarness(1);
+  h.pipeline.start();
+  h.startWarmUp();
+  h.say("What is Cedar?");
+  await settle();
+  assert.deepEqual(h.cards, [], "the card waits for a lane");
+
+  h.endWarmUp(true);
+  await settle();
+  assert.deepEqual(h.released, ["research0", "research0"], "the warm-up, then the card, hand the lane back");
+  assert.deepEqual(h.cards, ["research0"]);
+});
+
+test("#lane-pool a warm-up that fails hands its lane back (issue #168)", async () => {
+  const h = warmUpHarness(1);
+  h.pipeline.start();
+  h.startWarmUp();
+  h.endWarmUp(false);
+  await settle();
+  assert.deepEqual(h.released, ["research0"]);
+  assert.equal(h.pool[0].busy, false);
+  assert.ok(h.logs.some((l) => l.includes("research warm-up") && l.includes("agent session reset")), h.logs.join("\n"));
+});
+
+test("#lane-pool with no free lane, a session start runs no warm-up", () => {
+  const h = warmUpHarness(1);
+  h.pool[0].busy = true;
+  h.pipeline.start();
+  h.startWarmUp();
+  assert.deepEqual(h.warmedOn, []);
+});

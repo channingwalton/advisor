@@ -283,10 +283,10 @@ function handle(msg: Inbound): void {
       // Warm the cold-spawn off the critical path: the first real question then
       // skips the SDK subprocess boot (~5-10s) on the classifier and lead
       // research lane. Best-effort, fire-and-forget; warm-up answers discarded.
+      // The research warm-up holds its lane until it ends (#168), so a card
+      // that comes sooner takes another lane (cold) or waits for that one.
       void warmClassifier().catch(guard("classifier warm-up"));
-      void research.all[0]?.session
-        .run("warm-up; reply READY", undefined, 15_000)
-        .catch(guard("research warm-up"));
+      pipeline.warmUp((lane) => lane.session.run("warm-up; reply READY", undefined, 15_000));
       log(`session ${msg.sessionId} started (sensitivity=${config.triggerSensitivity})`);
       break;
     case "utterance":

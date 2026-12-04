@@ -5,20 +5,28 @@
  *
  * Source: sidecar/src/autoPipeline.ts, class AutoPipeline, with the
  * transcript and the classifier cursor of sidecar/src/lanes.ts (Transcript),
- * and the session start and end of sidecar/src/main.ts.
+ * and the session start and end of sidecar/src/main.ts. The session start
+ * includes the warm-up of a research lane (`warmUp`).
  *
  * The code state (`st`) mirrors the private fields `auto`, `sessionActive`,
  * `debounceTimer` (armed or not), `classifying`, `rerunWanted`,
  * `classifyFailStreak`, `covered`, `queue` and `epoch`, and the transcript
  * entries with the classifier cursor. The environment is in `st` too: the
- * research lanes (`busy`, `researching`), the classify calls that are not
- * answered yet (`inflight`), and the clock (`now`).
+ * research lanes (`busy`, `researching`, `warming`), the classify calls that
+ * are not answered yet (`inflight`), and the clock (`now`).
  *
  * Granularity: Node has one thread, so a method runs whole until an `await`.
  * `runClassify` splits at its `await this.deps.classify(...)`: the timer fires
  * (`timerFires`, the part before the await) and the classifier answers
  * (`classifyEnds`, the rest and the `finally`). A research card splits the
- * same way (`drain` starts it; `researchEnds` releases the lane).
+ * same way (`drain` starts it; `researchEnds` releases the lane), and so does
+ * a warm-up (`sessionStart` starts it; `warmUpEnds` releases the lane).
+ *
+ * The warm-up holds its lane as a card does (#168). A card on that lane would
+ * wait behind the warm-up's turn in the same CLI, and a cancel of the card
+ * would interrupt the warm-up's turn: `noCardBehindWarmUp`. The end of the
+ * warm-up drains the queue, or a card that waits for that lane waits for the
+ * next drain: `queueOnlyWhenLanesBusy`.
  *
  * The `classifying` flag is the lock that serialises the classify passes.
  * USE_LOCK = false removes the check `if (this.classifying)`. That instance
@@ -34,7 +42,9 @@
  * Left out: the text of the lines, the merge of lines into the window and
  * the recap (`mergedLines`, `classifierRecap`), the session prompt, the
  * subject normalisation (the subjects here are already keys), the log lines
- * and their times (`heardAt`, `lastHeardAt`).
+ * and their times (`heardAt`, `lastHeardAt`), and the reset of the research
+ * pool at a session start (`LanePool.reset`, see LanePool.qnt): here a lane
+ * keeps its research or warm-up across a start.
  */
 module AutoPipeline {
   /// The trigger lists that a successful classify can return.
@@ -68,6 +78,7 @@ module AutoPipeline {
     cursor: int,
     busy: List[bool],
     researching: int -> Queued,
+    warming: Set[int],
     inflight: List[Pass],
     now: int,
     nextLine: int,
@@ -180,6 +191,7 @@ module AutoPipeline {
     cursor: 0,
     busy: List(),
     researching: Map(),
+    warming: Set(),
     inflight: List(),
     now: 0,
     nextLine: 1,
@@ -196,11 +208,32 @@ module AutoPipeline {
     ab' = initialAbstract,
   }
 
-  /// main.ts `session_start`: `live.start` clears the transcript, then `start()`.
+  /// `warmUp()`: the warm-up holds a free lane, as a card does (#168).
+  pure def warmUp(s: State): State = {
+    val lane = lowestFreeLane(s)
+    if (lane < 0) s
+    else { ...s, busy: s.busy.replaceAt(lane, true), warming: s.warming.union(Set(lane)) }
+  }
+
+  /// main.ts `session_start`: `live.start` clears the transcript, then
+  /// `start()`, then `warmUp()`.
   action sessionStart: bool = all {
-    st' = { ...st, entries: List(), cursor: 0, epoch: st.epoch + 1, sessionActive: true,
-            covered: Map(), failStreak: 0, queue: List() },
+    st' = warmUp({ ...st, entries: List(), cursor: 0, epoch: st.epoch + 1, sessionActive: true,
+                   covered: Map(), failStreak: 0, queue: List() }),
     ab' = ab,
+  }
+
+  /// The warm-up on `lane` ends: `releaseLane`, then `drain()`.
+  action warmUpEnds(lane: int): bool = {
+    val w = drain({
+      st: { ...st, busy: st.busy.replaceAt(lane, false), warming: st.warming.exclude(Set(lane)) },
+      ab: ab,
+    })
+    all {
+      st.warming.contains(lane),
+      st' = w.st,
+      ab' = w.ab,
+    }
   }
 
   /// main.ts `session_end`: `end()`, then `live.end` clears the transcript.
@@ -322,6 +355,7 @@ module AutoPipeline {
         classifyEnds(st.inflight[idx].id, if (ok) Triggers(ts) else Failed),
       },
       all { rare <= 1, researchEnds(lane) },
+      all { rare <= 1, warmUpEnds(lane) },
       all { rare <= 1, tick },
     }
   }
@@ -369,8 +403,13 @@ module AutoPipeline {
   /// No automatic research waits while Auto cards is off or outside a session.
   val noQueueWhenOff: bool = not(st.auto and st.sessionActive) implies st.queue.length() == 0
 
-  /// A lane is busy exactly while research runs on it.
-  val lanesAgree: bool = st.busy.indices().forall(i => st.busy[i] iff st.researching.keys().contains(i))
+  /// A lane is busy exactly while research or a warm-up runs on it.
+  val lanesAgree: bool = st.busy.indices().forall(i =>
+    st.busy[i] iff (st.researching.keys().contains(i) or st.warming.contains(i)))
+
+  /// No card runs on a lane whose warm-up runs, where it would wait behind the
+  /// warm-up's turn, and a cancel would interrupt that turn, not the card's (#168).
+  val noCardBehindWarmUp: bool = st.researching.keys().intersect(st.warming) == Set()
 
   /// The fail streak stays below its bound.
   val streakBounded: bool = 0 <= st.failStreak and st.failStreak < RETRIES
@@ -389,6 +428,9 @@ module AutoPipeline {
   val failedOnce: bool = st.failStreak > 0
   val twoPassesInFlight: bool = st.inflight.length() >= 2
   val allLanesBusy: bool = lowestFreeLane(st) < 0
+  val warmUpRunning: bool = st.warming.size() > 0
+  /// Research waits for a lane while a warm-up holds one.
+  val researchWaitsForWarmUp: bool = st.warming.size() > 0 and st.queue.length() > 0
   /// A queued subject lost its cover while it waited.
   val queuedCoverExpired: bool =
     st.queue.foldl(false, (f, q) => f or not(st.covered.keys().contains(q.subject)))

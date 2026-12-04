@@ -165,7 +165,8 @@ module AgentSessionWarmUp_test {
 
   /// A cancel of the real task interrupts the warm-up's turn, because the
   /// warm-up still runs. If that turn ends without a result, the warm-up
-  /// resolves with the real task's result.
+  /// resolves with the real task's result. Since #168 no card waits behind a
+  /// warm-up, so no cancel comes in this state.
   run cancelHitsWarmUpTurnTest =
     init
       .then(newTask)
@@ -212,7 +213,9 @@ module AgentSessionWarmUpCli_test {
 
   /// A cancel of the real task interrupts the warm-up's turn. That turn ends
   /// with a result, so the warm-up keeps its own result, and the real task
-  /// runs to its end and gets its own answer.
+  /// runs to its end and gets its own answer. This was the fault of #168: the
+  /// card was shown as cancelled, but its turn ran to its end. Now no card
+  /// waits behind a warm-up (AutoPipeline.qnt, `noCardBehindWarmUp`).
   run cancelHitsWarmUpTurnTest =
     init
       .then(newTask)

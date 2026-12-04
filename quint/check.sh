@@ -50,11 +50,11 @@ SIMULATE=(
    | passesBound knownContextIsHeld recapPendingMeansFresh okPassSawContext newConversationHasNoUpdate
    | limitReset updateSent removalSent contextUnknown silentRestart warmed failedTurnKept failedTurnLost failedTurnDropped"
   "AutoPipeline.qnt AutoPipelineLocked
-   | noDoubleJudge cursorInRange linesAccounted currentPassAtCursor oneClassifyAtATime queueBounded queueOnlyWhenLanesBusy noQueueWhenOff lanesAgree streakBounded
-   | researchStarted researchQueued queueOverflowed coveredSubjectSkipped coveredSubjectExpired windowGivenUp staleResultDropped linesSkippedByToggle rerunScheduled failedOnce allLanesBusy queuedCoverExpired"
+   | noDoubleJudge cursorInRange linesAccounted currentPassAtCursor oneClassifyAtATime queueBounded queueOnlyWhenLanesBusy noQueueWhenOff lanesAgree streakBounded noCardBehindWarmUp
+   | researchStarted researchQueued queueOverflowed coveredSubjectSkipped coveredSubjectExpired windowGivenUp staleResultDropped linesSkippedByToggle rerunScheduled failedOnce allLanesBusy queuedCoverExpired warmUpRunning researchWaitsForWarmUp"
   "AutoPipeline.qnt AutoPipelineReplay
-   | noDoubleJudge cursorInRange linesAccounted currentPassAtCursor oneClassifyAtATime queueBounded queueOnlyWhenLanesBusy noQueueWhenOff lanesAgree streakBounded
-   | researchStarted researchQueued windowGivenUp staleResultDropped linesSkippedByToggle"
+   | noDoubleJudge cursorInRange linesAccounted currentPassAtCursor oneClassifyAtATime queueBounded queueOnlyWhenLanesBusy noQueueWhenOff lanesAgree streakBounded noCardBehindWarmUp
+   | researchStarted researchQueued windowGivenUp staleResultDropped linesSkippedByToggle warmUpRunning researchWaitsForWarmUp"
   "AgentSession.qnt AgentSessionSmall
    | currentConsistent cliIsSuffixOfPending endedSpawnsEmpty settledMatchesOutcome resolvesOnce unsettledTracked ownResult ownText coldIsFirst noLostResult
    | answered timedOutTask resetTask endedTask startFailedTask recycledOnSettled recycledOnFolders droppedResult staleResultIgnored cancelInterrupted loopEnded textReceived coldAfterRecycle"

@@ -1,8 +1,8 @@
 /// Replays the traces of quint/AutoPipeline.qnt (the AutoPipelineReplay
 /// instance) on the real AutoPipeline, with the real Transcript and
 /// LiveSession. The test plays the environment of the spec: a fake timer for
-/// the debounce, a classifier and research lanes that it answers by hand, and
-/// a clock. After each step it checks the private fields, the transcript, the
+/// the debounce, a classifier, research lanes and warm-ups that it answers by
+/// hand, and a clock. After each step it checks the private fields, the transcript, the
 /// lanes, the classify calls in flight and the research that started against
 /// the state of the spec. `quint/generate-traces.sh` writes the traces (see
 /// quint/README.md).
@@ -45,6 +45,8 @@ function harness(t: { mock: { method: (o: object, name: string, fn: unknown) => 
   /// The research on each lane, and every research that started.
   const running = new Map<number, Queued & { done: () => void }>();
   const dispatched: Queued[] = [];
+  /// The warm-up on each lane: the call that ends it.
+  const warming = new Map<number, () => void>();
   const pool: Lane[] = Array.from({ length: LANES }, (_, i) => ({
     name: `research${i}`,
     busy: false,
@@ -83,13 +85,23 @@ function harness(t: { mock: { method: (o: object, name: string, fn: unknown) => 
     cursor: live.transcript.cursor("classifier"),
     busy: pool.map((l) => l.busy),
     researching: [...running.entries()].map(([lane, q]) => [lane, { subject: q.subject, anchor: q.anchor }]).sort(),
+    warming: [...warming.keys()].sort(),
     inflight: [...pending.keys()],
     now: clock / TICK_MS,
     dispatched: [...dispatched],
   });
 
+  const warmUp = () =>
+    pipeline.warmUp(
+      (lane) =>
+        new Promise<void>((resolve) => {
+          const i = pool.indexOf(lane);
+          warming.set(i, () => { warming.delete(i); resolve(); });
+        })
+    );
+
   return {
-    pipeline, live, timers, pending, calls, running, real,
+    pipeline, live, timers, pending, calls, running, warming, real, warmUp,
     tick: () => { clock += TICK_MS; },
     fire: () => {
       assert.equal(timers.size, 1, "one debounce timer");
@@ -123,6 +135,7 @@ function spec(state: ItfState) {
     cursor: itf.int(f("cursor")),
     busy: itf.list(f("busy")).map(itf.bool),
     researching: itf.map(f("researching")).map(([k, v]) => [itf.int(k), queued(v)]).sort(),
+    warming: itf.set(f("warming")).map(itf.int).sort(),
     inflight: itf.list(f("inflight")).map((p) => itf.int(itf.field(p, "id"))),
     now: itf.int(f("now")),
     dispatched: itf.list(itf.field(ab, "dispatched")).map(queued),
@@ -149,6 +162,7 @@ for (const { file, states } of traces) {
         case "sessionStart":
           h.live.start("");
           h.pipeline.start();
+          h.warmUp();
           break;
         case "sessionEnd":
           h.pipeline.end();
@@ -196,6 +210,14 @@ for (const { file, states } of traces) {
           const card = h.running.get(lane);
           assert.ok(card, `${clue}: no research on lane ${lane}`);
           card.done();
+          await flush();
+          break;
+        }
+        case "warmUpEnds": {
+          const lane = itf.int(state.pick("lane"));
+          const end = h.warming.get(lane);
+          assert.ok(end, `${clue}: no warm-up on lane ${lane}`);
+          end();
           await flush();
           break;
         }

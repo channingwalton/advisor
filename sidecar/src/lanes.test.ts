@@ -165,8 +165,9 @@ test("#context-lane-recycle a lane whose session lost the conversation without a
 });
 
 test("#context-lane-recycle a cancelled card whose session kept the conversation keeps the cursor", async () => {
-  // A Claude card queued behind the warm-up: the cancel stops the warm-up, and
-  // the card's own turn still completes in the session.
+  // A Claude card queued behind another turn, as a card behind the warm-up was
+  // before #168: the cancel stops that turn, and the card's own turn still
+  // completes in the session.
   const transcript = new Transcript();
   const lane = scriptedLane([{ text: "a project" }, { text: "Priya" }]);
   const d = deps(transcript);

@@ -141,6 +141,24 @@ export class AutoPipeline {
     }
   }
 
+  /// Warm a free research lane at a session start: `run` starts its CLI, so
+  /// that the first card does not wait for the cold start. The warm-up holds
+  /// the lane as a card does, and its end hands the lane back and drains the
+  /// queue. A card on that lane would wait behind the warm-up's turn in the
+  /// same CLI, and a cancel would interrupt the warm-up's turn, not the
+  /// card's (#168).
+  warmUp(run: (lane: Lane) => Promise<unknown>): void {
+    const lane = this.deps.freeLane();
+    if (!lane) return;
+    lane.busy = true;
+    void run(lane)
+      .finally(() => {
+        this.releaseLane(lane);
+        this.drain();
+      })
+      .catch((err) => this.log(`fire-and-forget research warm-up rejected: ${err}`));
+  }
+
   /// Dispatch queued research to free lanes.
   drain(): void {
     while (this.queue.length > 0) {

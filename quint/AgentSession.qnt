@@ -23,8 +23,10 @@
  *
  * Caller assumption (const WARM_UP_OVERLAP). The callers in main.ts run one task
  * at a time on a session (the AutoPipeline `classifying` flag, a lane's `busy`
- * flag), except that a warm-up, the first task of a new session, can still run
- * when the first real task comes. With WARM_UP_OVERLAP = false a task runs only
+ * flag), except that the classifier's warm-up, the first task of a new session,
+ * can still run when the first classify pass comes. A research lane's warm-up
+ * holds the lane's `busy` flag, so no card waits behind it (#168, see
+ * AutoPipeline.qnt). With WARM_UP_OVERLAP = false a task runs only
  * when every earlier task is settled. With true, one more task can run while
  * the only unsettled task is the first task of the current spawn. Timeouts fire
  * in the order of the runs, because each caller of one session uses a timeout no
@@ -473,7 +475,8 @@ module AgentSessionWarmUp {
 /// with a result, as the bundled Claude CLI does (agent.interrupt.sdk.test.ts).
 /// Each task then gets its own result. A cancel of the real task while the
 /// warm-up's turn runs interrupts the warm-up's turn, and the real task runs
-/// to its end.
+/// to its end. No caller does this now: a classify pass has no cancel, and a
+/// card never waits behind a warm-up (#168).
 module AgentSessionWarmUpCli {
   import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true).*
 }
