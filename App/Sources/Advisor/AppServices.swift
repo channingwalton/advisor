@@ -14,7 +14,7 @@ final class AppServices: ObservableObject {
     let writer: SessionWriter
     /// Set by the recording window when it builds its `Recorder`; weak so closing
     /// that window releases the audio device after its queued teardown completes.
-    weak var recorder: Recorder?
+    weak var recorder: (any ClosableRecorder)?
 
     @Published private(set) var isClosingRecording = false
     private(set) var recordingCloseTask: Task<Void, Never>?
@@ -30,13 +30,16 @@ final class AppServices: ObservableObject {
     private let reportUnsaved: @MainActor (UnsavedNote) -> Void
     /// Set by ⌘Q: no report then, because an alert cannot outlive the exit.
     private var quitting = false
+    /// Starts the tasks of the close (quint/RecordingClose.qnt).
+    private let waits: any CloseWaits
 
     init(
         resolveDirectory: @escaping () -> URL = { SessionArchive.directory },
         recoveryDirectory: URL = SessionArchive.recoveryDirectory,
         closeTimeout: Duration = Deadline.recordingTeardown,
         makeSidecar: @MainActor (TranscriptStore) -> SidecarManager = { SidecarManager(store: $0) },
-        reportUnsaved: @escaping @MainActor (UnsavedNote) -> Void = UnsavedNoteAlert.show
+        reportUnsaved: @escaping @MainActor (UnsavedNote) -> Void = UnsavedNoteAlert.show,
+        waits: any CloseWaits = LiveTeardownWaits()
     ) {
         let store = TranscriptStore()
         self.store = store
@@ -45,6 +48,7 @@ final class AppServices: ObservableObject {
         self.recoveryDirectory = recoveryDirectory
         self.closeTimeout = closeTimeout
         self.reportUnsaved = reportUnsaved
+        self.waits = waits
     }
 
     /// Whether agent work for the recording still runs: a card that researches,
@@ -79,8 +83,7 @@ final class AppServices: ObservableObject {
         recorder?.onUtterance = nil
         let stop = recorder?.stop()
         sidecar.sendSessionEnd()
-        let task = Task<Void, Never> { @MainActor in
-            await stop?.value
+        let task = waits.afterStop(stop) { [writer] in
             // A close that gave up at its deadline cancels this task. The note
             // is released by then, and the writer may hold the next session.
             guard !Task.isCancelled else { return }
@@ -97,15 +100,7 @@ final class AppServices: ObservableObject {
     @discardableResult
     func drainRecording() -> Task<Bool, Never> {
         if let recordingDrainTask { return recordingDrainTask }
-        let end = endRecording()
-        let timeout = closeTimeout
-        let task = Task { @MainActor in
-            let stopped = await Deadline.wait(atMost: timeout, for: { await end.value })
-            if !stopped {
-                appLog.write("[advisor] close: recorder still stopping after \(timeout) — the close goes on without it")
-            }
-            return stopped
-        }
+        let task = waits.drain(endRecording(), atMost: closeTimeout)
         recordingDrainTask = task
         return task
     }
@@ -120,35 +115,39 @@ final class AppServices: ObservableObject {
         isClosingRecording = true
         let end = endRecording()
         let drain = drainRecording()
-        let task = Task { @MainActor in
-            if await !drain.value {
-                end.cancel()
-                if writer.isSessionActive { writer.end() }
-            }
-            // Cards may have finished while the close guard waited. Save them
-            // before releasing ownership, then retire the old STT generation.
-            // The store is cleared below, so a failed save keeps a copy.
-            let unsaved = writer.saveFinal(recoveringInto: recoveryDirectory)
-            writer.releaseNote()
-            TranscriptWindowContext.shared.liveFileURL = nil
-            // A card still on its way for this recording must not enter the
-            // next, and one that still researches can land nowhere now.
-            sidecar.closeRecording()
-            for card in store.cards where card.isResearching { sidecar.sendCancel(card.id) }
-            store.sessionGeneration += 1
-            store.utterances = []
-            store.cards = []
-            store.notes = []
-            store.volatile = [:]
-            recorder = nil
-            recordingEndTask = nil
-            recordingDrainTask = nil
-            recordingCloseTask = nil
-            isClosingRecording = false
-            if let unsaved, !quitting { reportUnsaved(unsaved) }
-        }
+        let task = waits.afterDrain(drain) { [self] stopped in finishClose(stopped: stopped, end: end) }
         recordingCloseTask = task
         return task
+    }
+
+    /// The close task after its drain (`stopped`: the recorder stopped in
+    /// time): save the note, release it, and clear the store.
+    private func finishClose(stopped: Bool, end: Task<Void, Never>) {
+        if !stopped {
+            end.cancel()
+            if writer.isSessionActive { writer.end() }
+        }
+        // Cards may have finished while the close guard waited. Save them
+        // before releasing ownership, then retire the old STT generation.
+        // The store is cleared below, so a failed save keeps a copy.
+        let unsaved = writer.saveFinal(recoveringInto: recoveryDirectory)
+        writer.releaseNote()
+        TranscriptWindowContext.shared.liveFileURL = nil
+        // A card still on its way for this recording must not enter the
+        // next, and one that still researches can land nowhere now.
+        sidecar.closeRecording()
+        for card in store.cards where card.isResearching { sidecar.sendCancel(card.id) }
+        store.sessionGeneration += 1
+        store.utterances = []
+        store.cards = []
+        store.notes = []
+        store.volatile = [:]
+        recorder = nil
+        recordingEndTask = nil
+        recordingDrainTask = nil
+        recordingCloseTask = nil
+        isClosingRecording = false
+        if let unsaved, !quitting { reportUnsaved(unsaved) }
     }
 
     /// Start the sidecar and publish the shared handles the Sessions browser
@@ -171,11 +170,12 @@ extension AppServices: Quitting {
     /// in the echo delay and the finals the speech engines emit while stopping
     /// reach the note, which is flushed and released, with the window's
     /// controls locked meanwhile (`isClosingRecording`). Joins a close already
-    /// under way. With no recording window, note or close, there is nothing to do.
-    func shutdown() async {
+    /// under way, and returns the close for `QuitSequence` to wait for. With no
+    /// recording window, note or close, there is nothing to do (nil).
+    func shutdown() -> Task<Void, Never>? {
         quitting = true
-        guard recorder != nil || writer.currentFileURL != nil || recordingCloseTask != nil else { return }
-        await releaseRecording().value
+        guard recorder != nil || writer.currentFileURL != nil || recordingCloseTask != nil else { return nil }
+        return releaseRecording()
     }
 
     /// The final step of ⌘Q, run even if `shutdown` was cut off at the
@@ -194,3 +194,11 @@ extension AppServices: Quitting {
         sidecar.stopForExit(waitingUpTo: 1)
     }
 }
+
+/// What the close needs of the recording window's recorder (`Recorder`).
+protocol ClosableRecorder: AnyObject {
+    @MainActor var onUtterance: ((Utterance) -> Void)? { get set }
+    @MainActor @discardableResult func stop() -> Task<Void, Never>
+}
+
+extension Recorder: ClosableRecorder {}

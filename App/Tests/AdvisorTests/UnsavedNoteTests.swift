@@ -118,7 +118,7 @@ private func say(_ store: TranscriptStore) {
         say(services.store)
         try folders.breakSessions()
 
-        if !cutOff { await services.shutdown() }
+        if !cutOff { await services.shutdown()?.value }
         services.finishQuit()
 
         #expect(reported.isEmpty, "cut off: \(cutOff)")

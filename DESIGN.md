@@ -87,7 +87,7 @@ Detail and rationale live in the dated sections below; this is the map.
 **Card lanes** (`lanes.ts`). Every card-answering session takes `cardLaneOptions`: one system prompt (`buildResearchSystem()`: persona plus fixed operating rules — lead with the answer, notes first then web, no narration, cite, say "couldn't verify", never ask), the tools `WebSearch`, `WebFetch`, `Read`, `Grep`, `Glob` plus the user's own connectors, and the effort preference. The per-task instruction comes from `researchTask` (answer / context / fact-check), `replyTask`, `summaryTask`, `documentQuestionTask` or `documentResearchTask`. Two kinds of lane:
 
 - *Pooled, persistent* — research lanes (3 by default, 1–8 from the app) and the query lane (`QueryLanes`; a session start retires one still answering rather than aborting it — see *Ask and Note from the toolbar*; a query while it answers gets an extra lane — see *A second Ask runs beside the first*). `Transcript` keeps a cursor per lane, so each task carries only the conversation that lane hasn't seen. `runCard` opens a `pending` card, then streams into it. A failed turn resets the lane and forgets its cursor, so its next card replays the conversation. A turn that loses the conversation with no error (`TaskResult.contextLost`, a cancelled Codex turn) forgets the cursor with no reset (#112). Each card also gives the session the lines before the cursor as its `recap`, which the session sends only to a new conversation, such as a Claude CLI that stopped between cards (#126).
-- *Transient, one-shot* — card follow-ups (≤3 at once), the live summary, and saved-session tasks (ask, research, follow-up, summarise; ≤2 at once). Created per request, disposed after, never holding a pool slot.
+- *Transient, one-shot* — card follow-ups (≤3 at once), the live summary, and saved-session tasks (ask, research, follow-up, summarise; ≤2 at once). Created per request, disposed after, never holding a pool slot. `OneShotSlots` takes a slot only after the lane is made: a request over the cap, or whose lane cannot be made, fails at once with a frame and takes no slot (2026-12-04, `quint/OneShotLanes.qnt`).
 
 **Query lane.** The Ask box (a `query` card with no anchor, so it sorts in at the time of asking) and right-click actions (the action's kind, anchored under the clicked line). One at a time on the lane. A query that comes while it answers runs on an extra lane (`QueryLanes.take`), up to three busy query lanes; past that it gets a failed card that holds the question (#110). Gets its conversation through its own cursor, like a research lane.
 
@@ -1266,6 +1266,17 @@ wedged SpeechAnalyzer held the finishing overlay, and the close guard refused
 every other close. Now both paths wait through `AppServices.drainRecording`,
 which waits at most 5 s. The Wait path and the close task share that one
 task, so a wedged engine costs one deadline, not two.
+
+**The close and quit tasks start through ports (2026-12-04).** `AppServices`
+starts its end, drain and close tasks through `CloseWaits`, and
+`QuitSequence` starts its task through `QuitWaits` (`TeardownWaits.swift`).
+`LiveTeardownWaits` is the code from before: tasks on the main actor, with
+`Deadline.wait`. `shutdown` now starts the close and returns it in the quit
+task's first turn, and the quit's deadline starts after that. Before, a racer
+task of `Deadline.wait` ran `shutdown`, so the deadline could come before
+`shutdown` ran. Reason: the replay of `quint/RecordingClose.qnt` holds each
+task until the spec's step for it. With plain tasks, a task that ended let the
+next task run before the test could take the spec's next step.
 
 **A card cannot cross into the next recording (2026-11-29, code review).**
 The close guard counted only the cards that research. An Ask whose first

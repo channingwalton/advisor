@@ -319,6 +319,40 @@ export function claimQueryLane(
   };
 }
 
+/// The slots of one kind of one-shot lane (follow-up replies, document
+/// tasks): a new agent session for each request, at most `cap` at once. A
+/// request that gets no lane, past the cap or when the lane can't be made,
+/// gets the reason and takes no slot, so its caller fails it at once with a
+/// frame. Before, the slot was taken first, and a lane that couldn't be made
+/// kept it for good and sent nothing (quint/OneShotLanes.qnt).
+export class OneShotSlots {
+  private active = 0;
+
+  constructor(private readonly cap: number, private readonly busyReason: string) {}
+
+  /// The slots in use.
+  get inUse(): number {
+    return this.active;
+  }
+
+  take(make: () => Lane): { lane: Lane } | { reason: string } {
+    if (this.active >= this.cap) return { reason: this.busyReason };
+    let lane: Lane;
+    try {
+      lane = make();
+    } catch (err) {
+      return { reason: `couldn't start an agent: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    this.active++;
+    return { lane };
+  }
+
+  /// The request's lane ended.
+  release(): void {
+    this.active--;
+  }
+}
+
 /// The lane for a live summary, and the frame that opens its card: a new card
 /// that carries the request's id, or, on a re-summarise, an update of the
 /// existing card. When the lane can't be made, the frame fails the card

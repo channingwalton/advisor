@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TaskResult } from "./agent.js";
 import type { Outbound } from "./protocol.js";
-import { cardLaneOptions, claimQueryLane, LanePool, LiveSession, openSummary, QueryLanes, runCard, Transcript, type Lane, type RunCardDeps } from "./lanes.js";
+import { cardLaneOptions, claimQueryLane, LanePool, LiveSession, OneShotSlots, openSummary, QueryLanes, runCard, Transcript, type Lane, type RunCardDeps } from "./lanes.js";
 import { loadPastSessionsFolder, loadReadableFolders, mergeConfig } from "./config.js";
 
 /// A session that records each prompt and answers from a script; `reset()` is
@@ -77,6 +77,29 @@ test("#close-awaited-cards a summary whose agent can't start fails its card", ()
     cardId: "c4",
     frame: { type: "card_update", id: "c4", body: "failed: couldn't start an agent: no agent", state: "failed" },
   });
+});
+
+// quint/OneShotLanes.qnt: a one-shot request that gets no lane fails at once
+// and takes no slot, past the cap or when the lane can't be made.
+test("a one-shot slot is refused past the cap, and freed by release", () => {
+  const slots = new OneShotSlots(2, "too many replies in flight");
+  const lane = scriptedLane([]);
+  assert.deepEqual(slots.take(() => lane), { lane });
+  assert.deepEqual(slots.take(() => lane), { lane });
+  assert.deepEqual(slots.take(() => lane), { reason: "too many replies in flight" });
+  assert.equal(slots.inUse, 2);
+  slots.release();
+  assert.deepEqual(slots.take(() => lane), { lane });
+});
+
+test("a one-shot lane that can't be made takes no slot", () => {
+  const slots = new OneShotSlots(1, "too many replies in flight");
+  const broken = () => { throw new Error("no agent"); };
+  assert.deepEqual(slots.take(broken), { reason: "couldn't start an agent: no agent" });
+  assert.deepEqual(slots.take(broken), { reason: "couldn't start an agent: no agent" });
+  assert.equal(slots.inUse, 0);
+  const lane = scriptedLane([]);
+  assert.deepEqual(slots.take(() => lane), { lane });
 });
 
 test("runCard reports a card's first text once, as it is sent", async () => {

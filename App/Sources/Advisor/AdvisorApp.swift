@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// or after its deadline. A second ⌘Q meanwhile changes nothing.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let quitting = quitting
-        quit.start(shutdown: { await quitting?.shutdown() }, finish: { quitting?.finishQuit() })
+        quit.start(shutdown: { quitting?.shutdown() }, finish: { quitting?.finishQuit() })
         return .terminateLater
     }
 }

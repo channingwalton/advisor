@@ -604,7 +604,7 @@ struct RecordingPersistenceTests {
         harness.micEngine.setStopDelay(nanoseconds: 100_000_000)
         harness.sysEngine.finaliseOnStop("Remote concluding remarks")
 
-        await services.shutdown()
+        await services.shutdown()?.value
         services.finishQuit()
 
         let saved = try String(contentsOf: url, encoding: .utf8)
@@ -649,7 +649,7 @@ struct RecordingPersistenceTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let services = AppServices(resolveDirectory: { root })
         let generation = services.store.sessionGeneration
-        await services.shutdown()
+        #expect(services.shutdown() == nil)
         #expect(services.store.sessionGeneration == generation)
     }
 

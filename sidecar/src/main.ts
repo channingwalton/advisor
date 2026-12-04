@@ -10,7 +10,7 @@ import { ProcessCardIDs } from "./cardIds.js";
 import { Inbound, log, logSync, send, utteranceLogLine } from "./protocol.js";
 import { handleCancel } from "./cancel.js";
 import { cardUpdateFrame, guardedRun } from "./guardedRun.js";
-import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, openSummary, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
+import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, OneShotSlots, openSummary, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
 import { AutoPipeline } from "./autoPipeline.js";
 import {
   cardKind,
@@ -114,24 +114,22 @@ function runCard(
 /// Each reply spawns a fresh SDK subprocess; cap concurrent ones so a burst of
 /// taps can't fork unbounded processes.
 const MAX_CONCURRENT_REPLIES = 3;
-let activeReplies = 0;
+const replySlots = new OneShotSlots(
+  MAX_CONCURRENT_REPLIES, "too many replies in flight — wait for one to finish"
+);
 /// In-flight reply lanes, keyed by the card they answer, so a `cancel` can find
 /// and interrupt them — they live outside the research pool and the query lanes.
 const replyLanes: Lane[] = [];
 
 async function runCardReply(msg: Extract<Inbound, { type: "card_reply" }>): Promise<void> {
   const header = `${msg.base}\n\n---\n\n**You:** ${msg.replyText}\n\n`;
-  if (activeReplies >= MAX_CONCURRENT_REPLIES) {
-    send({
-      type: "card_update",
-      id: msg.cardId,
-      body: header + "failed: too many replies in flight — wait for one to finish",
-      state: "failed",
-    });
+  const slot = replySlots.take(() => makeLane("reply"));
+  if ("reason" in slot) {
+    log(`reply refused: ${slot.reason}`);
+    send({ type: "card_update", id: msg.cardId, body: header + `failed: ${slot.reason}`, state: "failed" });
     return;
   }
-  activeReplies++;
-  const lane = makeLane("reply");
+  const { lane } = slot;
   lane.currentCardId = msg.cardId;
   replyLanes.push(lane);
   send({ type: "card_update", id: msg.cardId, body: header + "…", state: "pending" });
@@ -149,7 +147,7 @@ async function runCardReply(msg: Extract<Inbound, { type: "card_reply" }>): Prom
     const i = replyLanes.indexOf(lane);
     if (i >= 0) replyLanes.splice(i, 1);
     cancelledCards.delete(msg.cardId);
-    activeReplies--;
+    replySlots.release();
   }
 }
 
@@ -159,7 +157,9 @@ async function runCardReply(msg: Extract<Inbound, { type: "card_reply" }>): Prom
 /// parallel-safe and works mid-session. Streamed back as document_answer on the
 /// request id. Cap concurrent ones so a burst can't fork unbounded subprocesses.
 const MAX_CONCURRENT_DOC_QUESTIONS = 2;
-let activeDocQuestions = 0;
+const documentSlots = new OneShotSlots(
+  MAX_CONCURRENT_DOC_QUESTIONS, "too many questions in flight — wait for one to finish"
+);
 /// In-flight document lanes (history-browser ask/summarise), keyed via
 /// currentCardId (the request id) so a `cancel` can find and interrupt them.
 /// Transient, outside the research pool — like reply/summary lanes.
@@ -171,17 +171,13 @@ const documentLanes: Lane[] = [];
 /// in the prompt. Cancel-aware like runCardReply: a `cancel` for `id` interrupts
 /// the run and suppresses the remaining sends so the app's "cancelled" stands.
 async function runDocumentTask(id: string, prompt: string): Promise<void> {
-  if (activeDocQuestions >= MAX_CONCURRENT_DOC_QUESTIONS) {
-    send({
-      type: "document_answer",
-      id,
-      body: "failed: too many questions in flight — wait for one to finish",
-      state: "failed",
-    });
+  const slot = documentSlots.take(() => makeLane("document"));
+  if ("reason" in slot) {
+    log(`document task refused: ${slot.reason}`);
+    send({ type: "document_answer", id, body: `failed: ${slot.reason}`, state: "failed" });
     return;
   }
-  activeDocQuestions++;
-  const lane = makeLane("document");
+  const { lane } = slot;
   lane.currentCardId = id;
   documentLanes.push(lane);
   send({ type: "document_answer", id, body: "…", state: "pending" });
@@ -196,7 +192,7 @@ async function runDocumentTask(id: string, prompt: string): Promise<void> {
     const i = documentLanes.indexOf(lane);
     if (i >= 0) documentLanes.splice(i, 1);
     cancelledCards.delete(id);
-    activeDocQuestions--;
+    documentSlots.release();
   }
 }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// A time limit on teardown work that can hang, such as a wedged speech
 /// engine. The window close (`AppServices.releaseRecording`) and ⌘Q
-/// (`QuitSequence`) use it.
+/// (`QuitSequence`) use it through `LiveTeardownWaits`.
 enum Deadline {
     /// 5 s: a healthy teardown takes the 1.5 s echo delay plus the speech
     /// engines' finalisation, so the margin is for a slow one, not a wedged one.

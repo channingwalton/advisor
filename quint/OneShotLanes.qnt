@@ -29,20 +29,23 @@
  * is left out: CardFrames.qnt specifies it), and its end and the `finally`
  * run in one macrotask, so they are one action.
  *
- * Assumption: `makeLane` does not throw. The constructors of both agents
- * only keep their options; a failed start shows when the session runs, and
- * `guardedRun` turns it into a failed frame. (`claimQueryLane` and
- * `openSummary` still catch a throw of `makeLane`; `runCardReply` and
- * `runDocumentTask` do not, so a throw there would keep the cap's slot and
- * send no frame.)
+ * `makeLane` can throw (`made` is false). The constructors of both agents
+ * only keep their options today, but the code treats a lane as fallible,
+ * as `claimQueryLane` does. A request that gets no lane fails at once, as
+ * one over the cap does.
  *
  * The abstract model is the design rules: a cancel stops every frame of the
  * run that it cancels; a run that no cancel reached ends with exactly one
- * last frame (done or failed); a request over the cap gets one failed frame;
- * and `cancelledCards` holds only the ids of runs that go on (issue #55).
+ * last frame (done or failed); a request that gets no lane (over the cap, or
+ * with no agent) gets one failed frame and takes no slot; and
+ * `cancelledCards` holds only the ids of runs that go on (issue #55).
  *
- * Two constants take out a guard; each instance without one is a
+ * Three constants take out a guard; each instance without one is a
  * counterexample demo:
+ * - USE_LANE_GUARD = true is the code before 2026-12-04: `runCardReply`
+ *   and `runDocumentTask` took the slot, then made the lane, outside the
+ *   `try`. A lane that could not be made kept the slot for good, and the
+ *   request got no frame.
  * - USE_REGISTRY = false leaves the reply and summary lanes out of the lists
  *   that a cancel searches. A cancel then finds no lane, and the run sends
  *   its frames after the cancelled one.
@@ -57,6 +60,9 @@
 module OneShotLanes {
   /// false: the reply and summary lanes are not in the cancel's lists.
   const USE_REGISTRY: bool
+  /// true: a reply or a document task that gets no lane fails at once, and
+  /// takes no slot (`OneShotSlots.take`).
+  const USE_LANE_GUARD: bool
   /// true models `cancelledCards.delete(id)` in each `finally`.
   const USE_CLEANUP: bool
   /// MAX_CONCURRENT_REPLIES.
@@ -88,15 +94,17 @@ module OneShotLanes {
   }
 
   type Event =
-    | Requested | RefusedOverCap | Streamed | Finished | CancelledRun | LateCancel
+    | Requested | RefusedOverCap | RefusedNoAgent | Streamed | Finished | CancelledRun | LateCancel
     | IdReused | SummaryResent | FailedRun
 
   var active: Kind -> int
   var lanes: Kind -> Set[int]
   var cancelledCards: Set[int]
   var runs: int -> Run
-  /// The requests over the cap so far: each one got one failed frame.
+  /// The requests that got no lane so far: each one got one failed frame.
   var refusals: int
+  /// The requests that got no frame at all (abstract).
+  var silent: int
   var nextRun: int
   var seen: Set[Event]
 
@@ -132,15 +140,20 @@ module OneShotLanes {
     cancelledCards' = Set(),
     runs' = Map(),
     refusals' = 0,
+    silent' = 0,
     nextRun' = 1,
     seen' = Set(),
   }
 
-  /// A request of kind `k` for `id`. Over the cap, one failed frame and no
-  /// lane; else a new lane, in its list, and a pending frame.
-  action request(k: Kind, id: int): bool = {
+  /// A request of kind `k` for `id`. Over the cap, or when `makeLane`
+  /// throws (`made` is false), one failed frame and no lane; else a new
+  /// lane, in its list, and a pending frame.
+  action request(k: Kind, id: int, made: bool): bool = {
     val r = nextRun
     val reused = runs.keys().exists(o => runs.get(o).id == id and runs.get(o).kind == k)
+    // With no lane, `openSummary` fails the summary card; the old reply and
+    // document paths took the slot and threw before any frame.
+    val guarded = USE_LANE_GUARD or k == Summary
     all {
       idsOf(k).contains(id),
       not(goingIds.contains(id)),
@@ -148,12 +161,22 @@ module OneShotLanes {
       nextRun' = nextRun + 1,
       if (k != Summary and active.get(k) >= cap(k)) all {
         refusals' = refusals + 1,
+        silent' = silent,
         active' = active,
         lanes' = lanes,
         cancelledCards' = cancelledCards,
         runs' = runs,
         seen' = seen.union(Set(RefusedOverCap)),
+      } else if (not(made)) all {
+        refusals' = if (guarded) refusals + 1 else refusals,
+        silent' = if (guarded) silent else silent + 1,
+        active' = if (guarded) active else active.setBy(k, n => n + 1),
+        lanes' = lanes,
+        cancelledCards' = cancelledCards,
+        runs' = runs,
+        seen' = seen.union(Set(RefusedNoAgent)),
       } else all {
+        silent' = silent,
         refusals' = refusals,
         active' = if (k == Summary) active else active.setBy(k, n => n + 1),
         lanes' = if (registered(k)) lanes.setBy(k, s => s.union(Set(r))) else lanes,
@@ -176,6 +199,7 @@ module OneShotLanes {
     lanes' = lanes,
     cancelledCards' = cancelledCards,
     refusals' = refusals,
+    silent' = silent,
     nextRun' = nextRun,
     seen' = seen.union(Set(Streamed)),
   }
@@ -193,6 +217,7 @@ module OneShotLanes {
       lanes' = lanes.setBy(one.kind, s => s.exclude(Set(r))),
       cancelledCards' = if (USE_CLEANUP) cancelledCards.exclude(Set(one.id)) else cancelledCards,
       refusals' = refusals,
+      silent' = silent,
       nextRun' = nextRun,
       seen' = seen.union(Set(Finished)).union(if (ok) Set() else Set(FailedRun)),
     }
@@ -211,6 +236,7 @@ module OneShotLanes {
       active' = active,
       lanes' = lanes,
       refusals' = refusals,
+      silent' = silent,
       nextRun' = nextRun,
       seen' = seen.union(Set(if (target != Set()) CancelledRun else LateCancel)),
     }
@@ -222,8 +248,9 @@ module OneShotLanes {
     nondet r = runs.keys().union(Set(0)).oneOf()
     nondet ok = Set(true, true, false).oneOf()
     nondet anyId = REPLY_IDS.union(DOCUMENT_IDS).union(SUMMARY_IDS).oneOf()
+    nondet made = Set(true, true, true, false).oneOf()
     any {
-      request(k, id),
+      request(k, id, made),
       stream(r),
       finish(r, ok),
       cancel(anyId),
@@ -242,6 +269,9 @@ module OneShotLanes {
     active.get(Document) == going(Document).size(),
     kinds.forall(k => lanes.get(k) == (if (registered(k)) going(k) else Set())),
   }
+
+  /// Every request got a frame: a pending one, or a failed one.
+  val everyRequestAnswered: bool = silent == 0
 
   /// `cancelledCards` holds only the ids of runs that go on (issue #55).
   val cancelledBounded: bool = cancelledCards.subseteq(goingIds)
@@ -262,6 +292,7 @@ module OneShotLanes {
   // ---------------------------------------------------------------- witnesses
 
   val refusedOverCap: bool = seen.contains(RefusedOverCap)
+  val refusedNoAgent: bool = seen.contains(RefusedNoAgent)
   val streamed: bool = seen.contains(Streamed)
   val failedRun: bool = seen.contains(FailedRun)
   val cancelledRun: bool = seen.contains(CancelledRun)
@@ -277,7 +308,7 @@ module OneShotLanes {
 /// The instance that `quint run` uses: the code's caps.
 module OneShotLanesSmall {
   import OneShotLanes(
-    USE_REGISTRY = true, USE_CLEANUP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12).*
 }
@@ -285,7 +316,7 @@ module OneShotLanesSmall {
 /// Counterexample demo: a cancel does not search the reply and summary lanes.
 module OneShotLanesUnregistered {
   import OneShotLanes(
-    USE_REGISTRY = false, USE_CLEANUP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_REGISTRY = false, USE_LANE_GUARD = true, USE_CLEANUP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12).*
 }
@@ -293,7 +324,16 @@ module OneShotLanesUnregistered {
 /// Counterexample demo: no `cancelledCards.delete(id)` in the `finally`.
 module OneShotLanesNoCleanup {
   import OneShotLanes(
-    USE_REGISTRY = true, USE_CLEANUP = false, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = false, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
+    MAX_REQUESTS = 12).*
+}
+
+/// Counterexample demo: the reply and document paths take the slot before
+/// they make the lane (the code before 2026-12-04).
+module OneShotLanesUnguardedLane {
+  import OneShotLanes(
+    USE_REGISTRY = true, USE_LANE_GUARD = false, USE_CLEANUP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12).*
 }

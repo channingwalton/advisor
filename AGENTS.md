@@ -20,7 +20,8 @@ Read the document that matches the task:
 - `App/`: the Swift/SwiftUI macOS app (SwiftPM, macOS 26, Swift language mode
   v5). Audio capture, on-device STT (Apple SpeechAnalyzer), echo dedup, the
   feed, the session markdown writer, the Sessions browser and preferences.
-  Close and quit teardown are in `SessionClose` and `QuitSequence`.
+  Close and quit teardown are in `SessionClose` and `QuitSequence`, and their
+  tasks start through the ports in `TeardownWaits`.
 - `sidecar/`: Node 26 and TypeScript, with two agent backends, the Claude Agent
   SDK and the Codex SDK (`src/providers.ts`, kept in step with the app's
   Preferences). The trigger classifier, a persistent session fed only new

@@ -51,3 +51,6 @@ generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall "$APP/Document
 generate TranscriptAutoScroll.qnt TranscriptAutoScrollSmall "$APP/TranscriptAutoScroll"
 generate RecordingControl.qnt RecordingControlGuarded "$APP/RecordingControl"
 generate SessionWriter.qnt SessionWriterGuarded "$APP/SessionWriter"
+# RecordingClose gets more and longer runs, in an instance where a close
+# and ⌘Q are rare.
+generate RecordingClose.qnt RecordingCloseReplay "$APP/RecordingClose" $((TRACES * 2)) $((STEPS * 3 / 2))

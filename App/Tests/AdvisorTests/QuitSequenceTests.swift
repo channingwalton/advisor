@@ -7,18 +7,27 @@ import Foundation
 // delay, the final note save — before the process exits, but a wedged speech
 // engine must not stop the app quitting (code review 2026-10-06).
 
+/// The order of the quit's steps.
+@MainActor
+private final class Events {
+    var list: [String] = []
+}
+
 @MainActor
 @Test func quitWaitsForTheShutdownBeforeExiting() async {
-    var events: [String] = []
-    let quit = QuitSequence(timeout: .seconds(5), exit: { events.append("exit") })
+    let events = Events()
+    let quit = QuitSequence(timeout: .seconds(5), exit: { events.list.append("exit") })
     let task = quit.start(
         shutdown: {
-            try? await Task.sleep(for: .milliseconds(50)) // the speech engine finishing
-            events.append("shutdown")
+            events.list.append("shutdown")
+            return Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(50)) // the speech engine finishing
+                events.list.append("closed")
+            }
         },
-        finish: { events.append("finish") })
+        finish: { events.list.append("finish") })
     await task?.value
-    #expect(events == ["shutdown", "finish", "exit"])
+    #expect(events.list == ["shutdown", "closed", "finish", "exit"])
 }
 
 /// A wedged teardown is cut off at the deadline, and the final save still runs.
@@ -28,14 +37,14 @@ import Foundation
 /// 42300778196 took 3 s).
 @MainActor
 @Test func req_quit_deadline() async {
-    var events: [String] = []
-    let quit = QuitSequence(timeout: .milliseconds(100), exit: { events.append("exit") })
+    let events = Events()
+    let quit = QuitSequence(timeout: .milliseconds(100), exit: { events.list.append("exit") })
     let start = ContinuousClock.now
-    let task = quit.start(
-        shutdown: { try? await Task.sleep(for: .seconds(3600)) }, // never finishes in time
-        finish: { events.append("finish") })
+    let wedged = Task { @MainActor in _ = try? await Task.sleep(for: .seconds(3600)) } // never finishes in time
+    defer { wedged.cancel() }
+    let task = quit.start(shutdown: { wedged }, finish: { events.list.append("finish") })
     await task?.value
-    #expect(events == ["finish", "exit"])
+    #expect(events.list == ["finish", "exit"])
     #expect(ContinuousClock.now - start < .seconds(60))
 }
 
@@ -44,8 +53,8 @@ import Foundation
     var runs = 0
     var exits = 0
     let quit = QuitSequence(timeout: .seconds(5), exit: { exits += 1 })
-    let first = quit.start(shutdown: { runs += 1 }, finish: {})
-    let second = quit.start(shutdown: { runs += 1 }, finish: {})
+    let first = quit.start(shutdown: { runs += 1; return nil }, finish: {})
+    let second = quit.start(shutdown: { runs += 1; return nil }, finish: {})
     #expect(second == nil)
     await first?.value
     #expect(runs == 1)

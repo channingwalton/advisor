@@ -6,7 +6,7 @@
  *
  * Source: App/Sources/Advisor/AppServices.swift (`endRecording`,
  * `drainRecording`, `releaseRecording`, `stopAgents`, `shutdown`,
- * `finishQuit`), QuitSequence.swift, Deadline.swift, the `quit` of
+ * `finishQuit`), QuitSequence.swift, TeardownWaits.swift, Deadline.swift, the `quit` of
  * AdvisorApp.swift (`applicationShouldTerminate`), SessionClose.swift
  * (`WindowCloseGuard`), the close paths of TranscriptView.swift (the `.task`
  * that waits for the last close, `onDisappear`, `endSession`,
@@ -29,7 +29,10 @@
  * is done or its deadline fires, a close when its drain has a result. The
  * rest of a task after its `await` has no other `await`, so it is atomic.
  * `Deadline.wait` resumes once: the action that gives a drain its result
- * covers both racers. The quit task waits in the same way for `shutdown`.
+ * covers both racers. The quit task's first turn runs `shutdown`, which
+ * starts the close and returns it; then the quit waits for that close at
+ * most the deadline. The tasks start through two ports (`CloseWaits`,
+ * `QuitWaits`), so a replay test holds each task until its action here.
  *
  * The environment (`e`) is each recorder (its phase, the generation that its
  * last start captured, and the finals that wait in the echo delay), and the
@@ -83,6 +86,11 @@ module RecordingClose {
   const MAX_LINES: int
   /// The most agent tasks in flight at one time.
   const MAX_AGENTS: int
+  /// A close of the window fires on one pick in CLOSE_ODDS, and ⌘Q on one
+  /// pick in QUIT_ODDS. The replay instance makes them rare, so that its
+  /// short runs reach the sessions and the steps of the close.
+  const CLOSE_ODDS: int
+  const QUIT_ODDS: int
 
   // ---------------------------------------------------------------- types
 
@@ -343,13 +351,17 @@ module RecordingClose {
 
   /// The rest of the close task, after its drain: end the note if the
   /// recorder did not stop in time, save it, release it, and reset the store.
+  /// The step writes the note twice (the end, then the final save) in one
+  /// turn, so `ok` is the result of both writes.
   pure def runClose(x: World, id: int, ok: bool, copyOk: bool): World = {
     val ct = x.c.closes.get(id)
     val timedOut = x.c.drains.get(ct.drain).result == DTimedOut
     val y =
       if (timedOut) {
         val cancelled = { ...x, c: { ...x.c, ends: x.c.ends.setBy(ct.end, t => { ...t, cancelled: true }) } }
-        if (cancelled.c.w.active) endNote(cancelled) else cancelled
+        if (not(cancelled.c.w.active)) cancelled
+        else if (ok) endNote(cancelled)
+        else markEnded(cancelled)
       } else x
     val f = y.c.w.file
     val saved = saveFinal(y, ok, copyOk)
@@ -657,8 +669,9 @@ module RecordingClose {
     become(saw({ ...world, c: { ...c, quit: QPending } }, QuitAsked)),
   }
 
-  /// The quit's `shutdown` runs: it sets `quitting`, and closes the
-  /// recording (or joins its close) when there is one.
+  /// The quit task's first turn: `shutdown` sets `quitting`, and closes the
+  /// recording (or joins its close) when there is one. It returns that close,
+  /// for the quit to wait for.
   action quitShutdown: bool = {
     val x = withSvc(world, { ...c.svc, quitting: true })
     val hasRecording = c.svc.recorder != 0 or c.w.file != 0 or c.svc.closeTask != 0
@@ -680,10 +693,10 @@ module RecordingClose {
     become(saw({ ...world, c: { ...c, quit: QShutdownDone } }, QuitCloseReturned)),
   }
 
-  /// The quit's deadline fires before `shutdown` returns.
+  /// The quit's deadline fires before the close that `shutdown` started is
+  /// done. The deadline starts after `shutdown`, so it cannot come first.
   action quitDeadline: bool = all {
     match c.quit {
-      | QPending => true
       | QAwaitClose(_) => true
       | _ => false
     },
@@ -713,9 +726,10 @@ module RecordingClose {
     nondet endId = openEnds(c.ends).union(Set(0)).oneOf()
     nondet drainId = waitingDrains(c.drains).union(Set(0)).oneOf()
     nondet closeId = openCloses(c.closes).union(Set(0)).oneOf()
-    // ⌘Q ends the run, so it fires only on one pick in eight: the runs get
-    // longer, and every state stays reachable.
-    nondet quitPick = 1.to(8).oneOf()
+    // ⌘Q ends the run, so it fires only on one pick in QUIT_ODDS: the runs
+    // get longer, and every state stays reachable.
+    nondet quitPick = 1.to(QUIT_ODDS).oneOf()
+    nondet closePick = 1.to(CLOSE_ODDS).oneOf()
     all {
       c.quit != QExited,
       any {
@@ -729,7 +743,7 @@ module RecordingClose {
         stopDone(r),
         agentStarts,
         agentEnds,
-        closeClicked(choice),
+        all { closePick == 1, closeClicked(choice) },
         waitPoll(forced),
         endResumes(endId),
         drainWorkDone(drainId),
@@ -841,26 +855,34 @@ module RecordingClose {
 module RecordingCloseGuarded {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
 }
 
 /// Counterexample demo: no `Task.isCancelled` check in the end task.
 module RecordingCloseUncancelled {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
 }
 
 /// Counterexample demo: no generation check at the store write.
 module RecordingCloseNoGeneration {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = false, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
 }
 
 /// Counterexample demo: `releaseNote` keeps the note.
 module RecordingCloseUnreleased {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = false,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
+}
+
+/// The instance that the replay test reads: a close and ⌘Q are rare, so the
+/// runs reach the sessions, the finals and the steps of each close.
+module RecordingCloseReplay {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 6, QUIT_ODDS = 40).*
 }

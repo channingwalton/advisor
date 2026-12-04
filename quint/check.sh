@@ -94,6 +94,9 @@ SIMULATE=(
   "RecordingClose.qnt RecordingCloseGuarded
    | fieldsAgree storeHoldsCurrentLines notesHoldOwnLines noSilentLoss keptNoteIsEnded endedOnce endOnlyOwnNote unsavedIsReported noCloseWithAgentsInFlight exitEndsSession
    | opened listened stopped resumed heardLine staleDropped agentEnded closedNow terminated waitClosed waitForced endRan endSkipped drained deadlineHit closeDone recoveryKept lostAll reportedLoss debounced quitJoined quitNothing quitCloseReturned quitCutOff exited lateStop secondSession lateEndSkipped quitEndedSession"
+  "RecordingClose.qnt RecordingCloseReplay
+   | fieldsAgree storeHoldsCurrentLines notesHoldOwnLines noSilentLoss keptNoteIsEnded endedOnce endOnlyOwnNote unsavedIsReported noCloseWithAgentsInFlight exitEndsSession
+   | listened stopped heardLine closeDone endRan endSkipped drained deadlineHit recoveryKept lostAll exited"
   "RecordingControl.qnt RecordingControlGuarded
    | fieldsAgree startingAgrees timerAgrees stoppedTimerStandsStill startNotInFuture
    | listened stoppedByUser resumed autoStopped captureStarted startFailed superseded completedLive completedStopped staleCompletion ended timerShifted resumedAfterAGap stopInTransient"
@@ -107,8 +110,8 @@ SIMULATE=(
    | fieldsAgree watchesListed noLostChange noStopInsideCallback
    | appeared disappeared moved startFailed retriedAfterAFailure delivered onlyIgnored liveIgnored reportedChange goneJobDropped sessionEnded changeOwed reportAfterAMove"
   "OneShotLanes.qnt OneShotLanesSmall
-   | capHolds fieldsAgree cancelledBounded noFrameAfterCancel endedRunAnswered
-   | refusedOverCap streamed failedRun cancelledRun lateCancel idReused summaryResent repliesFull cancelledRunEnded"
+   | capHolds fieldsAgree everyRequestAnswered cancelledBounded noFrameAfterCancel endedRunAnswered
+   | refusedOverCap refusedNoAgent streamed failedRun cancelledRun lateCancel idReused summaryResent repliesFull cancelledRunEnded"
 )
 
 # The counterexample instances, which must find a violation: FILE MODULE | INVARIANTS
@@ -149,6 +152,8 @@ VIOLATE=(
    | noFrameAfterCancel"
   "OneShotLanes.qnt OneShotLanesNoCleanup
    | cancelledBounded endedRunAnswered"
+  "OneShotLanes.qnt OneShotLanesUnguardedLane
+   | everyRequestAnswered fieldsAgree"
 )
 
 # ---------------------------------------------------------------------------

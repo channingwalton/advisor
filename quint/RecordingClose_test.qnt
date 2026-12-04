@@ -6,7 +6,7 @@
 module RecordingClose_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).* from "./RecordingClose"
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).* from "./RecordingClose"
 
   /// A window with a session that records: recorder 1, session 1, generation 1.
   action recording = init.then(openWindow).then(setUp).then(listen)
@@ -192,6 +192,32 @@ module RecordingClose_test {
         a.diskEnded.get(1),
       })
 
+  /// A close that gave up at its deadline, and whose writes fail, keeps a
+  /// recovery copy: the end and the final save write in one turn, so the
+  /// note on disk keeps what it had.
+  run aFailedCloseAfterTheDeadlineKeepsACopyTest =
+    recording
+      .then(emitFinal(1))
+      .then(finalLands(1, line1))
+      .then(closeClicked(Wait))
+      .then(drainDeadline(2))
+      .then(closeResumes(3, false, true))
+      .expect(and {
+        a.recovery.get(1) == Set(line1),
+        a.disk.get(1) == Set(),
+        not(a.diskEnded.get(1)),
+        a.endMarks.get(1) == 1,
+        a.reported.contains(1),
+        c.ends.get(1).cancelled,
+      })
+
+  /// The quit's deadline starts after `shutdown`, so it cannot cut off a
+  /// quit whose `shutdown` has not run.
+  run theQuitDeadlineFollowsTheShutdownTest =
+    recording
+      .then(cmdQ)
+      .then(quitDeadline.fail())
+
   /// A quit cut off at its deadline still ends and saves the note.
   run aCutOffQuitStillSavesTheNoteTest =
     recording
@@ -232,7 +258,7 @@ module RecordingClose_test {
 module RecordingCloseUncancelled_test {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).* from "./RecordingClose"
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).* from "./RecordingClose"
 
   run aLateStopEndsTheNextSessionTest =
     init
