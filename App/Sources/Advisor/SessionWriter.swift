@@ -96,6 +96,9 @@ final class SessionWriter {
     /// clobbered by a late rewrite when a research card finishes, so renaming the
     /// owned note must go through the writer. Not gated — it runs post-stop.
     func renameOwnedNote(_ text: String) {
+        // As `updateName` does: when this flush fails, the next write that
+        // succeeds (a late card's rewrite) tells the Sessions browser.
+        if text != name { browserRefreshPending = true }
         name = text
         flush()
     }

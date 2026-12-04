@@ -32,25 +32,49 @@ enum RecordControl {
     }
 }
 
+/// The recorder's start and stop, as `RecordingControl` uses them. `Recorder`
+/// conforms; the replay of quint/RecordingControl.qnt gives a recorder of its
+/// own.
+protocol RecorderLifecycleProtocol: AnyObject {
+    @MainActor func start(device: InputDevice?, captureSystem: Bool) -> Task<Void, Never>
+    @MainActor @discardableResult func stop() -> Task<Void, Never>
+}
+
+extension Recorder: RecorderLifecycleProtocol {}
+
 /// Owns the recording view's start/stop/resume action and timer state. The
 /// toolbar and Space shortcut share this state and the same lifecycle handles.
+/// quint/RecordingControl.qnt specifies it.
 @MainActor
 final class RecordingControl: ObservableObject {
     @Published private(set) var sessionStart: Date?
     @Published private(set) var stoppedAt: Date?
     @Published private(set) var isStarting = false
     private let store: TranscriptStore
+    private let now: () -> Date
     private var startTask: Task<Void, Never>?
     private var startID: UUID?
     private var listeningObservation: AnyCancellable?
 
-    init(store: TranscriptStore) {
+    init(store: TranscriptStore, now: @escaping () -> Date = { Date() }) {
         self.store = store
+        self.now = now
         listeningObservation = store.$listening.removeDuplicates().sink { [weak self] listening in
-            guard let self, !listening, sessionStart != nil, !isStarting else { return }
-            // Includes an automatic STT recovery that ultimately stopped capture.
-            // Preserve the note and expose the same Resume action as manual Stop.
-            stoppedAt = stoppedAt ?? Date()
+            guard let self, let start = sessionStart else { return }
+            if listening {
+                // A Resume's capture started: shift the start by the stopped
+                // span here, not when the start's task resumes a turn later.
+                // A Stop in that turn would otherwise replace the old stop
+                // time, and the timer would jump on by the stopped span.
+                if let stoppedAt {
+                    sessionStart = RecordControl.resumedStart(start, stoppedAt: stoppedAt, now: now())
+                    self.stoppedAt = nil
+                }
+            } else if !isStarting {
+                // Includes an automatic STT recovery that ultimately stopped capture.
+                // Preserve the note and expose the same Resume action as manual Stop.
+                stoppedAt = stoppedAt ?? now()
+            }
         }
     }
 
@@ -59,21 +83,25 @@ final class RecordingControl: ObservableObject {
     }
 
     @discardableResult
-    func start(recorder: Recorder, device: InputDevice?, captureSystem: Bool) -> Task<Void, Never>? {
+    func start(
+        recorder: some RecorderLifecycleProtocol, device: InputDevice?, captureSystem: Bool
+    ) -> Task<Void, Never>? {
         guard sessionStart == nil else { return nil }
-        sessionStart = Date()
+        sessionStart = now()
         stoppedAt = nil
         return startAudio(recorder: recorder, device: device, captureSystem: captureSystem)
     }
 
-    func stop(recorder: Recorder) {
+    func stop(recorder: some RecorderLifecycleProtocol) {
         guard store.listening else { return }
-        stoppedAt = Date()
+        stoppedAt = now()
         recorder.stop()
     }
 
     @discardableResult
-    func resume(recorder: Recorder, device: InputDevice?, captureSystem: Bool) -> Task<Void, Never>? {
+    func resume(
+        recorder: some RecorderLifecycleProtocol, device: InputDevice?, captureSystem: Bool
+    ) -> Task<Void, Never>? {
         guard sessionStart != nil, stoppedAt != nil, !store.listening, !isStarting else { return nil }
         return startAudio(recorder: recorder, device: device, captureSystem: captureSystem)
     }
@@ -92,7 +120,7 @@ final class RecordingControl: ObservableObject {
     }
 
     private func startAudio(
-        recorder: Recorder, device: InputDevice?, captureSystem: Bool
+        recorder: some RecorderLifecycleProtocol, device: InputDevice?, captureSystem: Bool
     ) -> Task<Void, Never> {
         isStarting = true
         let id = UUID()
@@ -104,13 +132,12 @@ final class RecordingControl: ObservableObject {
             guard startID == id else { return }
             startTask = nil
             startID = nil
-            if store.listening, let start = sessionStart, let stoppedAt {
-                sessionStart = RecordControl.resumedStart(start, stoppedAt: stoppedAt, now: Date())
-                self.stoppedAt = nil
-            } else if !store.listening, sessionStart != nil {
-                // Initial failures never transition listening from true to false,
-                // so they need reconciliation when the start operation finishes.
-                stoppedAt = stoppedAt ?? Date()
+            // The `listening` subscription shifted the timer of a capture that
+            // started. Initial failures never transition listening from true
+            // to false, so they need reconciliation when the start operation
+            // finishes.
+            if !store.listening, sessionStart != nil {
+                stoppedAt = stoppedAt ?? now()
             }
             isStarting = false
         }

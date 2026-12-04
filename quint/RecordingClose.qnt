@@ -1,0 +1,866 @@
+// -*- mode: Bluespec; -*-
+/**
+ * The close of the recording window and the ⌘Q teardown: the end of the
+ * session, the wait for the recorder with a deadline, the final save of the
+ * session note, the release of the note, and the reset of the shared store.
+ *
+ * Source: App/Sources/Advisor/AppServices.swift (`endRecording`,
+ * `drainRecording`, `releaseRecording`, `stopAgents`, `shutdown`,
+ * `finishQuit`), QuitSequence.swift, Deadline.swift, the `quit` of
+ * AdvisorApp.swift (`applicationShouldTerminate`), SessionClose.swift
+ * (`WindowCloseGuard`), the close paths of TranscriptView.swift (the `.task`
+ * that waits for the last close, `onDisappear`, `endSession`,
+ * `waitForAgentsThenClose`, `startSession`), the note lifecycle of
+ * SessionWriter.swift (`start`, `end`, `markEnded`, `flush`, `saveFinal`,
+ * `releaseNote`, the debounced write), and the generation check of the
+ * transcript path in Recorder.swift (`acceptAsync`, `accept`).
+ *
+ * The code state (`c`) mirrors the fields of `AppServices` (`svc`), the
+ * writer (`w`: `fileURL` as the session id of the note, or 0; `sessionActive`;
+ * `ended`; whether a debounced write is pending), the store (`st`: the
+ * session generation and the transcript lines), the recording window (`win`:
+ * open, set up, `sessionStart != nil`, `finishing`, and the drain that a
+ * "Wait" close awaits), the quit sequence (`quit`), and the tasks that each
+ * method starts (`ends`, `drains`, `closes`), by a task id.
+ *
+ * Granularity: each method runs on the main actor up to its first `await`,
+ * as one action. Each task resumes in its own action, when what it awaits is
+ * done: an end task when its recorder has stopped, a drain when its end task
+ * is done or its deadline fires, a close when its drain has a result. The
+ * rest of a task after its `await` has no other `await`, so it is atomic.
+ * `Deadline.wait` resumes once: the action that gives a drain its result
+ * covers both racers. The quit task waits in the same way for `shutdown`.
+ *
+ * The environment (`e`) is each recorder (its phase, the generation that its
+ * last start captured, and the finals that wait in the echo delay), and the
+ * agent work in flight (`agents`: cards that research and requests that wait
+ * for a card). The recorder's own lifecycle is RecorderLifecycle.qnt; here a
+ * start runs at once, a stop is a request, and the stop completes in its own
+ * action when the finals that wait have landed. A wedged speech engine is a
+ * stop that never completes. A deadline can fire at any time while its wait
+ * runs.
+ *
+ * The abstract model (`a`) is what the user keeps: the lines that each
+ * session heard (the lines that reached the store under its generation), the
+ * lines and the end time of each saved note, the recovery copies, the notes
+ * that were lost or reported, and the calls to `writer.end()`. The design
+ * rules: no line that a session heard is lost without a recovery copy or a
+ * report; a saved note holds only its own session's lines, and has an end
+ * time; each note is marked ended once, by its own session; ⌘Q saves and ends
+ * the note before the exit.
+ *
+ * Three constants take out a guard of the code; each instance without one is
+ * a counterexample demo:
+ * - USE_CANCEL_CHECK = false removes `guard !Task.isCancelled` from the end
+ *   task. A stop that completes after a close gave up at its deadline then
+ *   ends the next session's note (#140).
+ * - USE_GENERATION = false removes `gen == store.sessionGeneration` from the
+ *   store write. A late final of the old session reaches the next one.
+ * - USE_RELEASE = false removes the reset of `fileURL` and `started` from
+ *   `releaseNote`. A stray write after the close puts the cleared store over
+ *   the saved note.
+ *
+ * Left out: the sidecar (SidecarSupervisor.qnt), the card states and the
+ * cancel frames (CardFrames.qnt), the notes, the name, the context and the
+ * tags of the note, the folder, the recorder's own start and recovery, the
+ * text of the alert, `TranscriptWindowContext`, and a write that fails other
+ * than the final save (the next save writes the same lines). The window's
+ * `@State` recorder is taken to be `AppServices.recorder`. A second ⌘Q and
+ * the "Cancel" choice change nothing, so they are not actions.
+ */
+module RecordingClose {
+  /// true models `guard !Task.isCancelled` in `endRecording`'s task.
+  const USE_CANCEL_CHECK: bool
+  /// true models the generation check of the store write.
+  const USE_GENERATION: bool
+  /// true models the reset of `fileURL` and `started` in `releaseNote`.
+  const USE_RELEASE: bool
+  /// The most recording windows (and so recorders) in one run.
+  const MAX_WINDOWS: int
+  /// The most sessions (Listen from idle) in one run.
+  const MAX_SESSIONS: int
+  /// The most speech finals in one run.
+  const MAX_LINES: int
+  /// The most agent tasks in flight at one time.
+  const MAX_AGENTS: int
+
+  // ---------------------------------------------------------------- types
+
+  /// A recorder's capture: it runs, a stop is under way, or it stopped.
+  type Phase = Running | Stopping | Stopped
+
+  /// A speech final, with the session generation that the engine carries.
+  type Line = { id: int, gen: int }
+
+  /// A `Recorder`. `pending` holds the finals in the echo delay and the
+  /// main-actor hop (`pendingAcceptance`).
+  type RecorderState = { gen: int, phase: Phase, pending: Set[Line] }
+
+  /// The task of `endRecording`: it awaits the stop of `recorder` (0: no
+  /// recorder), then calls `writer.end()`. `owner` is the note that the
+  /// writer held when the task began (abstract, for `endOnlyOwnNote`).
+  type EndTask = { recorder: int, owner: int, cancelled: bool, done: bool }
+
+  /// `Deadline.wait`'s result: still waiting, the work finished, or the
+  /// deadline came first.
+  type DrainResult = DWaiting | DStopped | DTimedOut
+
+  /// The task of `drainRecording`.
+  type DrainTask = { end: int, result: DrainResult }
+
+  /// The task of `releaseRecording`.
+  type CloseTask = { end: int, drain: int, done: bool }
+
+  /// The ⌘Q sequence: the quit task, its `shutdown` racer and its deadline.
+  type QuitPhase =
+    | QIdle
+    | QPending          // `QuitSequence.start` ran; `shutdown` has not run yet
+    | QAwaitClose(int)  // `shutdown` awaits this close task
+    | QShutdownDone     // `shutdown` returned in time
+    | QCutOff           // the deadline came first
+    | QExited           // `finishQuit` ran, then `_exit`
+
+  /// The user's answer to "Agent tasks still running".
+  type Choice = Wait | Terminate
+
+  /// `SessionWriter`: `file` is the session whose note `fileURL` names (0:
+  /// nil); `active` is `sessionActive`; `ended` is `ended != nil`; `pending`
+  /// is a debounced write that waits.
+  type Writer = { file: int, active: bool, ended: bool, pending: bool }
+
+  /// `TranscriptStore`: `sessionGeneration`, and the lines (`utterances`).
+  type Store = { gen: int, lines: Set[Line] }
+
+  /// `AppServices`: `isClosingRecording`, the three task fields (task ids,
+  /// 0: nil), `quitting`, and `recorder` (0: nil).
+  type Services = {
+    closing: bool, endTask: int, drainTask: int, closeTask: int, quitting: bool, recorder: int,
+  }
+
+  /// The recording window: open, set up (its `.task` ran `setup()`), in a
+  /// session (`sessionStart != nil`), `finishing`, and the drain that its
+  /// "Wait" task awaits (0: none).
+  type Window = { open: bool, ready: bool, session: bool, finishing: bool, waitDrain: int }
+
+  type Code = {
+    svc: Services,
+    w: Writer,
+    st: Store,
+    win: Window,
+    quit: QuitPhase,
+    ends: int -> EndTask,
+    drains: int -> DrainTask,
+    closes: int -> CloseTask,
+  }
+
+  type Env = { recs: int -> RecorderState, agents: int, nextLine: int, nextRec: int, nextTask: int }
+
+  /// Things that happened, for the witnesses.
+  type Event =
+    | Opened | SetUp | Listened | UserStopped | Resumed | Heard | StaleDropped
+    | AgentEnded | ClosedNow | Terminated | WaitStarted | WaitClosed | WaitForced
+    | EndRan | EndSkipped | ForeignEnd | Drained | DeadlineHit | CloseDone
+    | SavedFinal | RecoveryKept | LostAll | Reported | DebouncedWrite
+    | QuitAsked | QuitJoined | QuitNothing | QuitCloseReturned | QuitCutOff | Exited | LateStop
+
+  type Abstract = {
+    // The last session id: sessions are 1 to `sessions`.
+    sessions: int,
+    // The session of each generation that a Listen opened.
+    genSession: int -> int,
+    // The generation of each session.
+    sessionGen: int -> int,
+    // The lines that reached the store, by the session of their generation.
+    heard: int -> Set[Line],
+    // The lines in each saved note.
+    disk: int -> Set[Line],
+    // Whether each saved note has an end time.
+    diskEnded: int -> bool,
+    // The recovery copy of each note.
+    recovery: int -> Set[Line],
+    // The notes whose last final save succeeded.
+    savedFinal: Set[int],
+    // The notes whose final save at a close failed.
+    unsaved: Set[int],
+    // The notes whose final save and recovery copy both failed.
+    lost: Set[int],
+    // The notes that the alert reported.
+    reported: Set[int],
+    // The notes that a close released.
+    released: Set[int],
+    // The `markEnded` calls for each note.
+    endMarks: int -> int,
+    // The `writer.end()` calls of an end task on another session's note.
+    foreignEnds: int,
+    // The closes of the window with agent work in flight, other than the backstop.
+    closedWithAgents: int,
+    seen: Set[Event],
+  }
+
+  type World = { c: Code, e: Env, a: Abstract }
+
+  var c: Code
+  var e: Env
+  var a: Abstract
+
+  // ---------------------------------------------------------------- functional layer
+
+  pure def saw(x: World, ev: Event): World = { ...x, a: { ...x.a, seen: x.a.seen.union(Set(ev)) } }
+
+  pure def sessionIds(maxSessions: int): Set[int] = 1.to(maxSessions)
+
+  pure def withWriter(x: World, w: Writer): World = { ...x, c: { ...x.c, w: w } }
+  pure def withSvc(x: World, s: Services): World = { ...x, c: { ...x.c, svc: s } }
+  pure def withWin(x: World, win: Window): World = { ...x, c: { ...x.c, win: win } }
+
+  /// `write()`: the note that the writer holds gets the store's lines and its
+  /// end time. No note: no write.
+  pure def write(x: World): World = {
+    val f = x.c.w.file
+    if (f == 0) x
+    else { ...x, a: { ...x.a,
+      disk: x.a.disk.set(f, x.c.st.lines),
+      diskEnded: x.a.diskEnded.set(f, x.c.w.ended) } }
+  }
+
+  /// `markEnded()`.
+  pure def markEnded(x: World): World = {
+    val f = x.c.w.file
+    val marked = withWriter(x, { ...x.c.w, ended: true, active: false })
+    if (f == 0) marked
+    else { ...marked, a: { ...marked.a, endMarks: marked.a.endMarks.setBy(f, n => n + 1) } }
+  }
+
+  /// `end()`: mark the session ended, then write.
+  pure def endNote(x: World): World = write(markEnded(x))
+
+  /// `flush()`: cancel the debounced write, and write now.
+  pure def flush(x: World): World = write(withWriter(x, { ...x.c.w, pending: false }))
+
+  /// `saveFinal(recoveringInto:)`. `ok` is whether the write succeeds, and
+  /// `copyOk` whether the recovery copy does. `unsaved` is a non-nil result.
+  pure def saveFinal(x: World, ok: bool, copyOk: bool): { x: World, unsaved: bool } = {
+    val f = x.c.w.file
+    val y = withWriter(x, { ...x.c.w, pending: false })
+    if (f == 0) { x: y, unsaved: false }
+    else if (ok) {
+      val z = write(y)
+      { x: saw({ ...z, a: { ...z.a, savedFinal: z.a.savedFinal.union(Set(f)) } }, SavedFinal), unsaved: false }
+    }
+    else if (copyOk)
+      { x: saw({ ...y, a: { ...y.a,
+          recovery: y.a.recovery.set(f, y.c.st.lines),
+          savedFinal: y.a.savedFinal.exclude(Set(f)) } }, RecoveryKept),
+        unsaved: true }
+    else
+      { x: saw({ ...y, a: { ...y.a,
+          lost: y.a.lost.union(Set(f)),
+          savedFinal: y.a.savedFinal.exclude(Set(f)) } }, LostAll),
+        unsaved: true }
+  }
+
+  /// `releaseNote()`: cancel the debounced write, and let go of the note.
+  pure def releaseNote(x: World): World = {
+    val f = x.c.w.file
+    val w1 =
+      if (USE_RELEASE) { file: 0, active: false, ended: false, pending: false }
+      else { ...x.c.w, active: false, pending: false }
+    val y = withWriter(x, w1)
+    if (f == 0) y else { ...y, a: { ...y.a, released: y.a.released.union(Set(f)) } }
+  }
+
+  /// `recorder?.stop()`: a capture that runs starts to stop. A stopped one
+  /// gets a drain, which completes at once: its finals have landed.
+  pure def stopRecorder(x: World, r: int): World =
+    if (r != 0 and x.e.recs.get(r).phase == Running)
+      { ...x, e: { ...x.e, recs: x.e.recs.setBy(r, rec => { ...rec, phase: Stopping }) } }
+    else x
+
+  /// `endRecording()`: join the end task, or stop the recorder and start one.
+  pure def endRecording(x: World): World =
+    if (x.c.svc.endTask != 0) x
+    else {
+      val r = x.c.svc.recorder
+      val y = stopRecorder(x, r)
+      val id = y.e.nextTask
+      { ...y,
+        c: { ...y.c,
+          svc: { ...y.c.svc, endTask: id },
+          ends: y.c.ends.put(id, { recorder: r, owner: y.c.w.file, cancelled: false, done: false }) },
+        e: { ...y.e, nextTask: id + 1 } }
+    }
+
+  /// `drainRecording()`: join the drain, or start one on the end task.
+  pure def drainRecording(x: World): World =
+    if (x.c.svc.drainTask != 0) x
+    else {
+      val y = endRecording(x)
+      val id = y.e.nextTask
+      { ...y,
+        c: { ...y.c,
+          svc: { ...y.c.svc, drainTask: id },
+          drains: y.c.drains.put(id, { end: y.c.svc.endTask, result: DWaiting }) },
+        e: { ...y.e, nextTask: id + 1 } }
+    }
+
+  /// `releaseRecording()`: join the close, or start one.
+  pure def releaseRecording(x: World): World =
+    if (x.c.svc.closeTask != 0) x
+    else {
+      val y = drainRecording(endRecording(withSvc(x, { ...x.c.svc, closing: true })))
+      val id = y.e.nextTask
+      { ...y,
+        c: { ...y.c,
+          svc: { ...y.c.svc, closeTask: id },
+          closes: y.c.closes.put(id, { end: y.c.svc.endTask, drain: y.c.svc.drainTask, done: false }) },
+        e: { ...y.e, nextTask: id + 1 } }
+    }
+
+  /// The window's `endSession()`: end the recording, and clear `sessionStart`.
+  pure def endSession(x: World): World = {
+    val y = endRecording(x)
+    withWin(y, { ...y.c.win, session: false })
+  }
+
+  /// The window's `onDisappear`: end the session (or stop the recorder of an
+  /// idle window), then release the recording.
+  pure def windowDisappears(x: World): World = {
+    val y = if (x.c.win.session) endSession(x) else stopRecorder(x, x.c.svc.recorder)
+    val z = releaseRecording(withWin(y, { ...y.c.win, finishing: false }))
+    withWin(z, { open: false, ready: false, session: false, finishing: false, waitDrain: 0 })
+  }
+
+  /// `waitForAgentsThenClose()`: end the session, drain the recorder, and
+  /// cover the window. Its task polls once the drain has a result.
+  pure def waitForAgents(x: World): World = {
+    val y = drainRecording(endSession(x))
+    withWin(y, { ...y.c.win, finishing: true, waitDrain: y.c.svc.drainTask })
+  }
+
+  /// Count a close of the window with agent work in flight.
+  pure def countClose(x: World): World =
+    if (x.e.agents > 0) { ...x, a: { ...x.a, closedWithAgents: x.a.closedWithAgents + 1 } } else x
+
+  /// The rest of the close task, after its drain: end the note if the
+  /// recorder did not stop in time, save it, release it, and reset the store.
+  pure def runClose(x: World, id: int, ok: bool, copyOk: bool): World = {
+    val ct = x.c.closes.get(id)
+    val timedOut = x.c.drains.get(ct.drain).result == DTimedOut
+    val y =
+      if (timedOut) {
+        val cancelled = { ...x, c: { ...x.c, ends: x.c.ends.setBy(ct.end, t => { ...t, cancelled: true }) } }
+        if (cancelled.c.w.active) endNote(cancelled) else cancelled
+      } else x
+    val f = y.c.w.file
+    val saved = saveFinal(y, ok, copyOk)
+    val released = releaseNote(saved.x)
+    val told =
+      if (not(saved.unsaved)) released
+      else {
+        val u = { ...released, a: { ...released.a, unsaved: released.a.unsaved.union(Set(f)) } }
+        if (u.c.svc.quitting) u
+        else saw({ ...u, a: { ...u.a, reported: u.a.reported.union(Set(f)) } }, Reported)
+      }
+    saw({ ...told,
+      c: { ...told.c,
+        st: { gen: told.c.st.gen + 1, lines: Set() },
+        // The cleared store posts a change: a debounced write waits.
+        w: { ...told.c.w, pending: true },
+        svc: { ...told.c.svc, recorder: 0, endTask: 0, drainTask: 0, closeTask: 0, closing: false },
+        closes: told.c.closes.setBy(id, t => { ...t, done: true }) },
+      // `closeRecording()` gives up the awaited requests, and the close
+      // cancels the cards that research.
+      e: { ...told.e, agents: 0 } }, CloseDone)
+  }
+
+  /// The store write of a final: it lands when its generation is current.
+  pure def accepts(st: Store, l: Line): bool = not(USE_GENERATION) or l.gen == st.gen
+
+  /// The task ids of `m` whose task is not done.
+  pure def openEnds(m: int -> EndTask): Set[int] = m.keys().filter(i => not(m.get(i).done))
+  pure def waitingDrains(m: int -> DrainTask): Set[int] = m.keys().filter(i => m.get(i).result == DWaiting)
+  pure def openCloses(m: int -> CloseTask): Set[int] = m.keys().filter(i => not(m.get(i).done))
+
+  // ---------------------------------------------------------------- state machine
+
+  action init = all {
+    c' = {
+      svc: { closing: false, endTask: 0, drainTask: 0, closeTask: 0, quitting: false, recorder: 0 },
+      w: { file: 0, active: false, ended: false, pending: false },
+      st: { gen: 0, lines: Set() },
+      win: { open: false, ready: false, session: false, finishing: false, waitDrain: 0 },
+      quit: QIdle,
+      ends: Map(),
+      drains: Map(),
+      closes: Map(),
+    },
+    e' = { recs: Map(), agents: 0, nextLine: 1, nextRec: 1, nextTask: 1 },
+    a' = {
+      sessions: 0,
+      genSession: Map(),
+      sessionGen: Map(),
+      heard: sessionIds(MAX_SESSIONS).mapBy(_ => Set()),
+      disk: sessionIds(MAX_SESSIONS).mapBy(_ => Set()),
+      diskEnded: sessionIds(MAX_SESSIONS).mapBy(_ => false),
+      recovery: sessionIds(MAX_SESSIONS).mapBy(_ => Set()),
+      savedFinal: Set(),
+      unsaved: Set(),
+      lost: Set(),
+      reported: Set(),
+      released: Set(),
+      endMarks: sessionIds(MAX_SESSIONS).mapBy(_ => 0),
+      foreignEnds: 0,
+      closedWithAgents: 0,
+      seen: Set(),
+    },
+  }
+
+  def world: World = { c: c, e: e, a: a }
+
+  action become(x: World): bool = all {
+    c' = x.c,
+    e' = x.e,
+    a' = x.a,
+  }
+
+  /// The user opens the recording window (⌘N, a record button).
+  action openWindow: bool = all {
+    not(c.win.open),
+    e.nextRec <= MAX_WINDOWS,
+    become(saw(withWin(world, { open: true, ready: false, session: false, finishing: false, waitDrain: 0 }), Opened)),
+  }
+
+  /// The window's `.task`: it awaits the last close task, then `setup()`
+  /// builds the recorder and hands it to `AppServices`.
+  action setUp: bool = {
+    val r = e.nextRec
+    val x = withSvc(withWin(world, { ...c.win, ready: true }), { ...c.svc, recorder: r })
+    all {
+      c.win.open,
+      not(c.win.ready),
+      c.svc.closeTask == 0,
+      r <= MAX_WINDOWS,
+      become(saw({ ...x, e: { ...e,
+        recs: e.recs.put(r, { gen: c.st.gen, phase: Stopped, pending: Set() }),
+        nextRec: r + 1 } }, SetUp)),
+    }
+  }
+
+  /// `startSession()`, Listen from idle: a new generation, a new note, and
+  /// the recorder's start (taken to succeed at once).
+  action listen: bool = {
+    val r = c.svc.recorder
+    val k = a.sessions + 1
+    val g = c.st.gen + 1
+    val x = { ...world,
+      c: { ...c,
+        st: { gen: g, lines: Set() },
+        w: { ...c.w, file: k, active: true, ended: false },
+        win: { ...c.win, session: true } },
+      e: { ...e, recs: e.recs.setBy(r, rec => { ...rec, gen: g, phase: Running }) },
+      a: { ...a, sessions: k, genSession: a.genSession.put(g, k), sessionGen: a.sessionGen.put(k, g) } }
+    all {
+      c.win.open,
+      c.win.ready,
+      not(c.win.session),
+      not(c.win.finishing),
+      not(c.svc.closing),
+      r != 0,
+      k <= MAX_SESSIONS,
+      become(saw(write(x), Listened)),
+    }
+  }
+
+  /// Stop (resumable): the capture stops, and the session goes on.
+  action userStop: bool = {
+    val r = c.svc.recorder
+    all {
+      c.win.open,
+      c.win.session,
+      not(c.win.finishing),
+      not(c.svc.closing),
+      r != 0,
+      e.recs.get(r).phase == Running,
+      become(saw(stopRecorder(world, r), UserStopped)),
+    }
+  }
+
+  /// Resume: the recorder starts again under the store's generation.
+  action userResume: bool = {
+    val r = c.svc.recorder
+    all {
+      c.win.open,
+      c.win.session,
+      not(c.win.finishing),
+      not(c.svc.closing),
+      r != 0,
+      e.recs.get(r).phase == Stopped,
+      become(saw({ ...world, e: { ...e,
+        recs: e.recs.setBy(r, rec => { ...rec, gen: c.st.gen, phase: Running }) } }, Resumed)),
+    }
+  }
+
+  /// A speech engine of recorder `r` emits a final: while it captures, or
+  /// while it stops (the finals of the engines' teardown).
+  action emitFinal(r: int): bool = {
+    val id = e.nextLine
+    all {
+      e.recs.keys().contains(r),
+      e.recs.get(r).phase != Stopped,
+      id <= MAX_LINES,
+      become({ ...world, e: { ...e,
+        recs: e.recs.setBy(r, rec => { ...rec, pending: rec.pending.union(Set({ id: id, gen: rec.gen })) }),
+        nextLine: id + 1 } }),
+    }
+  }
+
+  /// A final reaches the store write after the echo delay (`accept`). The
+  /// write is dropped when the session moved on. A landed line asks for a
+  /// debounced write (`onChange(of: store.utterances)`).
+  action finalLands(r: int, l: Line): bool = {
+    val x = { ...world, e: { ...e, recs: e.recs.setBy(r, rec => { ...rec, pending: rec.pending.exclude(Set(l)) }) } }
+    all {
+      e.recs.keys().contains(r),
+      e.recs.get(r).pending.contains(l),
+      become(
+        if (accepts(c.st, l)) {
+          val k = a.genSession.get(l.gen)
+          saw({ ...x,
+            c: { ...x.c, st: { ...x.c.st, lines: x.c.st.lines.union(Set(l)) }, w: { ...x.c.w, pending: true } },
+            a: { ...x.a, heard: x.a.heard.setBy(k, s => s.union(Set(l))) } }, Heard)
+        }
+        else saw(x, StaleDropped)),
+    }
+  }
+
+  /// The stop of recorder `r` completes: its finals have landed. A wedged
+  /// engine never takes this step.
+  action stopDone(r: int): bool = all {
+    e.recs.keys().contains(r),
+    e.recs.get(r).phase == Stopping,
+    e.recs.get(r).pending == Set(),
+    become(
+      saw({ ...world, e: { ...e, recs: e.recs.setBy(r, rec => { ...rec, phase: Stopped }) } },
+        if (r != c.svc.recorder) LateStop else UserStopped)),
+  }
+
+  /// A card starts to research, or a request waits for its card.
+  action agentStarts: bool = all {
+    c.win.open,
+    c.win.ready,
+    not(c.svc.closing),
+    e.agents < MAX_AGENTS,
+    become({ ...world, e: { ...e, agents: e.agents + 1 } }),
+  }
+
+  /// Agent work ends: its card changes, so a debounced write waits.
+  action agentEnds: bool = all {
+    e.agents > 0,
+    become(saw({ ...world,
+      c: { ...c, w: { ...c.w, pending: true } },
+      e: { ...e, agents: e.agents - 1 } }, AgentEnded)),
+  }
+
+  /// The close button or ⌘W (`WindowCloseGuard.windowShouldClose`). A close
+  /// while "Wait" finishes is ignored. With no agent work, the window closes.
+  /// Otherwise the user picks: Stop and Close cancels the work first; Wait
+  /// covers the window and closes it later.
+  action closeClicked(choice: Choice): bool = all {
+    c.win.open,
+    not(c.win.finishing),
+    become(
+      if (e.agents == 0) saw(windowDisappears(world), ClosedNow)
+      else match choice {
+        | Terminate => saw(windowDisappears({ ...world, e: { ...e, agents: 0 } }), Terminated)
+        | Wait => saw(waitForAgents(world), WaitStarted)
+      }),
+  }
+
+  /// The "Wait" task, after its drain: it polls until no agent work is in
+  /// flight, or until the backstop (`maxPolls`, `forced`). Then `closeNow`
+  /// flushes the note and dismisses the window.
+  action waitPoll(forced: bool): bool = {
+    val d = c.win.waitDrain
+    all {
+      c.win.open,
+      c.win.finishing,
+      d != 0,
+      c.drains.get(d).result != DWaiting,
+      e.agents == 0 or forced,
+      {
+        val x = flush(withWin(world, { ...c.win, finishing: false }))
+        val counted = if (forced) x else countClose(x)
+        become(saw(windowDisappears(counted), if (e.agents > 0) WaitForced else WaitClosed))
+      },
+    }
+  }
+
+  /// The end task resumes after its recorder's stop: `writer.end()`, unless
+  /// a close cancelled it.
+  action endResumes(id: int): bool = {
+    val t = c.ends.get(id)
+    val x = { ...world, c: { ...c, ends: c.ends.set(id, { ...t, done: true }) } }
+    all {
+      c.ends.keys().contains(id),
+      not(t.done),
+      t.recorder == 0 or e.recs.get(t.recorder).phase == Stopped,
+      become(
+        if (USE_CANCEL_CHECK and t.cancelled) saw(x, EndSkipped)
+        else {
+          val foreign = x.c.w.file != 0 and x.c.w.file != t.owner
+          val y = if (foreign) saw({ ...x, a: { ...x.a, foreignEnds: x.a.foreignEnds + 1 } }, ForeignEnd) else x
+          saw(endNote(y), EndRan)
+        }),
+    }
+  }
+
+  /// `Deadline.wait` in a drain: the end task finished first.
+  action drainWorkDone(id: int): bool = {
+    val d = c.drains.get(id)
+    all {
+      c.drains.keys().contains(id),
+      d.result == DWaiting,
+      c.ends.get(d.end).done,
+      become(saw({ ...world, c: { ...c, drains: c.drains.set(id, { ...d, result: DStopped }) } }, Drained)),
+    }
+  }
+
+  /// `Deadline.wait` in a drain: the deadline fired first.
+  action drainDeadline(id: int): bool = {
+    val d = c.drains.get(id)
+    all {
+      c.drains.keys().contains(id),
+      d.result == DWaiting,
+      become(saw({ ...world, c: { ...c, drains: c.drains.set(id, { ...d, result: DTimedOut }) } }, DeadlineHit)),
+    }
+  }
+
+  /// The close task resumes after its drain. `ok` and `copyOk` are the
+  /// results of the final save and of the recovery copy.
+  action closeResumes(id: int, ok: bool, copyOk: bool): bool = all {
+    c.closes.keys().contains(id),
+    not(c.closes.get(id).done),
+    c.drains.get(c.closes.get(id).drain).result != DWaiting,
+    become(runClose(world, id, ok, copyOk)),
+  }
+
+  /// A debounced write fires (2 s after the last change, or at most 10 s
+  /// after the first one: WriteDebounce.qnt).
+  action debouncedWrite: bool = all {
+    c.w.pending,
+    become(saw(write(withWriter(world, { ...c.w, pending: false })), DebouncedWrite)),
+  }
+
+  /// ⌘Q: `applicationShouldTerminate` starts the quit sequence once.
+  action cmdQ: bool = all {
+    c.quit == QIdle,
+    become(saw({ ...world, c: { ...c, quit: QPending } }, QuitAsked)),
+  }
+
+  /// The quit's `shutdown` runs: it sets `quitting`, and closes the
+  /// recording (or joins its close) when there is one.
+  action quitShutdown: bool = {
+    val x = withSvc(world, { ...c.svc, quitting: true })
+    val hasRecording = c.svc.recorder != 0 or c.w.file != 0 or c.svc.closeTask != 0
+    val y = releaseRecording(x)
+    all {
+      c.quit == QPending,
+      become(
+        if (hasRecording) saw({ ...y, c: { ...y.c, quit: QAwaitClose(y.c.svc.closeTask) } }, QuitJoined)
+        else saw({ ...x, c: { ...x.c, quit: QShutdownDone } }, QuitNothing)),
+    }
+  }
+
+  /// `shutdown` returns: the close that it awaits is done.
+  action quitCloseDone: bool = all {
+    match c.quit {
+      | QAwaitClose(id) => c.closes.get(id).done
+      | _ => false
+    },
+    become(saw({ ...world, c: { ...c, quit: QShutdownDone } }, QuitCloseReturned)),
+  }
+
+  /// The quit's deadline fires before `shutdown` returns.
+  action quitDeadline: bool = all {
+    match c.quit {
+      | QPending => true
+      | QAwaitClose(_) => true
+      | _ => false
+    },
+    become(saw({ ...world, c: { ...c, quit: QCutOff } }, QuitCutOff)),
+  }
+
+  /// `finishQuit()`, then `_exit`: end the session if it still records, save
+  /// the note (no report: the alert cannot outlive the exit).
+  action quitFinish(ok: bool, copyOk: bool): bool = {
+    val x = if (c.w.active) markEnded(world) else world
+    val saved = saveFinal(x, ok, copyOk)
+    all {
+      c.quit == QShutdownDone or c.quit == QCutOff,
+      become(saw({ ...saved.x, c: { ...saved.x.c, quit: QExited } }, Exited)),
+    }
+  }
+
+  action step = {
+    nondet ok = Set(true, true, false).oneOf()
+    nondet copyOk = Set(true, false).oneOf()
+    nondet forced = Set(true, false).oneOf()
+    nondet choice = Set(Wait, Terminate).oneOf()
+    // Each pick includes a value that names nothing (0), so that the other
+    // actions stay enabled when there is nothing to pick.
+    nondet r = e.recs.keys().union(Set(0)).oneOf()
+    nondet l = (if (e.recs.keys().contains(r)) e.recs.get(r).pending else Set()).union(Set({ id: 0, gen: 0 })).oneOf()
+    nondet endId = openEnds(c.ends).union(Set(0)).oneOf()
+    nondet drainId = waitingDrains(c.drains).union(Set(0)).oneOf()
+    nondet closeId = openCloses(c.closes).union(Set(0)).oneOf()
+    // ⌘Q ends the run, so it fires only on one pick in eight: the runs get
+    // longer, and every state stays reachable.
+    nondet quitPick = 1.to(8).oneOf()
+    all {
+      c.quit != QExited,
+      any {
+        openWindow,
+        setUp,
+        listen,
+        userStop,
+        userResume,
+        emitFinal(r),
+        finalLands(r, l),
+        stopDone(r),
+        agentStarts,
+        agentEnds,
+        closeClicked(choice),
+        waitPoll(forced),
+        endResumes(endId),
+        drainWorkDone(drainId),
+        drainDeadline(drainId),
+        closeResumes(closeId, ok, copyOk),
+        debouncedWrite,
+        all { quitPick == 1, cmdQ },
+        quitShutdown,
+        quitCloseDone,
+        quitDeadline,
+        quitFinish(ok, copyOk),
+      },
+    }
+  }
+
+  // ---------------------------------------------------------------- invariants
+
+  /// The notes that the user keeps: each released note, and at the exit the
+  /// note that the writer holds.
+  def keptNotes: Set[int] =
+    a.released.union(if (c.quit == QExited and c.w.file != 0) Set(c.w.file) else Set())
+
+  /// Representation: `isClosingRecording` is a close task that runs; each
+  /// task field names a task that is not done; an active session has a note
+  /// with no end time.
+  val fieldsAgree: bool = and {
+    c.svc.closing == (c.svc.closeTask != 0),
+    c.svc.closeTask != 0 implies (c.closes.keys().contains(c.svc.closeTask) and not(c.closes.get(c.svc.closeTask).done)),
+    c.svc.drainTask != 0 implies c.drains.keys().contains(c.svc.drainTask),
+    c.svc.endTask != 0 implies c.ends.keys().contains(c.svc.endTask),
+    c.svc.closeTask != 0 implies c.svc.drainTask == c.closes.get(c.svc.closeTask).drain,
+    c.w.active implies (c.w.file != 0 and not(c.w.ended)),
+    c.win.finishing implies (c.win.open and c.win.waitDrain != 0),
+  }
+
+  /// The store holds only lines of its own generation.
+  val storeHoldsCurrentLines: bool = c.st.lines.forall(l => l.gen == c.st.gen)
+
+  /// A saved note holds only its own session's lines.
+  val notesHoldOwnLines: bool =
+    sessionIds(MAX_SESSIONS).forall(k => k <= a.sessions implies
+      a.disk.get(k).forall(l => l.gen == a.sessionGen.get(k)))
+
+  /// No heard line is lost without a trace: each kept note holds every line
+  /// that its session heard, or its recovery copy does, or both writes failed
+  /// (and the alert said so, unless the app quit).
+  val noSilentLoss: bool =
+    keptNotes.forall(k =>
+      a.lost.contains(k) or a.heard.get(k).subseteq(a.disk.get(k).union(a.recovery.get(k))))
+
+  /// A kept note that was saved has an end time.
+  val keptNoteIsEnded: bool =
+    keptNotes.forall(k => a.savedFinal.contains(k) implies a.diskEnded.get(k))
+
+  /// Each note is marked ended once at most.
+  val endedOnce: bool = sessionIds(MAX_SESSIONS).forall(k => a.endMarks.get(k) <= 1)
+
+  /// An end task ends only its own session's note (#140).
+  val endOnlyOwnNote: bool = a.foreignEnds == 0
+
+  /// A close whose final save failed tells the user, unless the app quits.
+  val unsavedIsReported: bool = a.unsaved.forall(k => a.reported.contains(k) or c.svc.quitting)
+
+  /// The window closes with agent work in flight only by the backstop.
+  val noCloseWithAgentsInFlight: bool = a.closedWithAgents == 0
+
+  /// ⌘Q ends the session before the exit.
+  val exitEndsSession: bool = c.quit == QExited implies not(c.w.active)
+
+  // ---------------------------------------------------------------- witnesses
+
+  val opened: bool = a.seen.contains(Opened)
+  val listened: bool = a.seen.contains(Listened)
+  val stopped: bool = a.seen.contains(UserStopped)
+  val resumed: bool = a.seen.contains(Resumed)
+  val heardLine: bool = a.seen.contains(Heard)
+  val staleDropped: bool = a.seen.contains(StaleDropped)
+  val closedNow: bool = a.seen.contains(ClosedNow)
+  val terminated: bool = a.seen.contains(Terminated)
+  val waitClosed: bool = a.seen.contains(WaitClosed)
+  val waitForced: bool = a.seen.contains(WaitForced)
+  val endRan: bool = a.seen.contains(EndRan)
+  val endSkipped: bool = a.seen.contains(EndSkipped)
+  val drained: bool = a.seen.contains(Drained)
+  val deadlineHit: bool = a.seen.contains(DeadlineHit)
+  val closeDone: bool = a.seen.contains(CloseDone)
+  val recoveryKept: bool = a.seen.contains(RecoveryKept)
+  val lostAll: bool = a.seen.contains(LostAll)
+  val reportedLoss: bool = a.seen.contains(Reported)
+  val debounced: bool = a.seen.contains(DebouncedWrite)
+  val agentEnded: bool = a.seen.contains(AgentEnded)
+  val quitJoined: bool = a.seen.contains(QuitJoined)
+  val quitNothing: bool = a.seen.contains(QuitNothing)
+  /// `shutdown` returned in time, after the close that it awaited.
+  val quitCloseReturned: bool = a.seen.contains(QuitCloseReturned)
+  val quitCutOff: bool = a.seen.contains(QuitCutOff)
+  val exited: bool = a.seen.contains(Exited)
+  /// A recorder stopped after its close gave up on it.
+  val lateStop: bool = a.seen.contains(LateStop)
+  /// A second session's note, after the first one was released.
+  val secondSession: bool = a.sessions >= 2 and a.released.contains(1)
+  /// A late end task, cancelled by the close, did nothing while the next session ran.
+  val lateEndSkipped: bool = a.seen.contains(EndSkipped) and c.w.active and c.w.file >= 2
+  /// The quit exited with a session that still recorded.
+  val quitEndedSession: bool = c.quit == QExited and c.w.file != 0 and a.diskEnded.get(c.w.file)
+}
+
+/// The instance that `quint run` uses.
+module RecordingCloseGuarded {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+}
+
+/// Counterexample demo: no `Task.isCancelled` check in the end task.
+module RecordingCloseUncancelled {
+  import RecordingClose(
+    USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+}
+
+/// Counterexample demo: no generation check at the store write.
+module RecordingCloseNoGeneration {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = false, USE_RELEASE = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+}
+
+/// Counterexample demo: `releaseNote` keeps the note.
+module RecordingCloseUnreleased {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = false,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2).*
+}

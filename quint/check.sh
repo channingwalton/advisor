@@ -91,6 +91,24 @@ SIMULATE=(
   "RecorderLifecycle.qnt RecorderLifecycleGuarded
    | flagsCoverHardware samplesNeedSinks oneQueuedStop desiredRunningAgrees stoppedIsSilent listeningIsLive
    | listened stopped permissionDenied startFailed recovered recoveryFailed micRestarted sysRestarted restartRefused restartRetried supersededStart stopDuringStart sysStartFailed listeningWithSystem quietAfterARace"
+  "RecordingClose.qnt RecordingCloseGuarded
+   | fieldsAgree storeHoldsCurrentLines notesHoldOwnLines noSilentLoss keptNoteIsEnded endedOnce endOnlyOwnNote unsavedIsReported noCloseWithAgentsInFlight exitEndsSession
+   | opened listened stopped resumed heardLine staleDropped agentEnded closedNow terminated waitClosed waitForced endRan endSkipped drained deadlineHit closeDone recoveryKept lostAll reportedLoss debounced quitJoined quitNothing quitCloseReturned quitCutOff exited lateStop secondSession lateEndSkipped quitEndedSession"
+  "RecordingControl.qnt RecordingControlGuarded
+   | fieldsAgree startingAgrees timerAgrees stoppedTimerStandsStill startNotInFuture
+   | listened stoppedByUser resumed autoStopped captureStarted startFailed superseded completedLive completedStopped staleCompletion ended timerShifted resumedAfterAGap stopInTransient"
+  "SessionWriter.qnt SessionWriterGuarded
+   | fieldsAgree writerHoldsIntent diskHasIntent browserAgrees
+   | editedInSession editedIdle ended writeFailed refreshPosted lateRewrite browserRenamed browserTagged secondSession resetKeptTitle"
+  "TranscriptAutoScroll.qnt TranscriptAutoScrollSmall
+   | followAgrees contentChangeEndsAtBottom scrollUpStops layoutKeepsFollow
+   | stoppedByScroll restartedByScroll scrolledToBottom noScrollWhileEditing clamped shrankWhileFollowing resizedToBottom grewWhileScrolledUp"
+  "SessionFolderWatch.qnt SessionFolderWatchGuarded
+   | fieldsAgree watchesListed noLostChange noStopInsideCallback
+   | appeared disappeared moved startFailed retriedAfterAFailure delivered onlyIgnored liveIgnored reportedChange goneJobDropped sessionEnded changeOwed reportAfterAMove"
+  "OneShotLanes.qnt OneShotLanesSmall
+   | capHolds fieldsAgree cancelledBounded noFrameAfterCancel endedRunAnswered
+   | refusedOverCap streamed failedRun cancelledRun lateCancel idReused summaryResent repliesFull cancelledRunEnded"
 )
 
 # The counterexample instances, which must find a violation: FILE MODULE | INVARIANTS
@@ -107,6 +125,30 @@ VIOLATE=(
    | atMostOneRunning"
   "AgentSession.qnt AgentSessionWarmUp
    | noLostResult"
+  "RecordingClose.qnt RecordingCloseUncancelled
+   | endOnlyOwnNote endedOnce"
+  "RecordingClose.qnt RecordingCloseNoGeneration
+   | storeHoldsCurrentLines notesHoldOwnLines"
+  "RecordingClose.qnt RecordingCloseUnreleased
+   | noSilentLoss"
+  "RecordingControl.qnt RecordingControlNoStartId
+   | startingAgrees"
+  "RecordingControl.qnt RecordingControlLateShift
+   | timerAgrees"
+  "SessionWriter.qnt SessionWriterUnchecked
+   | writerHoldsIntent"
+  "SessionWriter.qnt SessionWriterNoRefresh
+   | browserAgrees"
+  "SessionWriter.qnt SessionWriterRenameNoRefresh
+   | browserAgrees"
+  "TranscriptAutoScroll.qnt TranscriptAutoScrollNoClampCheck
+   | followAgrees layoutKeepsFollow"
+  "SessionFolderWatch.qnt SessionFolderWatchUndeferred
+   | noStopInsideCallback"
+  "OneShotLanes.qnt OneShotLanesUnregistered
+   | noFrameAfterCancel"
+  "OneShotLanes.qnt OneShotLanesNoCleanup
+   | cancelledBounded endedRunAnswered"
 )
 
 # ---------------------------------------------------------------------------

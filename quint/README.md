@@ -3,8 +3,8 @@
 This folder holds an executable [Quint](https://quint-lang.org) spec of each
 stateful component of Advisor. Each spec models the fields of the code and an
 abstract model of what the component must do, and its invariants say that the
-two agree. Random runs of ten of the specs are replayed on the real code, so
-that a test fails when the code and its spec disagree.
+two agree. Random runs of thirteen of the specs are replayed on the real
+code, so that a test fails when the code and its spec disagree.
 
 ## Run the checks
 
@@ -96,6 +96,7 @@ The replayed specs are marked "yes" in the last column.
 | AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult` | no |
 | CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive` | no |
 | CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, and `Card.apply` in `SidecarManager.swift` | The frames that each card sent, and what the app shows | `openFirst`, `terminalIsFinal`, `throttleSpacing`, `cancelWins` | no |
+| OneShotLanes | `sidecar/src/main.ts` (`runCardReply`, `runDocumentTask`, `runSummariseLive`, the caps), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered` | no |
 | WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
 | RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
 | StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `repliedAgrees` | yes |
@@ -103,6 +104,11 @@ The replayed specs are marked "yes" in the last column.
 | DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames` | yes |
 | SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`) | The history of each request, and the live session | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noAutomaticCardOutsideASession` | no |
 | RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive` | no |
+| RecordingClose | `App/Sources/Advisor/AppServices.swift` (the close and ⌘Q), `QuitSequence.swift`, `Deadline.swift`, `SessionClose.swift` (`WindowCloseGuard`), the close paths of `TranscriptView.swift`, the note lifecycle of `SessionWriter.swift`, and the generation check of `Recorder.swift` | The lines that each session heard, the saved notes and their recovery copies, and the calls to `writer.end()` | `noSilentLoss`, `notesHoldOwnLines`, `endOnlyOwnNote`, `endedOnce`, `keptNoteIsEnded` | no |
+| RecordingControl | `App/Sources/Advisor/RecordControl.swift` (`RecordingControl`), the timer of `ListeningToolbar.swift` | The time that the design counts as recording | `timerAgrees`, `startingAgrees`, `stoppedTimerStandsStill` | yes |
+| SessionWriter | `App/Sources/Advisor/SessionWriter.swift` (the title fields), the toolbar's handlers in `TranscriptView.swift`, `renameSession`, `applyTags` | The title that the user gave the session | `writerHoldsIntent`, `diskHasIntent`, `browserAgrees` | yes |
+| TranscriptAutoScroll | `App/Sources/Advisor/TranscriptAutoScroll.swift`, and its calls in `TranscriptView.swift` | The user's intent: follow the tail or not, from the cause of each change | `followAgrees`, `scrollUpStops`, `layoutKeepsFollow`, `contentChangeEndsAtBottom` | yes |
+| SessionFolderWatch | `App/Sources/Advisor/SessionFolderWatch.swift`, and its use in `SessionsView.swift` | The changes by another app that the browser owes the user | `noLostChange`, `noStopInsideCallback`, `watchesListed` | no |
 
 Each spec's header gives its full scope. Each test file (`<Spec>_test.qnt`)
 follows the unit tests of its component.
@@ -119,6 +125,18 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `CodexSessionUnlocked` | The `active` check | Two turns run on one thread |
 | `ClassifierSessionLostColdTurn` | The assumption that a lost turn is never the first turn of a conversation | The conversation holds no prompt, but the session thinks that it does |
 | `AgentSessionWarmUp` | The assumption that every interrupted turn ends with a `result` | A warm-up that times out can take the next task's result |
+| `RecordingCloseUncancelled` | The end task's `Task.isCancelled` check | A stop that completes after the close's deadline ends the next session's note (#140) |
+| `RecordingCloseNoGeneration` | The generation check of the store write | A late final of the old session reaches the next session's note |
+| `RecordingCloseUnreleased` | The reset of `fileURL` and `started` in `releaseNote` | A write after the close puts the cleared store over the saved note |
+| `RecordingControlNoStartId` | The `startID == id` check of a start's task | The end of a cancelled start clears `isStarting` while a newer start runs |
+| `RecordingControlLateShift` | The shift of the timer when a Resume's capture starts (the code before 2026-12-04) | A Stop as soon as the capture starts makes the timer jump on by the stopped span |
+| `SessionFolderWatchUndeferred` | The report on the next turn of the main queue | A report that moves the watch stops the stream inside its own callback |
+| `OneShotLanesUnregistered` | The reply and summary lanes in the lists that a cancel searches | A cancelled reply sends frames after its cancelled frame |
+| `OneShotLanesNoCleanup` | `cancelledCards.delete(id)` in the `finally` | The set grows (#55), and a re-summarise after a cancelled summary sends no frame |
+| `SessionWriterUnchecked` | The `sessionStart` check of the toolbar's handlers | The reset of the toolbar at the end of a session blanks the note's title |
+| `SessionWriterNoRefresh` | `browserRefreshPending` | A live rename never reaches the Sessions browser |
+| `SessionWriterRenameNoRefresh` | The refresh of `renameOwnedNote` (the code before 2026-12-04) | A rename from the Sessions browser whose write fails never reaches the browser |
+| `TranscriptAutoScrollNoClampCheck` | The check that a user scroll starts inside the content | The clamp after a card at the bottom gets shorter stops the follow (#109) |
 
 The last two show what goes wrong without a behaviour of the Claude CLI, not
 without a guard in the code. `sidecar/src/agent.interrupt.sdk.test.ts` checks
@@ -140,7 +158,9 @@ these two instances show the faults that follow.
   other Swift specs assume the main actor.
 - The SDKs and the CLIs themselves (Claude Agent SDK, Codex SDK): the agent
   specs model them as an environment with stated assumptions.
-- I/O: files, the session writer, NDJSON framing, audio and speech.
+- I/O: files and the bytes of the session note (RecordingClose and
+  SessionWriter model only which lines and which title a note holds), NDJSON
+  framing, audio and speech.
 - Performance, and liveness. The checks are bounded random runs
   (`quint run`), not exhaustive model checking.
 - In the replay, a constant of the code that is large (for example
