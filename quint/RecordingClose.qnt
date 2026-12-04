@@ -163,7 +163,7 @@ module RecordingClose {
 
   type Env = { recs: int -> RecorderState, agents: int, nextLine: int, nextRec: int, nextTask: int }
 
-  /// Things that happened, for the witnesses.
+  /// Things that happened, for the observations.
   type Event =
     | Opened | SetUp | Listened | UserStopped | Resumed | Heard | StaleDropped
     | AgentEnded | ClosedNow | Terminated | WaitStarted | WaitClosed | WaitForced
@@ -769,7 +769,7 @@ module RecordingClose {
   /// Representation: `isClosingRecording` is a close task that runs; each
   /// task field names a task that is not done; an active session has a note
   /// with no end time.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     c.svc.closing == (c.svc.closeTask != 0),
     c.svc.closeTask != 0 implies (c.closes.keys().contains(c.svc.closeTask) and not(c.closes.get(c.svc.closeTask).done)),
     c.svc.drainTask != 0 implies c.drains.keys().contains(c.svc.drainTask),
@@ -780,75 +780,75 @@ module RecordingClose {
   }
 
   /// The store holds only lines of its own generation.
-  val storeHoldsCurrentLines: bool = c.st.lines.forall(l => l.gen == c.st.gen)
+  invariant storeHoldsCurrentLines: bool = c.st.lines.forall(l => l.gen == c.st.gen)
 
   /// A saved note holds only its own session's lines.
-  val notesHoldOwnLines: bool =
+  invariant notesHoldOwnLines: bool =
     sessionIds(MAX_SESSIONS).forall(k => k <= a.sessions implies
       a.disk.get(k).forall(l => l.gen == a.sessionGen.get(k)))
 
   /// No heard line is lost without a trace: each kept note holds every line
   /// that its session heard, or its recovery copy does, or both writes failed
   /// (and the alert said so, unless the app quit).
-  val noSilentLoss: bool =
+  invariant noSilentLoss: bool =
     keptNotes.forall(k =>
       a.lost.contains(k) or a.heard.get(k).subseteq(a.disk.get(k).union(a.recovery.get(k))))
 
   /// A kept note that was saved has an end time.
-  val keptNoteIsEnded: bool =
+  invariant keptNoteIsEnded: bool =
     keptNotes.forall(k => a.savedFinal.contains(k) implies a.diskEnded.get(k))
 
   /// Each note is marked ended once at most.
-  val endedOnce: bool = sessionIds(MAX_SESSIONS).forall(k => a.endMarks.get(k) <= 1)
+  invariant endedOnce: bool = sessionIds(MAX_SESSIONS).forall(k => a.endMarks.get(k) <= 1)
 
   /// An end task ends only its own session's note (#140).
-  val endOnlyOwnNote: bool = a.foreignEnds == 0
+  invariant endOnlyOwnNote: bool = a.foreignEnds == 0
 
   /// A close whose final save failed tells the user, unless the app quits.
-  val unsavedIsReported: bool = a.unsaved.forall(k => a.reported.contains(k) or c.svc.quitting)
+  invariant unsavedIsReported: bool = a.unsaved.forall(k => a.reported.contains(k) or c.svc.quitting)
 
   /// The window closes with agent work in flight only by the backstop.
-  val noCloseWithAgentsInFlight: bool = a.closedWithAgents == 0
+  invariant noCloseWithAgentsInFlight: bool = a.closedWithAgents == 0
 
   /// ⌘Q ends the session before the exit.
-  val exitEndsSession: bool = c.quit == QExited implies not(c.w.active)
+  invariant exitEndsSession: bool = c.quit == QExited implies not(c.w.active)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val opened: bool = a.seen.contains(Opened)
-  val listened: bool = a.seen.contains(Listened)
-  val stopped: bool = a.seen.contains(UserStopped)
-  val resumed: bool = a.seen.contains(Resumed)
-  val heardLine: bool = a.seen.contains(Heard)
-  val staleDropped: bool = a.seen.contains(StaleDropped)
-  val closedNow: bool = a.seen.contains(ClosedNow)
-  val terminated: bool = a.seen.contains(Terminated)
-  val waitClosed: bool = a.seen.contains(WaitClosed)
-  val waitForced: bool = a.seen.contains(WaitForced)
-  val endRan: bool = a.seen.contains(EndRan)
-  val endSkipped: bool = a.seen.contains(EndSkipped)
-  val drained: bool = a.seen.contains(Drained)
-  val deadlineHit: bool = a.seen.contains(DeadlineHit)
-  val closeDone: bool = a.seen.contains(CloseDone)
-  val recoveryKept: bool = a.seen.contains(RecoveryKept)
-  val lostAll: bool = a.seen.contains(LostAll)
-  val reportedLoss: bool = a.seen.contains(Reported)
-  val debounced: bool = a.seen.contains(DebouncedWrite)
-  val agentEnded: bool = a.seen.contains(AgentEnded)
-  val quitJoined: bool = a.seen.contains(QuitJoined)
-  val quitNothing: bool = a.seen.contains(QuitNothing)
+  observation opened: bool = a.seen.contains(Opened)
+  observation listened: bool = a.seen.contains(Listened)
+  observation stopped: bool = a.seen.contains(UserStopped)
+  observation resumed: bool = a.seen.contains(Resumed)
+  observation heardLine: bool = a.seen.contains(Heard)
+  observation staleDropped: bool = a.seen.contains(StaleDropped)
+  observation closedNow: bool = a.seen.contains(ClosedNow)
+  observation terminated: bool = a.seen.contains(Terminated)
+  observation waitClosed: bool = a.seen.contains(WaitClosed)
+  observation waitForced: bool = a.seen.contains(WaitForced)
+  observation endRan: bool = a.seen.contains(EndRan)
+  observation endSkipped: bool = a.seen.contains(EndSkipped)
+  observation drained: bool = a.seen.contains(Drained)
+  observation deadlineHit: bool = a.seen.contains(DeadlineHit)
+  observation closeDone: bool = a.seen.contains(CloseDone)
+  observation recoveryKept: bool = a.seen.contains(RecoveryKept)
+  observation lostAll: bool = a.seen.contains(LostAll)
+  observation reportedLoss: bool = a.seen.contains(Reported)
+  observation debounced: bool = a.seen.contains(DebouncedWrite)
+  observation agentEnded: bool = a.seen.contains(AgentEnded)
+  observation quitJoined: bool = a.seen.contains(QuitJoined)
+  observation quitNothing: bool = a.seen.contains(QuitNothing)
   /// `shutdown` returned in time, after the close that it awaited.
-  val quitCloseReturned: bool = a.seen.contains(QuitCloseReturned)
-  val quitCutOff: bool = a.seen.contains(QuitCutOff)
-  val exited: bool = a.seen.contains(Exited)
+  observation quitCloseReturned: bool = a.seen.contains(QuitCloseReturned)
+  observation quitCutOff: bool = a.seen.contains(QuitCutOff)
+  observation exited: bool = a.seen.contains(Exited)
   /// A recorder stopped after its close gave up on it.
-  val lateStop: bool = a.seen.contains(LateStop)
+  observation lateStop: bool = a.seen.contains(LateStop)
   /// A second session's note, after the first one was released.
-  val secondSession: bool = a.sessions >= 2 and a.released.contains(1)
+  observation secondSession: bool = a.sessions >= 2 and a.released.contains(1)
   /// A late end task, cancelled by the close, did nothing while the next session ran.
-  val lateEndSkipped: bool = a.seen.contains(EndSkipped) and c.w.active and c.w.file >= 2
+  observation lateEndSkipped: bool = a.seen.contains(EndSkipped) and c.w.active and c.w.file >= 2
   /// The quit exited with a session that still recorded.
-  val quitEndedSession: bool = c.quit == QExited and c.w.file != 0 and a.diskEnded.get(c.w.file)
+  observation quitEndedSession: bool = c.quit == QExited and c.w.file != 0 and a.diskEnded.get(c.w.file)
 }
 
 /// The instance that `quint run` uses.

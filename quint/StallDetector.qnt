@@ -181,7 +181,7 @@ module StallDetector {
   // ---------------------------------------------------------------- invariants
 
   /// Representation: a report needs an unanswered ping, which is in the past.
-  val reportedNeedsPending: bool = and {
+  invariant reportedNeedsPending: bool = and {
     reported implies pending != None,
     match pending {
       | Some(t) => 0 <= t and t <= now
@@ -190,23 +190,23 @@ module StallDetector {
   }
 
   /// Refinement: the fields are what the history says.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     pending == openPing(history),
     reported == reportedSinceAnswer(history),
   }
 
   /// Each stall is reported once: no two reports without an answer between them.
-  val oneReportPerStall: bool =
+  invariant oneReportPerStall: bool =
     history.indices().forall(i => history.indices().forall(j =>
       (i < j and isReport(history[i]) and isReport(history[j])) implies
         history.indices().exists(k => i < k and k < j and isAnswer(history[k]))))
 
   /// A report is at least THRESHOLD long.
-  val reportsPassThreshold: bool = reportsOf(history).foldl(true, (ok, len) => ok and len >= THRESHOLD)
+  invariant reportsPassThreshold: bool = reportsOf(history).foldl(true, (ok, len) => ok and len >= THRESHOLD)
 
   /// The result of the last `replied` call, while it is the last event: the
   /// length of the stall from its ping if one was reported, else nothing.
-  val repliedAgrees: bool =
+  invariant repliedAgrees: bool =
     history.length() > 0 implies match history[history.length() - 1] {
       | Answered(at) => {
           val before = history.slice(0, history.length() - 1)
@@ -218,23 +218,23 @@ module StallDetector {
       | _ => true
     }
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val pingSent: bool = history.length() > 0 and lastPinged
+  observation pingSent: bool = history.length() > 0 and lastPinged
   /// A ping was refused while another was unanswered.
-  val pingRefused: bool = pending != None and not(lastPinged)
-  val stallReported: bool = lastStall != None
+  observation pingRefused: bool = pending != None and not(lastPinged)
+  observation stallReported: bool = lastStall != None
   /// The answer to a reported stall gave its length.
-  val recoveryMeasured: bool = lastReplied != None
+  observation recoveryMeasured: bool = lastReplied != None
   /// A ping answered before the threshold: no stall.
-  val answeredInTime: bool =
+  observation answeredInTime: bool =
     history.length() >= 2 and isAnswer(history[history.length() - 1])
       and lastReplied == None
       and openPing(history.slice(0, history.length() - 1)) != None
 
   /// Two stalls were reported, with an answer between them.
-  val secondStall: bool = reportsOf(history).length() >= 2
-  val clockMoved: bool = now > 0
+  observation secondStall: bool = reportsOf(history).length() >= 2
+  observation clockMoved: bool = now > 0
 }
 
 /// The instance that `quint run` uses.

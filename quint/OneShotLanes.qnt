@@ -260,28 +260,28 @@ module OneShotLanes {
   // ---------------------------------------------------------------- invariants
 
   /// The caps hold.
-  val capHolds: bool = going(Reply).size() <= REPLY_CAP and going(Document).size() <= DOCUMENT_CAP
+  invariant capHolds: bool = going(Reply).size() <= REPLY_CAP and going(Document).size() <= DOCUMENT_CAP
 
   /// Representation: each counter counts the runs of its kind, and each list
   /// holds the runs that go on, when its kind is in the lists.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     active.get(Reply) == going(Reply).size(),
     active.get(Document) == going(Document).size(),
     kinds.forall(k => lanes.get(k) == (if (registered(k)) going(k) else Set())),
   }
 
   /// Every request got a frame: a pending one, or a failed one.
-  val everyRequestAnswered: bool = silent == 0
+  invariant everyRequestAnswered: bool = silent == 0
 
   /// `cancelledCards` holds only the ids of runs that go on (issue #55).
-  val cancelledBounded: bool = cancelledCards.subseteq(goingIds)
+  invariant cancelledBounded: bool = cancelledCards.subseteq(goingIds)
 
   /// A run that a cancel reached sends no frame after the cancel.
-  val noFrameAfterCancel: bool = runs.keys().forall(r => runs.get(r).afterCancel == 0)
+  invariant noFrameAfterCancel: bool = runs.keys().forall(r => runs.get(r).afterCancel == 0)
 
   /// A run that ended, and that no cancel reached, sent exactly one last
   /// frame, and it was its last frame.
-  val endedRunAnswered: bool = runs.keys().forall(r => {
+  invariant endedRunAnswered: bool = runs.keys().forall(r => {
     val one = runs.get(r)
     (not(one.going) and not(one.reached)) implies and {
       one.frames.select(isTerminal).length() == 1,
@@ -289,20 +289,20 @@ module OneShotLanes {
     }
   })
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val refusedOverCap: bool = seen.contains(RefusedOverCap)
-  val refusedNoAgent: bool = seen.contains(RefusedNoAgent)
-  val streamed: bool = seen.contains(Streamed)
-  val failedRun: bool = seen.contains(FailedRun)
-  val cancelledRun: bool = seen.contains(CancelledRun)
-  val lateCancel: bool = seen.contains(LateCancel)
-  val idReused: bool = seen.contains(IdReused)
-  val summaryResent: bool = seen.contains(SummaryResent)
+  observation refusedOverCap: bool = seen.contains(RefusedOverCap)
+  observation refusedNoAgent: bool = seen.contains(RefusedNoAgent)
+  observation streamed: bool = seen.contains(Streamed)
+  observation failedRun: bool = seen.contains(FailedRun)
+  observation cancelledRun: bool = seen.contains(CancelledRun)
+  observation lateCancel: bool = seen.contains(LateCancel)
+  observation idReused: bool = seen.contains(IdReused)
+  observation summaryResent: bool = seen.contains(SummaryResent)
   /// Every reply slot is taken.
-  val repliesFull: bool = going(Reply).size() == REPLY_CAP
+  observation repliesFull: bool = going(Reply).size() == REPLY_CAP
   /// A run that a cancel reached ended.
-  val cancelledRunEnded: bool = runs.keys().exists(r => runs.get(r).reached and not(runs.get(r).going))
+  observation cancelledRunEnded: bool = runs.keys().exists(r => runs.get(r).reached and not(runs.get(r).going))
 }
 
 /// The instance that `quint run` uses: the code's caps.

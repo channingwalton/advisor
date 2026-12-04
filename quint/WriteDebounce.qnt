@@ -38,7 +38,7 @@ module WriteDebounce {
   var changes: List[int]
   /// The value that the last `delay(forChangeAt:)` returned; -1 before the first call.
   var lastDelay: int
-  /// The number of `written()` calls (for the witnesses).
+  /// The number of `written()` calls (for the observations).
   var writes: int
 
   // ---------------------------------------------------------------- functional layer
@@ -128,42 +128,42 @@ module WriteDebounce {
   // ---------------------------------------------------------------- invariants
 
   /// Representation: a pending first change is not in the future.
-  val firstChangeInPast: bool =
+  invariant firstChangeInPast: bool =
     match firstChange {
       | Some(t) => 0 <= t and t <= now
       | None => true
     }
 
   /// Refinement: `firstChange` is the oldest change since the last write.
-  val firstChangeIsOldestPending: bool = firstChange == firstOf(changes)
+  invariant firstChangeIsOldestPending: bool = firstChange == firstOf(changes)
 
   /// Refinement: the last delay puts the write where the design rule says.
-  val delayAgrees: bool =
+  invariant delayAgrees: bool =
     changes.length() > 0 implies
       changes[changes.length() - 1] + lastDelay == writeTime(changes, QUIET, MAXIMUM)
 
   /// The wait is never negative and never longer than the quiet period.
-  val delayInRange: bool =
+  invariant delayInRange: bool =
     changes.length() > 0 implies (0 <= lastDelay and lastDelay <= QUIET)
 
   /// No change waits past the maximum from the first change, unless it came later.
-  val writeByDeadline: bool =
+  invariant writeByDeadline: bool =
     changes.length() > 0 implies {
       val last = changes[changes.length() - 1]
       last + lastDelay <= (if (changes[0] + MAXIMUM > last) changes[0] + MAXIMUM else last)
     }
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val delayCalled: bool = changes.length() > 0
-  val writtenCalled: bool = writes > 0
-  val clockMoved: bool = now > 0
+  observation delayCalled: bool = changes.length() > 0
+  observation writtenCalled: bool = writes > 0
+  observation clockMoved: bool = now > 0
   /// The wait shrank below the quiet period, towards the maximum.
-  val delayShrank: bool = changes.length() > 0 and 0 < lastDelay and lastDelay < QUIET
+  observation delayShrank: bool = changes.length() > 0 and 0 < lastDelay and lastDelay < QUIET
   /// A change past the maximum writes at once.
-  val delayZero: bool = changes.length() > 1 and lastDelay == 0
+  observation delayZero: bool = changes.length() > 1 and lastDelay == 0
   /// A write started the maximum again: a full quiet period after a write.
-  val maximumRestarted: bool = writes > 0 and changes.length() > 0 and lastDelay == QUIET
+  observation maximumRestarted: bool = writes > 0 and changes.length() > 0 and lastDelay == QUIET
 }
 
 /// The instance that `quint run` uses: the Swift defaults (2 s and 10 s).

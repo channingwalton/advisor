@@ -138,7 +138,7 @@ module AgentSessionWarmUp_test {
     init
       .then(newTask)
       .then(newTask)
-      .expect(session.pendingOf.get(1) == List(1, 2) and twoWaiting)
+      .expect(session.pendingOf.get(1) == List(1, 2) and unsettledIds(session).size() >= 2)
       .then(cliResult(1))
       .then(cliResult(1))
       .expect(task(1).outcome == Answer(1) and task(2).outcome == Answer(2))

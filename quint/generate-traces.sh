@@ -6,6 +6,8 @@
 # Git ignores the traces. Run it before a plain `npm test` or `swift test`, and
 # after a change to a replayed spec; the commit check and CI run it before
 # their tests. The seed is fixed, so the same spec gives the same traces.
+# Quint checks every invariant of the instance while it writes the traces, so a
+# spec that breaks an invariant gives no traces.
 # `mise run quint-traces` runs this script.
 #
 # Usage: generate-traces.sh [SPEC...]   (no SPEC: every replayed spec)
@@ -18,13 +20,13 @@ ONLY=("$@")
 
 # generate FILE MODULE FOLDER [TRACES] [STEPS]
 generate() {
-  local file=$1 main=$2 dir=$3 n=${4:-$TRACES} steps=${5:-$STEPS}
+  local file=$1 main=$2 dir=$3 n=${4:-$TRACES} steps=${5:-$STEPS} out
   if [ ${#ONLY[@]} -gt 0 ] && [[ ! " ${ONLY[*]} " == *" ${file%.qnt} "* ]]; then return; fi
   rm -rf "$dir"
   mkdir -p "$dir"
-  quint run "$file" --main="$main" --mbt --seed=1 \
+  out=$(quint run "$file" --main="$main" --mbt --seed=1 \
     --max-steps="$steps" --max-samples="$n" --n-traces="$n" \
-    --out-itf="$dir/trace_{seq}.itf.json" >/dev/null
+    --out-itf="$dir/trace_{seq}.itf.json" 2>&1) || { echo "$out" >&2; exit 1; }
   # Remove the creation time, so that a file changes only when its trace does.
   for f in "$dir"/*.itf.json; do
     jq -c 'del(."#meta".description, ."#meta".timestamp)' "$f" >"$f.tmp"

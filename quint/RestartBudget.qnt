@@ -106,7 +106,7 @@ module RestartBudget {
   def lastCall: Take = history[history.length() - 1]
 
   /// Representation: the attempts are in time order, in the past, and at most LIMIT.
-  val attemptsWellFormed: bool = and {
+  invariant attemptsWellFormed: bool = and {
     attempts.length() <= LIMIT,
     attempts.indices().forall(i => attempts[i] <= now),
     attempts.indices().forall(i => i == 0 or attempts[i - 1] <= attempts[i]),
@@ -114,42 +114,42 @@ module RestartBudget {
 
   /// Refinement: `attempts` holds the granted attempts that were in the
   /// window at the last call.
-  val attemptsAreRecentGrants: bool =
+  invariant attemptsAreRecentGrants: bool =
     if (history.length() == 0) attempts == List()
     else attempts == grantsInWindow(history, lastCall.at, WINDOW)
 
   /// Refinement of the result: the last call was granted if and only if the
   /// window held fewer than LIMIT granted attempts before it.
-  val resultAgrees: bool =
+  invariant resultAgrees: bool =
     history.length() > 0 implies {
       val before = history.slice(0, history.length() - 1)
       lastGranted == (grantsInWindow(before, lastCall.at, WINDOW).length() < LIMIT)
     }
 
   /// The bound: no window of WINDOW seconds holds more than LIMIT granted attempts.
-  val windowBound: bool = {
+  invariant windowBound: bool = {
     val gs = grants(history)
     gs.indices().forall(i =>
       gs.select(t => gs[i] - WINDOW < t and t <= gs[i]).length() <= LIMIT)
   }
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val takeCalled: bool = history.length() > 0
-  val clockMoved: bool = now > 0
+  observation takeCalled: bool = history.length() > 0
+  observation clockMoved: bool = now > 0
   /// A take was refused.
-  val refused: bool = history.length() > 0 and not(lastGranted)
+  observation refused: bool = history.length() > 0 and not(lastGranted)
   /// The budget refilled: a grant after a refusal.
-  val refilled: bool =
+  observation refilled: bool =
     history.indices().exists(i => not(history[i].granted)
       and history.indices().exists(j => j > i and history[j].granted))
   /// An attempt left the window at exactly WINDOW seconds, and the call was granted.
-  val leftAtBoundary: bool =
+  observation leftAtBoundary: bool =
     history.length() > 0 and lastGranted
       and history.slice(0, history.length() - 1).indices().exists(i =>
         history[i].granted and lastCall.at - history[i].at == WINDOW)
   /// The window holds LIMIT attempts.
-  val reachedLimit: bool = attempts.length() == LIMIT
+  observation reachedLimit: bool = attempts.length() == LIMIT
 }
 
 /// The instance that `quint run` uses.

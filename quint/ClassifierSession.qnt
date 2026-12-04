@@ -211,38 +211,38 @@ module ClassifierSession {
   // ---------------------------------------------------------------- invariants
 
   /// The conversation never runs past its pass limit.
-  val passesBound: bool = 0 <= passes and passes <= LIMIT
+  invariant passesBound: bool = 0 <= passes and passes <= LIMIT
 
   /// The main property: a known prompt is what the conversation holds.
-  val knownContextIsHeld: bool =
+  invariant knownContextIsHeld: bool =
     match lastContext {
       | KnownContext(c) => match conv { | Holds(h) => h == c | Fresh => true }
       | UnknownContext => true
     }
 
   /// After a reset, the next turn starts a conversation, with the recap.
-  val recapPendingMeansFresh: bool = recapPending implies conv == Fresh
+  invariant recapPendingMeansFresh: bool = recapPending implies conv == Fresh
 
   /// A successful pass judged its lines with the current prompt.
-  val okPassSawContext: bool =
+  invariant okPassSawContext: bool =
     lastPass.outcome == Ok implies lastPass.heldAfter == Holds(lastPass.context)
 
   /// The pass that starts a new conversation sends the prompt in its recap only.
-  val newConversationHasNoUpdate: bool =
+  invariant newConversationHasNoUpdate: bool =
     lastPass.newConversation implies lastPass.update == NoUpdate
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val limitReset: bool = agentResets > 0 and passCount > LIMIT
-  val updateSent: bool = match lastPass.update { | SendContext(_) => true | _ => false }
-  val removalSent: bool = lastPass.update == Removed
-  val contextUnknown: bool = lastContext == UnknownContext
+  observation limitReset: bool = agentResets > 0 and passCount > LIMIT
+  observation updateSent: bool = match lastPass.update { | SendContext(_) => true | _ => false }
+  observation removalSent: bool = lastPass.update == Removed
+  observation contextUnknown: bool = lastContext == UnknownContext
   /// A pass started a conversation that the classifier did not reset.
-  val silentRestart: bool = lastPass.cold and not(lastPass.newConversation) and passCount > 1
-  val warmed: bool = runs > passCount
-  val failedTurnKept: bool = lastPass.outcome == FailKept
-  val failedTurnLost: bool = lastPass.outcome == FailLost
-  val failedTurnDropped: bool = lastPass.outcome == FailDropped
+  observation silentRestart: bool = lastPass.cold and not(lastPass.newConversation) and passCount > 1
+  observation warmed: bool = runs > passCount
+  observation failedTurnKept: bool = lastPass.outcome == FailKept
+  observation failedTurnLost: bool = lastPass.outcome == FailLost
+  observation failedTurnDropped: bool = lastPass.outcome == FailDropped
 }
 
 /// The instance that `quint run` uses.

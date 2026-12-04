@@ -363,76 +363,76 @@ module AutoPipeline {
   // ---------------------------------------------------------------- invariants
 
   /// No line goes to two successful classify passes.
-  val noDoubleJudge: bool =
+  invariant noDoubleJudge: bool =
     ab.judged.indices().forall(i => ab.judged.indices().forall(j => i != j implies ab.judged[i] != ab.judged[j]))
 
   /// The cursor is within the transcript (the condition of `setCursor`).
-  val cursorInRange: bool = 0 <= st.cursor and st.cursor <= st.entries.length()
+  invariant cursorInRange: bool = 0 <= st.cursor and st.cursor <= st.entries.length()
 
   /// No line is skipped: each line before the cursor was judged, given up
   /// after RETRIES failed passes, or skipped when Auto cards came on again;
   /// no line past the cursor was judged.
-  val linesAccounted: bool = and {
+  invariant linesAccounted: bool = and {
     st.entries.indices().forall(i => i < st.cursor implies
       (listHas(ab.judged, st.entries[i]) or ab.givenUp.contains(st.entries[i]) or ab.skipped.contains(st.entries[i]))),
     st.entries.indices().forall(i => i >= st.cursor implies not(listHas(ab.judged, st.entries[i]))),
   }
 
   /// A pass of the current epoch started at the cursor, which nothing moved since.
-  val currentPassAtCursor: bool =
+  invariant currentPassAtCursor: bool =
     st.inflight.select(p => p.epoch == st.epoch).foldl(true, (ok, p) =>
       ok and p.start == st.cursor and p.end <= st.entries.length())
 
   /// With the lock, at most one pass runs, and the flag says so.
-  val oneClassifyAtATime: bool =
+  invariant oneClassifyAtATime: bool =
     USE_LOCK implies (st.inflight.length() <= 1 and (st.inflight.length() == 1 implies st.classifying))
 
   /// The queue is bounded, and each queued subject is covered, unless its
   /// cover expired while it waited (every lane was busy for longer than the
   /// TTL). Then the classifier can trigger the subject again, and the queue
   /// can hold it twice.
-  val queueBounded: bool = and {
+  invariant queueBounded: bool = and {
     st.queue.length() <= QMAX,
     st.queue.foldl(true, (ok, q) => ok and
       (st.covered.keys().contains(q.subject) or ab.expiredSubjects.contains(q.subject))),
   }
 
   /// Research waits only while every lane is busy.
-  val queueOnlyWhenLanesBusy: bool = st.queue.length() > 0 implies lowestFreeLane(st) < 0
+  invariant queueOnlyWhenLanesBusy: bool = st.queue.length() > 0 implies lowestFreeLane(st) < 0
 
   /// No automatic research waits while Auto cards is off or outside a session.
-  val noQueueWhenOff: bool = not(st.auto and st.sessionActive) implies st.queue.length() == 0
+  invariant noQueueWhenOff: bool = not(st.auto and st.sessionActive) implies st.queue.length() == 0
 
   /// A lane is busy exactly while research or a warm-up runs on it.
-  val lanesAgree: bool = st.busy.indices().forall(i =>
+  invariant lanesAgree: bool = st.busy.indices().forall(i =>
     st.busy[i] iff (st.researching.keys().contains(i) or st.warming.contains(i)))
 
   /// No card runs on a lane whose warm-up runs, where it would wait behind the
   /// warm-up's turn, and a cancel would interrupt that turn, not the card's (#168).
-  val noCardBehindWarmUp: bool = st.researching.keys().intersect(st.warming) == Set()
+  invariant noCardBehindWarmUp: bool = st.researching.keys().intersect(st.warming) == Set()
 
   /// The fail streak stays below its bound.
-  val streakBounded: bool = 0 <= st.failStreak and st.failStreak < RETRIES
+  invariant streakBounded: bool = 0 <= st.failStreak and st.failStreak < RETRIES
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val researchStarted: bool = ab.dispatched.length() > 0
-  val researchQueued: bool = st.queue.length() > 0
-  val queueOverflowed: bool = ab.overflows > 0
-  val coveredSubjectSkipped: bool = ab.coveredSkips > 0
-  val coveredSubjectExpired: bool = ab.expired > 0
-  val windowGivenUp: bool = ab.givenUp.size() > 0
-  val staleResultDropped: bool = ab.staleResults > 0
-  val linesSkippedByToggle: bool = ab.skipped.size() > 0
-  val rerunScheduled: bool = ab.reruns > 0
-  val failedOnce: bool = st.failStreak > 0
+  observation researchStarted: bool = ab.dispatched.length() > 0
+  observation researchQueued: bool = st.queue.length() > 0
+  observation coveredSubjectSkipped: bool = ab.coveredSkips > 0
+  observation coveredSubjectExpired: bool = ab.expired > 0
+  observation windowGivenUp: bool = ab.givenUp.size() > 0
+  observation staleResultDropped: bool = ab.staleResults > 0
+  observation linesSkippedByToggle: bool = ab.skipped.size() > 0
+  observation rerunScheduled: bool = ab.reruns > 0
+  observation failedOnce: bool = st.failStreak > 0
+  /// Two classify passes at once (only without the lock).
   val twoPassesInFlight: bool = st.inflight.length() >= 2
-  val allLanesBusy: bool = lowestFreeLane(st) < 0
-  val warmUpRunning: bool = st.warming.size() > 0
+  observation allLanesBusy: bool = lowestFreeLane(st) < 0
+  observation warmUpRunning: bool = st.warming.size() > 0
   /// Research waits for a lane while a warm-up holds one.
-  val researchWaitsForWarmUp: bool = st.warming.size() > 0 and st.queue.length() > 0
+  observation researchWaitsForWarmUp: bool = st.warming.size() > 0 and st.queue.length() > 0
   /// A queued subject lost its cover while it waited.
-  val queuedCoverExpired: bool =
+  observation queuedCoverExpired: bool =
     st.queue.foldl(false, (f, q) => f or not(st.covered.keys().contains(q.subject)))
 }
 
@@ -443,6 +443,9 @@ module AutoPipelineLocked {
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true
   ).*
+
+  /// The queue overflowed. AutoPipelineReplay, with the bound of the code, does not reach it.
+  observation queueOverflowed: bool = ab.overflows > 0
 }
 
 /// Counterexample demo: the same code without the `classifying` check.

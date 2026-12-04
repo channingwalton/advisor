@@ -479,28 +479,28 @@ module RecorderLifecycle {
 
   /// Representation: the code's flags cover what runs, so a stop can reach
   /// it. A source or engine that runs while its flag is clear can be left on.
-  val flagsCoverHardware: bool = and {
+  invariant flagsCoverHardware: bool = and {
     env.micRunning implies r.micCaptureActive,
     (env.micEngine or env.sysEngine) implies r.sinksMayBeActive,
     idle implies (env.sysRunning implies r.systemActive),
   }
 
   /// Samples go to the engines only while the engines may run.
-  val samplesNeedSinks: bool = r.samplesEnabled implies r.sinksMayBeActive
+  invariant samplesNeedSinks: bool = r.samplesEnabled implies r.sinksMayBeActive
 
   /// At most one stop waits in the chain, and `stopQueued` says so.
-  val oneQueuedStop: bool = and {
+  invariant oneQueuedStop: bool = and {
     chain.select(o => o.kind == OpStop).length() <= 1,
     chain.select(o => o.kind == OpStop).length() == 1 implies r.stopQueued,
   }
 
   /// Refinement: the recorder wants to run when the user's last request was
   /// Listen and it has not given up by itself since then.
-  val desiredRunningAgrees: bool = r.desiredRunning == (abs.wanted and not(abs.gaveUp))
+  invariant desiredRunningAgrees: bool = r.desiredRunning == (abs.wanted and not(abs.gaveUp))
 
   /// After a stop, when the lifecycle work is done, nothing runs and the
   /// window does not show Listening.
-  val stoppedIsSilent: bool =
+  invariant stoppedIsSilent: bool =
     (idle and not(r.desiredRunning)) implies and {
       not(env.micRunning),
       not(env.sysRunning),
@@ -515,7 +515,7 @@ module RecorderLifecycle {
 
   /// When the lifecycle work is done and the window shows Listening, the
   /// recorder wants to run and samples go to both engines.
-  val listeningIsLive: bool =
+  invariant listeningIsLive: bool =
     (idle and r.listening) implies and {
       r.desiredRunning,
       r.samplesEnabled,
@@ -523,27 +523,27 @@ module RecorderLifecycle {
       env.sysEngine,
     }
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   def saw(n: Note): bool = abs.seen.contains(n)
 
-  val listened: bool = saw(Listening)
-  val stopped: bool = saw(Stopped) and saw(Listening)
-  val permissionDenied: bool = saw(PermissionDenied)
-  val startFailed: bool = saw(StartFailed)
-  val recovered: bool = saw(Recovered)
-  val recoveryFailed: bool = saw(RecoveryFailed)
-  val micRestarted: bool = saw(MicRestarted)
-  val sysRestarted: bool = saw(SysRestarted)
-  val restartRefused: bool = saw(RestartRefused)
-  val restartRetried: bool = saw(RestartRetried)
-  val supersededStart: bool = saw(SupersededStart)
-  val stopDuringStart: bool = saw(StopDuringStart)
-  val sysStartFailed: bool = saw(SysStartFailed)
+  observation listened: bool = saw(Listening)
+  observation stopped: bool = saw(Stopped) and saw(Listening)
+  observation permissionDenied: bool = saw(PermissionDenied)
+  observation startFailed: bool = saw(StartFailed)
+  observation recovered: bool = saw(Recovered)
+  observation recoveryFailed: bool = saw(RecoveryFailed)
+  observation micRestarted: bool = saw(MicRestarted)
+  observation sysRestarted: bool = saw(SysRestarted)
+  observation restartRefused: bool = saw(RestartRefused)
+  observation restartRetried: bool = saw(RestartRetried)
+  observation supersededStart: bool = saw(SupersededStart)
+  observation stopDuringStart: bool = saw(StopDuringStart)
+  observation sysStartFailed: bool = saw(SysStartFailed)
   /// Listening with system audio.
-  val listeningWithSystem: bool = idle and r.listening and env.sysRunning
+  observation listeningWithSystem: bool = idle and r.listening and env.sysRunning
   /// The work is done after a stop that came during a start.
-  val quietAfterARace: bool = idle and saw(StopDuringStart) and not(r.desiredRunning)
+  observation quietAfterARace: bool = idle and saw(StopDuringStart) and not(r.desiredRunning)
 }
 
 /// The real code: every `guard isCurrent(epoch)` is there.

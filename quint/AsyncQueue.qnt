@@ -143,13 +143,13 @@ module AsyncQueue {
   // ---------------------------------------------------------------- invariants
 
   /// A value waits only when no call waits, and no call waits after `end()`.
-  val noValueAndWaiterTogether: bool = and {
+  invariant noValueAndWaiterTogether: bool = and {
     not(items.length() > 0 and resolvers.length() > 0),
     done implies resolvers.length() == 0,
   }
 
   /// The waiting calls are exactly the calls whose result is `Waiting`, in call order.
-  val waitersAreWaiting: bool = and {
+  invariant waitersAreWaiting: bool = and {
     results.keys() == 0.to(nextWaiter - 1),
     resolvers.foldl(true, (ok, w) => ok and results.get(w) == Waiting),
     results.keys().forall(w => results.get(w) == Waiting implies resolvers.foldl(false, (f, x) => f or x == w)),
@@ -159,30 +159,30 @@ module AsyncQueue {
   /// The abstraction function: the calls get the values in push order, and
   /// the queue holds exactly the values that no call took. No value is lost
   /// or given twice.
-  val fifo: bool = delivered.concat(items) == pushed
+  invariant fifo: bool = delivered.concat(items) == pushed
 
   /// A call gets `Done` only after `end()`, and only when no value waits.
-  val doneOnlyAfterEnd: bool =
+  invariant doneOnlyAfterEnd: bool =
     results.keys().forall(w => results.get(w) == Done implies done)
 
   /// A later call never overtakes a waiting call: while the oldest call
   /// waits, every later call waits too.
-  val noOvertake: bool =
+  invariant noOvertake: bool =
     resolvers.length() > 0 implies results.keys().forall(w =>
       w > resolvers[0] implies results.get(w) == Waiting)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   /// A push went straight to a waiting call.
-  val pushedToWaiter: bool = handedOver > 0
+  observation pushedToWaiter: bool = handedOver > 0
   /// A call took a value that waited in `items`.
-  val tookBufferedValue: bool = delivered.length() > handedOver
+  observation tookBufferedValue: bool = delivered.length() > handedOver
   /// Two calls wait at the same time.
-  val twoWaiters: bool = resolvers.length() >= 2
+  observation twoWaiters: bool = resolvers.length() >= 2
   /// `end()` released a waiting call.
-  val endReleasedWaiter: bool = results.keys().exists(w => results.get(w) == Done)
+  observation endReleasedWaiter: bool = results.keys().exists(w => results.get(w) == Done)
   /// A value waits after `end()`; the next call still gets it.
-  val valueAfterEnd: bool = done and items.length() > 0
+  observation valueAfterEnd: bool = done and items.length() > 0
 }
 
 /// The instance that `quint run` uses.

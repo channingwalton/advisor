@@ -222,31 +222,31 @@ module LanePool {
   val listed: List[LaneId] = allIds(pool)
 
   /// No lane is listed twice, and only made lanes are listed.
-  val listedOnce: bool = and {
+  invariant listedOnce: bool = and {
     listed.indices().forall(i => listed.indices().forall(j => i != j implies listed[i] != listed[j])),
     listed.foldl(true, (ok, id) => ok and pool.info.keys().contains(id)),
   }
 
   /// Lane names are unique across the pool and the retired lanes: a name
   /// keys a transcript cursor.
-  val namesUnique: bool =
+  invariant namesUnique: bool =
     listed.indices().forall(i => listed.indices().forall(j =>
       i != j implies pool.info.get(listed[i]).name != pool.info.get(listed[j]).name))
 
   /// The abstraction function: a lane is busy exactly when the caller holds
   /// it, and a held lane stays listed until its release.
-  val busyIsClaimed: bool = and {
+  invariant busyIsClaimed: bool = and {
     pool.info.keys().forall(id => pool.info.get(id).busy iff claimed.contains(id)),
     claimed.forall(id => listHas(listed, id)),
   }
 
   /// A lane past the size is one that still finishes its card.
-  val excessLanesAreBusy: bool =
+  invariant excessLanesAreBusy: bool =
     pool.lanes.indices().forall(i => i >= pool.max implies pool.info.get(pool.lanes[i]).busy)
 
   /// Each lane that leaves is reset and shed exactly once. A retired lane is
   /// already shed; a lane in the pool proper is not.
-  val shedOnce: bool = and {
+  invariant shedOnce: bool = and {
     pool.shed.indices().forall(i => pool.shed.indices().forall(j => i != j implies pool.shed[i] != pool.shed[j])),
     pool.info.keys().forall(id => pool.resets.get(id) == (if (listHas(pool.shed, id)) 1 else 0)),
     pool.retired.foldl(true, (ok, id) => ok and listHas(pool.shed, id)),
@@ -256,24 +256,24 @@ module LanePool {
 
   /// `free()` returns an idle lane within the size, or undefined only when
   /// every lane within the size is busy (the pool is grown to its size).
-  val freeAgrees: bool = lastFreeValid
+  invariant freeAgrees: bool = lastFreeValid
 
   /// The names that `make` minted are the names of the lanes, in creation order.
-  val madeAgrees: bool =
+  invariant madeAgrees: bool =
     pool.made.length() == pool.nextId
       and pool.info.keys().forall(id => pool.made[id] == pool.info.get(id).name)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val poolFull: bool = pool.lanes.length() == pool.max and pool.lanes.foldl(true, (ok, id) => ok and pool.info.get(id).busy)
-  val freeRefused: bool = lastFree == -1 and pool.lanes.length() > 0
-  val excessLaneKept: bool = pool.lanes.length() > pool.max
-  val laneRetired: bool = pool.retired.length() > 0
-  val twoRetired: bool = pool.retired.length() >= 2
-  val nameReused: bool = pool.made.indices().exists(i => pool.made.indices().exists(j => i < j and pool.made[i] == pool.made[j]))
-  val shrankIdle: bool = pool.shed.length() > 0 and pool.retired.length() == 0 and pool.max < 3
+  observation poolFull: bool = pool.lanes.length() == pool.max and pool.lanes.foldl(true, (ok, id) => ok and pool.info.get(id).busy)
+  observation freeRefused: bool = lastFree == -1 and pool.lanes.length() > 0
+  observation excessLaneKept: bool = pool.lanes.length() > pool.max
+  observation laneRetired: bool = pool.retired.length() > 0
+  observation twoRetired: bool = pool.retired.length() >= 2
+  observation nameReused: bool = pool.made.indices().exists(i => pool.made.indices().exists(j => i < j and pool.made[i] == pool.made[j]))
+  observation shrankIdle: bool = pool.shed.length() > 0 and pool.retired.length() == 0 and pool.max < 3
   /// A lane that the caller held left the pool at its release or later, not at a reset.
-  val heldLaneLeft: bool = everClaimed.exists(id => listHas(pool.shed, id) and not(listHas(pool.retired, id)) and not(claimed.contains(id)))
+  observation heldLaneLeft: bool = everClaimed.exists(id => listHas(pool.shed, id) and not(listHas(pool.retired, id)) and not(claimed.contains(id)))
 }
 
 /// The instance that `quint run` uses.

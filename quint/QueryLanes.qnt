@@ -25,7 +25,7 @@
  *
  * The number of busy lanes can pass `max`: a session start retires a busy
  * current lane and gives the session a fresh one, which `take()` grants
- * without the cap (#104). The witness `busyPastCap` shows it.
+ * without the cap (#104). The observation `busyPastCap` shows it.
  *
  * Left out: a session reset that throws (the lane is shed all the same, so
  * the state is the same), and the sessions themselves (a reset is a count).
@@ -203,27 +203,27 @@ module QueryLanes {
   val listed: List[LaneId] = allIds(lanes)
 
   /// No lane is listed twice.
-  val listedOnce: bool =
+  invariant listedOnce: bool =
     listed.indices().forall(i => listed.indices().forall(j => i != j implies listed[i] != listed[j]))
 
   /// Lane names are unique across all lanes: a name keys a transcript cursor.
-  val namesUnique: bool =
+  invariant namesUnique: bool =
     listed.indices().forall(i => listed.indices().forall(j =>
       i != j implies lanes.info.get(listed[i]).name != lanes.info.get(listed[j]).name))
 
   /// The abstraction function: a lane is busy exactly when a query holds it,
   /// and a held lane stays listed until its release.
-  val busyIsClaimed: bool = and {
+  invariant busyIsClaimed: bool = and {
     lanes.info.keys().forall(id => lanes.info.get(id).busy iff claimed.contains(id)),
     claimed.forall(id => listHas(listed, id)),
   }
 
   /// A retired or extra lane is one that still answers.
-  val transientAreBusy: bool =
+  invariant transientAreBusy: bool =
     lanes.transient.foldl(true, (ok, id) => ok and lanes.info.get(id).busy)
 
   /// Each lane that leaves is reset and shed exactly once; a listed lane is not shed.
-  val shedOnce: bool = and {
+  invariant shedOnce: bool = and {
     lanes.shed.indices().forall(i => lanes.shed.indices().forall(j => i != j implies lanes.shed[i] != lanes.shed[j])),
     lanes.info.keys().forall(id => lanes.resets.get(id) == (if (listHas(lanes.shed, id)) 1 else 0)),
     listed.foldl(true, (ok, id) => ok and not(listHas(lanes.shed, id))),
@@ -231,24 +231,24 @@ module QueryLanes {
   }
 
   /// `take()` followed its rule.
-  val takeAgrees: bool = lastTakeValid
+  invariant takeAgrees: bool = lastTakeValid
 
   /// The names that `make` minted are the names of the lanes, in creation order.
-  val madeAgrees: bool =
+  invariant madeAgrees: bool =
     lanes.made.length() == lanes.nextId
       and lanes.info.keys().forall(id => lanes.made[id] == lanes.info.get(id).name)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   /// `take()` gave out an extra lane.
-  val extraLaneGranted: bool = match lastTake { | Granted(id) => listHas(lanes.transient, id) | _ => false }
-  val takeRefused: bool = lastTake == Refused
-  val makeThrew: bool = lastTake == Threw
+  observation extraLaneGranted: bool = match lastTake { | Granted(id) => listHas(lanes.transient, id) | _ => false }
+  observation takeRefused: bool = lastTake == Refused
+  observation makeThrew: bool = lastTake == Threw
   /// A lane older than the current one still answers: a session start retired it.
-  val busyLaneRetired: bool = lanes.transient.foldl(false, (f, id) => f or id < lanes.current)
-  val idleLaneDropped: bool = lanes.shed.length() > 0
-  val busyPastCap: bool = claimed.size() > MAX
-  val nameReused: bool = lanes.made.indices().exists(i => lanes.made.indices().exists(j => i < j and lanes.made[i] == lanes.made[j]))
+  observation busyLaneRetired: bool = lanes.transient.foldl(false, (f, id) => f or id < lanes.current)
+  observation idleLaneDropped: bool = lanes.shed.length() > 0
+  observation busyPastCap: bool = claimed.size() > MAX
+  observation nameReused: bool = lanes.made.indices().exists(i => lanes.made.indices().exists(j => i < j and lanes.made[i] == lanes.made[j]))
 }
 
 /// The instance that `quint run` uses.

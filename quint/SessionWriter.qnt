@@ -285,35 +285,35 @@ module SessionWriter {
   // ---------------------------------------------------------------- invariants
 
   /// Representation: an active session has a note.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     w.active implies w.owns,
     view.session implies w.active,
   }
 
   /// The writer holds the title that the user gave the session.
-  val writerHoldsIntent: bool = w.owns implies w.title == intent
+  invariant writerHoldsIntent: bool = w.owns implies w.title == intent
 
   /// The note on disk has the user's title once the writer has written all
   /// it holds: no write waits, and the last write succeeded.
-  val diskHasIntent: bool = (w.owns and not(w.pending) and disk == w.title) implies disk == intent
+  invariant diskHasIntent: bool = (w.owns and not(w.pending) and disk == w.title) implies disk == intent
 
   /// The browser shows the name on disk of a note that it listed, once no
   /// refresh waits.
-  val browserAgrees: bool = (w.owns and listed and not(w.refresh)) implies browser == disk.name
+  invariant browserAgrees: bool = (w.owns and listed and not(w.refresh)) implies browser == disk.name
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val editedInSession: bool = seen.contains(EditedInSession)
-  val editedIdle: bool = seen.contains(EditedIdle)
-  val ended: bool = seen.contains(Ended) and seen.contains(WriterEnded)
-  val writeFailed: bool = seen.contains(WriteFailed)
-  val refreshPosted: bool = seen.contains(RefreshPosted)
-  val lateRewrite: bool = seen.contains(LateRewrite) and intent != empty
-  val browserRenamed: bool = seen.contains(BrowserRenamed)
-  val browserTagged: bool = seen.contains(BrowserTagged)
-  val secondSession: bool = sessions >= 2
+  observation editedInSession: bool = seen.contains(EditedInSession)
+  observation editedIdle: bool = seen.contains(EditedIdle)
+  observation ended: bool = seen.contains(Ended) and seen.contains(WriterEnded)
+  observation writeFailed: bool = seen.contains(WriteFailed)
+  observation refreshPosted: bool = seen.contains(RefreshPosted)
+  observation lateRewrite: bool = seen.contains(LateRewrite) and intent != empty
+  observation browserRenamed: bool = seen.contains(BrowserRenamed)
+  observation browserTagged: bool = seen.contains(BrowserTagged)
+  observation secondSession: bool = sessions >= 2
   /// The toolbar was reset while the note keeps a title.
-  val resetKeptTitle: bool = not(view.session) and w.owns and view.fields == empty and onDisk and disk != empty
+  observation resetKeptTitle: bool = not(view.session) and w.owns and view.fields == empty and onDisk and disk != empty
 }
 
 /// The instance that `quint run` uses.

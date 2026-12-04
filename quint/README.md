@@ -14,7 +14,7 @@ another version may write other traces from the same seed.
 
 | Command | What it does |
 | --- | --- |
-| `bash quint/check.sh` (`mise run quint-check`) | Typecheck every file, run every scenario test, simulate each instance with its invariants and witnesses, and simulate each counterexample instance |
+| `bash quint/check.sh` (`mise run quint-check`) | Typecheck every file, run every scenario test, simulate each instance with its invariants and observations, and simulate each counterexample instance |
 | `bash quint/generate-traces.sh [SPEC...]` (`mise run quint-traces`) | Write the replay traces from the specs (all of them, or the specs that you name) |
 | `mise run quint-trace-test` | Write the traces, then run only the replay tests |
 | `devtool check` (`mise run commit-check`) | The commit check: it runs `quint-check` and `quint-traces` first, so that its `swift test` and `npm test` replay fresh traces |
@@ -25,11 +25,21 @@ another version may write other traces from the same seed.
 - `SAMPLES`: the number of runs for each instance (default 10000).
 - `SEED`: the random seed (default 1, so that the result does not change from
   one run to the next). `SEED=random` takes a new seed, and explores new runs.
-- `VERBOSE=1`: print the percentage of runs that reached each witness.
+- `VERBOSE=1`: print the percentage of runs that reached each observation.
 
-The script fails when an invariant fails, when a scenario test fails, when a
-witness is reached in 0 runs (an action that never fires, or a state that the
-model cannot reach), or when a counterexample instance finds no violation.
+The script fails when an invariant fails, when a scenario test fails, when an
+observation is reached in 0 runs (an action that never fires, or a state that
+the model cannot reach), when an instance checks no invariant or counts no
+observation, or when a counterexample instance finds no violation.
+
+Each spec declares its properties as `invariant` and `observation`
+definitions. `quint run` checks every invariant of the instance after every
+step, and counts the runs that reach each observation, so `check.sh` lists
+only the instances. An observation is a state that the runs must reach: an
+action that fires, or an edge state. An observation that only one instance
+can reach is declared in the module of that instance, for example
+`queueOverflowed` in `AutoPipelineLocked`. A counterexample instance names the
+invariants that it must break, and its run checks only those.
 
 CI (`.github/workflows/ci.yml`) installs the same Quint. Each job writes the
 traces before its tests, so the replay tests always read traces that agree
@@ -40,8 +50,10 @@ with the specs of the commit. The sidecar job also runs `check.sh`.
 `generate-traces.sh` runs `quint run --mbt` with a fixed seed and writes each
 run in the Informal Trace Format (ITF). With `--mbt`, each state also holds the
 action that made it (`mbt::actionTaken`) and the values that the action picked
-(`mbt::nondetPicks`). The script removes the creation time, so that a file
-changes only when its run changes.
+(`mbt::nondetPicks`). Quint checks every invariant of the instance while it
+writes the runs, so a spec that breaks an invariant gives no traces. The
+script removes the creation time, so that a file changes only when its run
+changes.
 
 Git ignores the traces (`sidecar/test/traces/`, `App/Tests/Traces/`), because
 the specs and the seed define them. The commit check and CI write them before
@@ -195,11 +207,11 @@ Do these steps for a new behaviour and for a bug fix.
 
 1. Find the spec of the component in the table above. If the component holds
    state and has no spec, add one first (see *Add a spec*).
-2. Write the property: an invariant, a witness or a scenario test that states
-   the intended behaviour. For a bug, the property states what the bug breaks.
-   Run `bash quint/check.sh`, and make sure that it fails. If it passes, the
-   spec does not model the cause yet: add the missing action, or the missing
-   assumption about the environment, until it fails.
+2. Write the property: an invariant, an observation or a scenario test that
+   states the intended behaviour. For a bug, the property states what the bug
+   breaks. Run `bash quint/check.sh`, and make sure that it fails. If it
+   passes, the spec does not model the cause yet: add the missing action, or
+   the missing assumption about the environment, until it fails.
 3. Change the spec until `check.sh` passes.
 4. Make a test fail on the current code:
    - For a replayed spec, write its traces again
@@ -230,11 +242,14 @@ counterexample instance.
 ### Add a spec
 
 1. Write `<Spec>.qnt` and `<Spec>_test.qnt` on the pattern of the others: the
-   fields of the code, an abstract model, and invariants that compare the two.
-2. Give each action a witness.
+   fields of the code, an abstract model, and `invariant` definitions that
+   compare the two.
+2. Give each action an `observation`. Declare an observation that only one
+   instance reaches in the module of that instance.
 3. Model each lock or guard as a `const`, and add an instance without it. That
    instance must find a violation.
-4. Add the instances to `check.sh`, and a row to the table in *The specs*.
+4. Add the instances to `check.sh`, with the invariants that each
+   counterexample instance must break, and a row to the table in *The specs*.
 5. To replay the spec, add its instance to `generate-traces.sh`, and write a
    `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the pattern of the
    others.

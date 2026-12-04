@@ -247,41 +247,41 @@ module MainThreadWatchdog {
   val quiescent: bool = not(watchdog.inBody) and not(main.inBody)
 
   /// With the lock, a thread in a `withLock` body holds the lock.
-  val mutualExclusion: bool =
+  invariant mutualExclusion: bool =
     USE_LOCK implies and {
       watchdog.inBody iff lock == HeldBy(Watchdog),
       main.inBody iff lock == HeldBy(Main),
     }
 
   /// Representation: a report needs an unanswered ping.
-  val detectorConsistent: bool = detector.reported implies detector.pending != None
+  invariant detectorConsistent: bool = detector.reported implies detector.pending != None
 
   /// Refinement: when no thread is in a step, the detector's ping is the
   /// block that waits in the main queue.
-  val pendingIsTheWaitingBlock: bool =
+  invariant pendingIsTheWaitingBlock: bool =
     quiescent implies detector.pending == blockSince
 
   /// At most one ping block waits: a long stall queues no more.
-  val oneBlockQueued: bool = mainQueue <= 1
+  invariant oneBlockQueued: bool = mainQueue <= 1
 
   /// Every reported stall had a ping block waiting in the main queue.
-  val noFalseStall: bool = falseReports == 0
+  invariant noFalseStall: bool = falseReports == 0
 
   /// Refinement: when no thread is in a step, `reported` says whether the
   /// waiting block was reported.
-  val reportedIsTheBlockReport: bool = quiescent implies detector.reported == blockReported
+  invariant reportedIsTheBlockReport: bool = quiescent implies detector.reported == blockReported
 
   /// Each stall is reported once, however long it lasts.
-  val oneReportPerStall: bool = doubleReports == 0
+  invariant oneReportPerStall: bool = doubleReports == 0
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val pinged: bool = mainQueue > 0
-  val tickInStep: bool = watchdog.inBody
-  val answered: bool = main.inBody
-  val stallReported: bool = reports.length() > 0
-  val recoveryLogged: bool = recoveries > 0
-  val clockMoved: bool = now > 0
+  observation pinged: bool = mainQueue > 0
+  observation tickInStep: bool = watchdog.inBody
+  observation answered: bool = main.inBody
+  observation stallReported: bool = reports.length() > 0
+  observation recoveryLogged: bool = recoveries > 0
+  observation clockMoved: bool = now > 0
   /// Both threads are in a step at once. Reachable only without the lock.
   val stepsOverlap: bool = watchdog.inBody and main.inBody
 }

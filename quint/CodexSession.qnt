@@ -81,7 +81,7 @@ module CodexSession {
   var started: List[int]
   /// The abstract model: the turns that each thread ran, in order.
   var threadTurns: int -> List[int]
-  /// Witness counters.
+  /// Observation counters.
   var staleSetups: int
 
   // ---------------------------------------------------------------- functional layer
@@ -307,62 +307,62 @@ module CodexSession {
     turns.keys().filter(id => not(turn(id).settled) and (turn(id).phase == SettingUp or turn(id).phase == Streaming))
 
   /// At most one turn runs at a time.
-  val atMostOneRunning: bool = running.size() <= 1
+  invariant atMostOneRunning: bool = running.size() <= 1
 
   /// `this.active` is the running turn, or undefined when none runs.
-  val activeConsistent: bool =
+  invariant activeConsistent: bool =
     if (active == 0) running.size() == 0 else running == Set(active)
 
   /// The session has a thread exactly when its next turn is not the first one.
-  val threadIffNotFirstTurn: bool = (thread == 0) iff firstTurn
+  invariant threadIffNotFirstTurn: bool = (thread == 0) iff firstTurn
 
   /// Each task resolves exactly once.
-  val resolvesOnce: bool =
+  invariant resolvesOnce: bool =
     turns.keys().forall(id => turn(id).resolves == (if (turn(id).settled) 1 else 0))
 
-  val settledMatchesOutcome: bool =
+  invariant settledMatchesOutcome: bool =
     turns.keys().forall(id => turn(id).settled iff turn(id).outcome != Unresolved)
 
   /// The queue is the abstract list of tasks that are neither started nor
   /// resolved, in run order (FIFO).
-  val pendingIsQueue: bool =
+  invariant pendingIsQueue: bool =
     pending == runOrder.select(id => turn(id).phase == Queued)
 
   /// Tasks start in run order.
-  val startsInRunOrder: bool =
+  invariant startsInRunOrder: bool =
     started.indices().forall(i => i == 0 or started[i - 1] < started[i])
 
   /// The first turn of each thread, and only that turn, carries the system
   /// prompt and the recap.
-  val firstTurnCarriesPrompt: bool =
+  invariant firstTurnCarriesPrompt: bool =
     turns.keys().forall(id => turn(id).onThread != 0 implies
       (turn(id).carriedPrompt iff threadTurns.get(turn(id).onThread)[0] == id))
 
   /// The session's thread ran only answered turns and the running one: a
   /// stopped or failed turn drops the thread, and a stale task never installs one.
-  val threadIsLive: bool =
+  invariant threadIsLive: bool =
     thread != 0 implies threadTurns.get(thread).foldl(true, (ok, id) =>
       ok and (turn(id).outcome == Done or (id == active and not(turn(id).settled))))
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   def outcomeSeen(o: Outcome): bool = turns.keys().exists(id => turn(id).outcome == o)
 
-  val answered: bool = outcomeSeen(Done)
-  val failedTurn: bool = outcomeSeen(Failed)
-  val timedOut: bool = outcomeSeen(TimedOut)
-  val resetDone: bool = outcomeSeen(ResetErr)
-  val cancelled: bool = outcomeSeen(Cancelled)
+  observation answered: bool = outcomeSeen(Done)
+  observation failedTurn: bool = outcomeSeen(Failed)
+  observation timedOut: bool = outcomeSeen(TimedOut)
+  observation resetDone: bool = outcomeSeen(ResetErr)
+  observation cancelled: bool = outcomeSeen(Cancelled)
   /// A queued task was taken out before it started.
-  val queuedTaskTakenOut: bool =
+  observation queuedTaskTakenOut: bool =
     turns.keys().exists(id => turn(id).settled and not(started.indices().exists(i => started[i] == id)))
   /// A task that was stopped during setup returned without its thread.
-  val staleSetupDropped: bool = staleSetups > 0
+  observation staleSetupDropped: bool = staleSetups > 0
   /// A thread ran a second turn (a warm thread).
-  val warmThreadReused: bool = threadTurns.keys().exists(th => threadTurns.get(th).length() >= 2)
+  observation warmThreadReused: bool = threadTurns.keys().exists(th => threadTurns.get(th).length() >= 2)
   /// A new thread after the first one was dropped.
-  val secondThread: bool = nextThread >= 3
-  val twoQueued: bool = pending.length() >= 2
+  observation secondThread: bool = nextThread >= 3
+  observation twoQueued: bool = pending.length() >= 2
   /// Two turns ran at once (only without the lock).
   val twoRunning: bool = running.size() >= 2
 }

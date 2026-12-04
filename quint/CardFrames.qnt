@@ -345,7 +345,7 @@ module CardFrames {
   def runningCards: Set[int] = LANES.map(l => currentCard.get(l)).exclude(Set(0))
 
   /// A lane holds exactly the card that runs on it.
-  val laneHoldsItsCard: bool = and {
+  invariant laneHoldsItsCard: bool = and {
     LANES.forall(l => currentCard.get(l) != 0 implies
       (runs.get(currentCard.get(l)).lane == l and runs.get(currentCard.get(l)).phase == Running)),
     runs.keys().forall(id => runs.get(id).phase == Running implies currentCard.get(runs.get(id).lane) == id),
@@ -353,17 +353,17 @@ module CardFrames {
 
   /// `cancelledCards` holds only the cards that a lane runs, so it stays
   /// bounded by the number of lanes (issue #55).
-  val cancelledOnlyRunning: bool = cancelledCards.subseteq(runningCards)
+  invariant cancelledOnlyRunning: bool = cancelledCards.subseteq(runningCards)
 
   /// The throttle's timer is set only while the card runs, one interval after its last frame.
-  val timerOnlyWhileRunning: bool =
+  invariant timerOnlyWhileRunning: bool =
     runs.keys().forall(id => runs.get(id).timer != NONE implies and {
       runs.get(id).phase == Running,
       runs.get(id).timer == runs.get(id).last + INTERVAL,
     })
 
   /// Each card's frames start with one `card` frame.
-  val openFirst: bool =
+  invariant openFirst: bool =
     sent.keys().forall(id => and {
       sent.get(id)[0] == Open,
       sent.get(id).indices().forall(i => i == 0 or sent.get(id)[i] != Open),
@@ -371,47 +371,47 @@ module CardFrames {
 
   /// No frame after a terminal frame, except a late `Cancelled`: no stream and
   /// no answer after a cancel, and nothing after the answer (issue #55, #66).
-  val terminalIsFinal: bool = sent.keys().forall(id => terminalIsFinalFor(sent.get(id)))
+  invariant terminalIsFinal: bool = sent.keys().forall(id => terminalIsFinalFor(sent.get(id)))
 
   /// A card whose run ended sent a terminal frame.
-  val finishedHasTerminal: bool =
+  invariant finishedHasTerminal: bool =
     runs.keys().forall(id => runs.get(id).phase == Finished implies
       sent.get(id).indices().exists(i => isTerminal(sent.get(id)[i])))
 
   /// The throttle's frames of a card are at least one interval apart.
-  val throttleSpacing: bool =
+  invariant throttleSpacing: bool =
     throttleTimes.keys().forall(id => throttleTimes.get(id).indices().forall(i =>
       i == 0 or throttleTimes.get(id)[i] - throttleTimes.get(id)[i - 1] >= INTERVAL))
 
   /// Once the app has every frame of a card that ended, the card is settled in
   /// the app: no card researches for ever.
-  val appSettles: bool =
+  invariant appSettles: bool =
     runs.keys().forall(id => (runs.get(id).phase == Finished and not(framesInFlight(id))) implies
       not(isResearching(app.get(id))))
 
   /// A card that a cancel found running ends cancelled in the app.
-  val cancelWins: bool =
+  invariant cancelWins: bool =
     cancelledWhileRunning.forall(id => (runs.get(id).phase == Finished and not(framesInFlight(id))) implies
       app.get(id).state == ACancelled)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   def sentSome(f: Frame): bool = sent.keys().exists(id => sent.get(id).indices().exists(i => sent.get(id)[i] == f))
 
-  val streamed: bool = sentSome(Stream)
-  val activityFrame: bool = sentSome(Pending)
-  val doneCard: bool = sentSome(Done)
-  val failedCard: bool = sentSome(Failed)
-  val trailingFire: bool = stats.trailing > 0
-  val coalescedRequest: bool = stats.coalesced > 0
-  val cancelWhileRunning: bool = cancelledWhileRunning.size() > 0
-  val frameSuppressed: bool = stats.suppressed > 0
+  observation streamed: bool = sentSome(Stream)
+  observation activityFrame: bool = sentSome(Pending)
+  observation doneCard: bool = sentSome(Done)
+  observation failedCard: bool = sentSome(Failed)
+  observation trailingFire: bool = stats.trailing > 0
+  observation coalescedRequest: bool = stats.coalesced > 0
+  observation cancelWhileRunning: bool = cancelledWhileRunning.size() > 0
+  observation frameSuppressed: bool = stats.suppressed > 0
   /// A cancel arrived after its card ended.
-  val lateCancel: bool = stats.lateCancels > 0
-  val twoLanesBusy: bool = runningCards.size() >= 2
-  val appShowsCancelled: bool = app.keys().exists(id => app.get(id).state == ACancelled)
+  observation lateCancel: bool = stats.lateCancels > 0
+  observation twoLanesBusy: bool = runningCards.size() >= 2
+  observation appShowsCancelled: bool = app.keys().exists(id => app.get(id).state == ACancelled)
   /// The app cancelled a card, and its answer came anyway.
-  val answerAfterLocalCancel: bool = appCancelled.exists(id => app.get(id).state == ADone)
+  observation answerAfterLocalCancel: bool = appCancelled.exists(id => app.get(id).state == ADone)
 }
 
 module CardFramesSmall {

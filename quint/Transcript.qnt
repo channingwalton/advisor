@@ -39,7 +39,7 @@ module Transcript {
   var received: str -> List[EntryId]
   /// The id of the next pushed entry.
   var nextId: EntryId
-  /// How many times `forget` dropped a reader that had entries (for a witness).
+  /// How many times `forget` dropped a reader that had entries (for an observation).
   var forgets: int
   /// The entries that the last read returned (`unseen`, `delta`, `recap`),
   /// and `end` for `unseen`. The code result and the abstract result.
@@ -202,7 +202,7 @@ module Transcript {
   // ---------------------------------------------------------------- invariants
 
   /// Each cursor is within the entries, and only readers have cursors.
-  val cursorsInRange: bool = and {
+  invariant cursorsInRange: bool = and {
     cursors.keys().subseteq(READERS),
     cursors.keys().forall(r => 0 <= cursors.get(r) and cursors.get(r) <= items.length()),
   }
@@ -210,35 +210,35 @@ module Transcript {
   /// The abstraction function: the entries are the conversation, and each
   /// cursor counts exactly the entries that its reader has had, which are
   /// the start of the conversation.
-  val cursorsCountReceived: bool = and {
+  invariant cursorsCountReceived: bool = and {
     items == conversation,
     READERS.forall(r => receivedOf(received, r) == conversation.slice(0, cursorOf(cursors, r))),
     cursors.keys() == received.keys(),
   }
 
   /// Each read returned what the abstract model gives.
-  val resultsAgree: bool = lastResult == expectedResult and lastEnd == expectedEnd
+  invariant resultsAgree: bool = lastResult == expectedResult and lastEnd == expectedEnd
 
   /// The recap and the delta of a reader are the whole conversation (#126).
-  val recapAndDeltaCoverAll: bool =
+  invariant recapAndDeltaCoverAll: bool =
     READERS.forall(r =>
       sliceTo(items, cursorOf(cursors, r)).concat(sliceFrom(items, cursorOf(cursors, r))) == conversation)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   /// A delta sent entries to a reader that had some already.
-  val deltaAfterDelta: bool = READERS.exists(r => cursorOf(cursors, r) > 0 and cursorOf(cursors, r) < items.length())
+  observation deltaAfterDelta: bool = READERS.exists(r => cursorOf(cursors, r) > 0 and cursorOf(cursors, r) < items.length())
   /// A read returned entries.
-  val readReturnedEntries: bool = lastResult.length() > 0
+  observation readReturnedEntries: bool = lastResult.length() > 0
   /// Two readers are at different points.
-  val readersApart: bool = READERS.exists(a => READERS.exists(b =>
+  observation readersApart: bool = READERS.exists(a => READERS.exists(b =>
     cursorOf(cursors, a) != cursorOf(cursors, b) and cursorOf(cursors, a) > 0 and cursorOf(cursors, b) > 0))
   /// A reader was forgotten after it had entries: its next delta carries all of them.
-  val forgottenWithEntries: bool = forgets > 0 and items.length() > 0
+  observation forgottenWithEntries: bool = forgets > 0 and items.length() > 0
   /// A clear came after entries were sent.
-  val clearedAfterUse: bool = items.length() == 0 and nextId > 2
+  observation clearedAfterUse: bool = items.length() == 0 and nextId > 2
   /// A committed cursor that is not at the end.
-  val partialCommit: bool = cursors.keys().exists(r => cursors.get(r) > 0 and cursors.get(r) < items.length() - 1)
+  observation partialCommit: bool = cursors.keys().exists(r => cursors.get(r) > 0 and cursors.get(r) < items.length() - 1)
 }
 
 /// The instance that `quint run` uses.

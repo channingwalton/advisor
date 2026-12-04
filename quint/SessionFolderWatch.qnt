@@ -288,7 +288,7 @@ module SessionFolderWatch {
 
   /// Representation: a stream has a folder and a watch, it runs, and no
   /// other stream runs.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     (c.stream == 0) == (c.folder == 0),
     c.stream != 0 implies c.obj != 0,
     c.obj != 0 implies e.shown,
@@ -297,37 +297,37 @@ module SessionFolderWatch {
   }
 
   /// The watch watches the folder that the browser lists.
-  val watchesListed: bool = c.stream != 0 implies c.folder == c.listed
+  invariant watchesListed: bool = c.stream != 0 implies c.folder == c.listed
 
   /// No owed change is lost: each one waits in the stream, or in a report
   /// of the watch, until the next reload.
-  val noLostChange: bool = {
+  invariant noLostChange: bool = {
     val inStream = if (c.stream == 0) Set() else e.streams.get(c.stream).pending.map(ch => ch.id)
     val inJobs = e.jobs.keys().filter(j => e.jobs.get(j).obj == c.obj).map(j => e.jobs.get(j).changes).flatten()
     a.owed.subseteq(inStream.union(inJobs))
   }
 
   /// The stream is never stopped inside its own callback.
-  val noStopInsideCallback: bool = not(a.stoppedInCallback)
+  invariant noStopInsideCallback: bool = not(a.stoppedInCallback)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val appeared: bool = a.seen.contains(Appeared)
-  val disappeared: bool = a.seen.contains(Disappeared)
-  val moved: bool = a.seen.contains(Moved)
-  val startFailed: bool = a.seen.contains(StartFailed)
+  observation appeared: bool = a.seen.contains(Appeared)
+  observation disappeared: bool = a.seen.contains(Disappeared)
+  observation moved: bool = a.seen.contains(Moved)
+  observation startFailed: bool = a.seen.contains(StartFailed)
   /// A reload after a failed start starts a stream.
-  val retriedAfterAFailure: bool = a.seen.contains(StartFailed) and a.seen.contains(Retried) and c.stream != 0
-  val delivered: bool = a.seen.contains(Delivered)
-  val onlyIgnored: bool = a.seen.contains(OnlyIgnored)
-  val liveIgnored: bool = a.seen.contains(LiveIgnored)
-  val reportedChange: bool = a.seen.contains(Reported)
-  val goneJobDropped: bool = a.seen.contains(GoneJobDropped)
-  val sessionEnded: bool = a.seen.contains(SessionEnded)
+  observation retriedAfterAFailure: bool = a.seen.contains(StartFailed) and a.seen.contains(Retried) and c.stream != 0
+  observation delivered: bool = a.seen.contains(Delivered)
+  observation onlyIgnored: bool = a.seen.contains(OnlyIgnored)
+  observation liveIgnored: bool = a.seen.contains(LiveIgnored)
+  observation reportedChange: bool = a.seen.contains(Reported)
+  observation goneJobDropped: bool = a.seen.contains(GoneJobDropped)
+  observation sessionEnded: bool = a.seen.contains(SessionEnded)
   /// A change is owed while the watch runs.
-  val changeOwed: bool = a.owed != Set() and c.stream != 0
+  observation changeOwed: bool = a.owed != Set() and c.stream != 0
   /// A report waits while the watch moved to a new folder.
-  val reportAfterAMove: bool = a.seen.contains(Moved) and e.jobs.keys().exists(j => e.jobs.get(j).obj == c.obj)
+  observation reportAfterAMove: bool = a.seen.contains(Moved) and e.jobs.keys().exists(j => e.jobs.get(j).obj == c.obj)
 }
 
 /// The instance that `quint run` uses.

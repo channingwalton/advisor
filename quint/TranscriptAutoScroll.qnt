@@ -236,31 +236,31 @@ module TranscriptAutoScroll {
   // ---------------------------------------------------------------- invariants
 
   /// The feed follows its tail exactly when the user wants it to.
-  val followAgrees: bool = followsTail == wantsTail
+  invariant followAgrees: bool = followsTail == wantsTail
 
   /// A following feed is at the bottom after a change of its content,
   /// unless the user types.
-  val contentChangeEndsAtBottom: bool =
+  invariant contentChangeEndsAtBottom: bool =
     (cause == ContentChange and followsTail and not(editing)) implies vp.visibleBottom == bottomOf(vp)
 
   /// A user scroll up always stops the follow, also within the tolerance.
-  val scrollUpStops: bool = cause == UserUp implies not(followsTail)
+  invariant scrollUpStops: bool = cause == UserUp implies not(followsTail)
 
   /// A change of the layout never stops the follow.
-  val layoutKeepsFollow: bool =
+  invariant layoutKeepsFollow: bool =
     (cause == LayoutChange or cause == Clamp or cause == ContentChange) implies
       (followsTail == wantsTail)
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val stoppedByScroll: bool = cause == UserUp and isAtBottom(vp)
-  val restartedByScroll: bool = cause == UserDown and followsTail
-  val scrolledToBottom: bool = cause == ContentChange and scrolled and reports.length() > 0
-  val noScrollWhileEditing: bool = cause == ContentChange and editing and not(scrolled) and wantsTail
-  val clamped: bool = cause == Clamp and followsTail
-  val shrankWhileFollowing: bool = cause == LayoutChange and followsTail and vp.visibleBottom > vp.contentHeight
-  val resizedToBottom: bool = cause == Resize and followsTail and reports.length() > 0 and not(isAtBottom(reports[0].prev))
-  val grewWhileScrolledUp: bool = cause == ContentChange and not(followsTail) and isAtBottom(vp)
+  observation stoppedByScroll: bool = cause == UserUp and isAtBottom(vp)
+  observation restartedByScroll: bool = cause == UserDown and followsTail
+  observation scrolledToBottom: bool = cause == ContentChange and scrolled and reports.length() > 0
+  observation noScrollWhileEditing: bool = cause == ContentChange and editing and not(scrolled) and wantsTail
+  observation clamped: bool = cause == Clamp and followsTail
+  observation shrankWhileFollowing: bool = cause == LayoutChange and followsTail and vp.visibleBottom > vp.contentHeight
+  observation resizedToBottom: bool = cause == Resize and followsTail and reports.length() > 0 and not(isAtBottom(reports[0].prev))
+  observation grewWhileScrolledUp: bool = cause == ContentChange and not(followsTail) and isAtBottom(vp)
 }
 
 /// The instance that `quint run` and the replay use: the code's tolerance

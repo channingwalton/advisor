@@ -78,7 +78,7 @@ module SidecarSupervisor {
 
   type RequestStatus = Waiting | Answered | FailedCard | GivenUp
 
-  /// Things that happened, for the witnesses.
+  /// Things that happened, for the observations.
   type Note =
     | Launched | SpawnFailed | Crashed | Restarted | Exhausted | Resumed | HealthyReset
     | StaleCallback | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
@@ -408,7 +408,7 @@ module SidecarSupervisor {
 
   /// Representation: the process is the newest generation; a failure status
   /// needs a missing process; the awaited ids are distinct and sent.
-  val managerConsistent: bool = and {
+  invariant managerConsistent: bool = and {
     match m.process {
       | Some(g) => g == m.generation
       | None => true
@@ -420,19 +420,19 @@ module SidecarSupervisor {
   }
 
   /// Refinement: `awaitedCards` holds exactly the waiting requests.
-  val awaitedAreWaiting: bool =
+  invariant awaitedAreWaiting: bool =
     m.awaitedCards.foldl(Set(), (s, id) => s.union(Set(id))) == waitingIds
 
   /// Refinement: `lastSessionId` is set while a session is live, and
   /// `acceptsAutomaticCards` while the recording has a session.
-  val sessionFieldsAgree: bool = and {
+  invariant sessionFieldsAgree: bool = and {
     m.lastSessionId == a.sessionLive,
     m.acceptsAutomaticCards == a.recordingHasSession,
   }
 
   /// Each request shows at most one card: none while it waits or after it
   /// was given up, and one when it was answered or failed.
-  val oneCardPerRequest: bool =
+  invariant oneCardPerRequest: bool =
     allIds(MAX_REQUEST).forall(id => id < a.nextRequest implies
       a.cardsShown.get(id) == (match a.status.get(id) {
         | Waiting => 0
@@ -442,45 +442,45 @@ module SidecarSupervisor {
       }))
 
   /// No request waits while no sidecar runs: its card could never come.
-  val noWaitWithoutSidecar: bool = m.process == None implies m.awaitedCards == List()
+  invariant noWaitWithoutSidecar: bool = m.process == None implies m.awaitedCards == List()
 
   /// Lost requests fail in the order that they were sent.
-  val lostFailInSendOrder: bool =
+  invariant lostFailInSendOrder: bool =
     a.failBatches.foldl(true, (ok, batch) => ok and
       batch.indices().forall(i => i == 0 or batch[i - 1] < batch[i]))
 
   /// A running sidecar knows the live session: it got its `session_start`.
-  val liveSessionReplayed: bool = (m.process != None and a.sessionLive) implies a.knowsSession
+  invariant liveSessionReplayed: bool = (m.process != None and a.sessionLive) implies a.knowsSession
 
   /// At most one backoff timer can restart the sidecar: the others are stale.
-  val oneLiveBackoff: bool = e.backoffs.filter(g => g == m.generation).size() <= 1
+  invariant oneLiveBackoff: bool = e.backoffs.filter(g => g == m.generation).size() <= 1
 
   /// No automatic card enters a recording that has no session.
-  val noAutomaticCardOutsideASession: bool = a.autoOutside == 0
+  invariant noAutomaticCardOutsideASession: bool = a.autoOutside == 0
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   def saw(n: Note): bool = a.seen.contains(n)
 
-  val launched: bool = saw(Launched)
-  val spawnFailed: bool = saw(SpawnFailed)
-  val crashed: bool = saw(Crashed)
-  val restarted: bool = saw(Restarted) and m.process != None
-  val exhausted: bool = saw(Exhausted)
-  val resumed: bool = saw(Resumed)
-  val healthyReset: bool = saw(HealthyReset)
-  val staleCallback: bool = saw(StaleCallback)
-  val authReplaced: bool = saw(AuthReplaced)
-  val cardShown: bool = saw(CardShown)
-  val lostFailed: bool = saw(LostFailed)
-  val lostTwoInOrder: bool = a.failBatches.foldl(false, (found, b) => found or b.length() >= 2)
-  val notSentFailed: bool = saw(NotSentFailed)
-  val gaveUp: bool = saw(GaveUp)
-  val cardRefused: bool = saw(CardRefused)
-  val autoAccepted: bool = saw(AutoAccepted)
-  val autoRefused: bool = saw(AutoRefused)
-  val sessionReplayedAfterCrash: bool = saw(Restarted) and a.sessionLive and a.knowsSession
-  val stopped: bool = saw(Stopped)
+  observation launched: bool = saw(Launched)
+  observation spawnFailed: bool = saw(SpawnFailed)
+  observation crashed: bool = saw(Crashed)
+  observation restarted: bool = saw(Restarted) and m.process != None
+  observation exhausted: bool = saw(Exhausted)
+  observation resumed: bool = saw(Resumed)
+  observation healthyReset: bool = saw(HealthyReset)
+  observation staleCallback: bool = saw(StaleCallback)
+  observation authReplaced: bool = saw(AuthReplaced)
+  observation cardShown: bool = saw(CardShown)
+  observation lostFailed: bool = saw(LostFailed)
+  observation lostTwoInOrder: bool = a.failBatches.foldl(false, (found, b) => found or b.length() >= 2)
+  observation notSentFailed: bool = saw(NotSentFailed)
+  observation gaveUp: bool = saw(GaveUp)
+  observation cardRefused: bool = saw(CardRefused)
+  observation autoAccepted: bool = saw(AutoAccepted)
+  observation autoRefused: bool = saw(AutoRefused)
+  observation sessionReplayedAfterCrash: bool = saw(Restarted) and a.sessionLive and a.knowsSession
+  observation stopped: bool = saw(Stopped)
 }
 
 /// The instance that `quint run` uses.

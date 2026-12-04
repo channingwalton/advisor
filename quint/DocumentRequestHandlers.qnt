@@ -43,7 +43,7 @@ module DocumentRequestHandlers {
   var status: int -> Status
   /// The frames that each request's handler got, in order (abstract model).
   var delivered: int -> List[Frame]
-  /// The ids of the `receive` calls that found no handler (for the witnesses).
+  /// The ids of the `receive` calls that found no handler (for the observations).
   var ignored: Set[int]
 
   pure val STATES: Set[str] = Set("streaming", "done", "failed", "cancelled")
@@ -134,13 +134,13 @@ module DocumentRequestHandlers {
   // ---------------------------------------------------------------- invariants
 
   /// Representation: every handler belongs to a registered id.
-  val handlersRegistered: bool = handlers.forall(id => 0 <= id and id < nextId)
+  invariant handlersRegistered: bool = handlers.forall(id => 0 <= id and id < nextId)
 
   /// Refinement: the registry holds exactly the open requests.
-  val handlersAreOpen: bool = handlers == openRequests(status)
+  invariant handlersAreOpen: bool = handlers == openRequests(status)
 
   /// No frame after a terminal state, and at most one terminal frame.
-  val noFrameAfterTerminal: bool =
+  invariant noFrameAfterTerminal: bool =
     delivered.keys().forall(id => {
       val fs = delivered.get(id)
       fs.indices().forall(i => isTerminal(fs[i].state) implies i == fs.length() - 1)
@@ -149,7 +149,7 @@ module DocumentRequestHandlers {
   /// A request ends as its frames say: an answered request has a terminal
   /// frame last, a failed one has the failed frame of `failAll` last, and an
   /// open or removed one has no terminal frame.
-  val statusAgreesWithFrames: bool =
+  invariant statusAgreesWithFrames: bool =
     status.keys().forall(id => {
       val fs = delivered.get(id)
       val endsTerminal = fs.length() > 0 and isTerminal(fs[fs.length() - 1].state)
@@ -162,18 +162,18 @@ module DocumentRequestHandlers {
       }
     })
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val registered: bool = nextId > 0
-  val streamed: bool = delivered.keys().exists(id => delivered.get(id).length() > 0
+  observation registered: bool = nextId > 0
+  observation streamed: bool = delivered.keys().exists(id => delivered.get(id).length() > 0
     and delivered.get(id)[0].state == "streaming")
-  val answered: bool = status.keys().exists(id => status.get(id) == Answered)
-  val removedOpen: bool = status.keys().exists(id => status.get(id) == Removed)
-  val failedAll: bool = status.keys().exists(id => status.get(id) == FailedAll)
+  observation answered: bool = status.keys().exists(id => status.get(id) == Answered)
+  observation removedOpen: bool = status.keys().exists(id => status.get(id) == Removed)
+  observation failedAll: bool = status.keys().exists(id => status.get(id) == FailedAll)
   /// `failAll` failed two requests at once.
-  val failedTwo: bool = status.keys().filter(id => status.get(id) == FailedAll).size() >= 2
+  observation failedTwo: bool = status.keys().filter(id => status.get(id) == FailedAll).size() >= 2
   /// A frame came for a request that was answered, removed or failed, and reached nothing.
-  val lateFrameDropped: bool = ignored.exists(id => status.keys().contains(id))
+  observation lateFrameDropped: bool = ignored.exists(id => status.keys().contains(id))
 }
 
 /// The instance that `quint run` uses.

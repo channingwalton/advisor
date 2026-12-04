@@ -318,7 +318,7 @@ module RecordingControl {
   // ---------------------------------------------------------------- invariants
 
   /// Representation: a start id means a start; a stop time needs a session.
-  val fieldsAgree: bool = and {
+  invariant fieldsAgree: bool = and {
     rc.isStarting == (rc.startID != 0),
     rc.stoppedAt != None implies rc.sessionStart != None,
     rc.startID != 0 implies env.waiting.contains(rc.startID),
@@ -326,37 +326,37 @@ module RecordingControl {
 
   /// The control shows "starting" exactly while its newest start has not
   /// ended.
-  val startingAgrees: bool = rc.isStarting == (a.newest != 0 and env.waiting.contains(a.newest))
+  invariant startingAgrees: bool = rc.isStarting == (a.newest != 0 and env.waiting.contains(a.newest))
 
   /// The timer shows the time that the design counts.
-  val timerAgrees: bool = shown(rc, env.rec.listening, env.now) == a.counted
+  invariant timerAgrees: bool = shown(rc, env.rec.listening, env.now) == a.counted
 
   /// The timer stands still while the session is stopped.
-  val stoppedTimerStandsStill: bool =
+  invariant stoppedTimerStandsStill: bool =
     state(rc, env.rec.listening) == 2 implies not(a.counting)
 
   /// A session time is never in the future.
-  val startNotInFuture: bool = orElse(rc.sessionStart, 0) <= env.now
+  invariant startNotInFuture: bool = orElse(rc.sessionStart, 0) <= env.now
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
-  val listened: bool = a.seen.contains(Listened)
-  val stoppedByUser: bool = a.seen.contains(StoppedByUser)
-  val resumed: bool = a.seen.contains(Resumed)
-  val autoStopped: bool = a.seen.contains(AutoStopped)
-  val captureStarted: bool = a.seen.contains(CaptureStarted)
-  val startFailed: bool = a.seen.contains(StartFailed)
-  val superseded: bool = a.seen.contains(Superseded)
-  val completedLive: bool = a.seen.contains(CompletedLive)
-  val completedStopped: bool = a.seen.contains(CompletedStopped)
-  val staleCompletion: bool = a.seen.contains(StaleCompletion)
-  val ended: bool = a.seen.contains(Ended)
-  val timerShifted: bool = a.seen.contains(TimerShifted)
+  observation listened: bool = a.seen.contains(Listened)
+  observation stoppedByUser: bool = a.seen.contains(StoppedByUser)
+  observation resumed: bool = a.seen.contains(Resumed)
+  observation autoStopped: bool = a.seen.contains(AutoStopped)
+  observation captureStarted: bool = a.seen.contains(CaptureStarted)
+  observation startFailed: bool = a.seen.contains(StartFailed)
+  observation superseded: bool = a.seen.contains(Superseded)
+  observation completedLive: bool = a.seen.contains(CompletedLive)
+  observation completedStopped: bool = a.seen.contains(CompletedStopped)
+  observation staleCompletion: bool = a.seen.contains(StaleCompletion)
+  observation ended: bool = a.seen.contains(Ended)
+  observation timerShifted: bool = a.seen.contains(TimerShifted)
   /// The timer counts on after a stopped span.
-  val resumedAfterAGap: bool = a.seen.contains(TimerShifted) and a.counted > 0 and rc.sessionStart != Some(0)
+  observation resumedAfterAGap: bool = a.seen.contains(TimerShifted) and a.counted > 0 and rc.sessionStart != Some(0)
   /// The user stopped in the moment between the capture's start and the end
   /// of the start's task.
-  val stopInTransient: bool = a.seen.contains(StopInTransient)
+  observation stopInTransient: bool = a.seen.contains(StopInTransient)
 }
 
 /// The instance that `quint run` uses.

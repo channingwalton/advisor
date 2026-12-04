@@ -78,7 +78,7 @@ module AgentSession {
     nextSpawn: int,
   }
 
-  /// Counters for the witnesses.
+  /// Counters for the observations.
   type Stats = {
     recycles: int,         // run() reset a session with a settled task in its array
     folderRecycles: int,   // run() reset an idle session after a change of the readable folders
@@ -381,7 +381,7 @@ module AgentSession {
   def task(id: int): Task = session.tasks.get(id)
 
   /// `input`, `stream` and `this.pending` belong to one live spawn, or there is no input.
-  val currentConsistent: bool =
+  invariant currentConsistent: bool =
     session.current != 0 implies and {
       session.pendingRef == session.current,
       session.alive.contains(session.current),
@@ -389,32 +389,32 @@ module AgentSession {
 
   /// The CLI's open turns are the end of its spawn's array: a turn that ended
   /// without a result leaves its task before them.
-  val cliIsSuffixOfPending: bool =
+  invariant cliIsSuffixOfPending: bool =
     session.pendingOf.keys().forall(g => isSuffix(session.cli.get(g), session.pendingOf.get(g)))
 
   /// A loop that ended keeps no task and no turn.
-  val endedSpawnsEmpty: bool =
+  invariant endedSpawnsEmpty: bool =
     session.pendingOf.keys().forall(g =>
       (g != 0 and not(session.alive.contains(g))) implies
         (session.pendingOf.get(g).length() == 0 and session.cli.get(g).length() == 0))
 
-  val settledMatchesOutcome: bool =
+  invariant settledMatchesOutcome: bool =
     session.tasks.keys().forall(id => task(id).settled iff task(id).outcome != Unresolved)
 
   /// Each task resolves exactly once: `resolve` is called once, when it settles.
-  val resolvesOnce: bool =
+  invariant resolvesOnce: bool =
     session.tasks.keys().forall(id => task(id).resolves == (if (task(id).settled) 1 else 0))
 
   /// A task that is not settled waits in the array of the live spawn, where
   /// its result, its timeout, a reset or the end of the loop will settle it.
-  val unsettledTracked: bool =
+  invariant unsettledTracked: bool =
     session.tasks.keys().forall(id => not(task(id).settled) implies and {
       session.current != 0,
       session.pendingOf.get(session.current).indices().exists(i => session.pendingOf.get(session.current)[i] == id),
     })
 
   /// A task never resolves with the result of another task's turn.
-  val ownResult: bool =
+  invariant ownResult: bool =
     session.tasks.keys().forall(id =>
       match task(id).outcome {
         | Answer(turn) => turn == id
@@ -422,43 +422,43 @@ module AgentSession {
       })
 
   /// A task's buffer holds only the text of its own turn.
-  val ownText: bool =
+  invariant ownText: bool =
     session.tasks.keys().forall(id => task(id).buffer.foldl(true, (ok, turn) => ok and turn == id))
 
   /// The first task after each spawn, and only that task, carries the recap.
-  val coldIsFirst: bool =
+  invariant coldIsFirst: bool =
     session.tasks.keys().forall(id => task(id).spawn != 0 implies
       (task(id).cold iff spawnTasks.get(task(id).spawn)[0] == id))
 
   /// No task loses the result of its own turn while it waits for it (issue #46).
-  val noLostResult: bool = lost == Set()
+  invariant noLostResult: bool = lost == Set()
 
-  // ---------------------------------------------------------------- witnesses
+  // ---------------------------------------------------------------- observations
 
   def outcomeIs(p: Outcome => bool): bool = session.tasks.keys().exists(id => p(task(id).outcome))
 
-  val answered: bool = outcomeIs(o => match o { | Answer(_) => true | _ => false })
-  val timedOutTask: bool = outcomeIs(o => o == TimedOut)
-  val resetTask: bool = outcomeIs(o => o == ResetOut)
-  val endedTask: bool = outcomeIs(o => o == Ended)
-  val startFailedTask: bool = outcomeIs(o => o == StartFailed)
-  val recycledOnSettled: bool = stats.recycles > 0
-  val recycledOnFolders: bool = stats.folderRecycles > 0
-  val droppedResult: bool = stats.drops > 0
-  val staleResultIgnored: bool = stats.ignoredResults > 0
-  val cancelInterrupted: bool = stats.cancels > 0
-  val loopEnded: bool = stats.deaths > 0
-  val textReceived: bool = session.tasks.keys().exists(id => task(id).buffer.length() > 0)
+  observation answered: bool = outcomeIs(o => match o { | Answer(_) => true | _ => false })
+  observation timedOutTask: bool = outcomeIs(o => o == TimedOut)
+  observation resetTask: bool = outcomeIs(o => o == ResetOut)
+  observation endedTask: bool = outcomeIs(o => o == Ended)
+  observation startFailedTask: bool = outcomeIs(o => o == StartFailed)
+  observation recycledOnSettled: bool = stats.recycles > 0
+  observation recycledOnFolders: bool = stats.folderRecycles > 0
+  observation staleResultIgnored: bool = stats.ignoredResults > 0
+  observation cancelInterrupted: bool = stats.cancels > 0
+  observation loopEnded: bool = stats.deaths > 0
+  observation textReceived: bool = session.tasks.keys().exists(id => task(id).buffer.length() > 0)
   /// A cold task on a later spawn: the recap after a recycle.
-  val coldAfterRecycle: bool = session.tasks.keys().exists(id => task(id).cold and task(id).spawn >= 2)
-  /// Two tasks wait at once (only with WARM_UP_OVERLAP).
-  val twoWaiting: bool = unsettledIds(session).size() >= 2
+  observation coldAfterRecycle: bool = session.tasks.keys().exists(id => task(id).cold and task(id).spawn >= 2)
 }
 
 /// Callers run one task at a time, as the classifier and the card lanes do after their warm-up.
 /// An interrupted turn may end without a result: the code is safe without that CLI behaviour.
 module AgentSessionSmall {
   import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = false, INTERRUPT_ENDS_WITH_RESULT = false).*
+
+  /// An interrupted turn ended without a result (only without INTERRUPT_ENDS_WITH_RESULT).
+  observation droppedResult: bool = stats.drops > 0
 }
 
 /// A warm-up can overlap the first real task, as at a session start.
@@ -479,4 +479,7 @@ module AgentSessionWarmUp {
 /// card never waits behind a warm-up (#168).
 module AgentSessionWarmUpCli {
   import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true).*
+
+  /// Two tasks wait at once (only with WARM_UP_OVERLAP).
+  observation twoWaiting: bool = unsettledIds(session).size() >= 2
 }
