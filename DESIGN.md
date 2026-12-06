@@ -1278,6 +1278,14 @@ task of `Deadline.wait` ran `shutdown`, so the deadline could come before
 task until the spec's step for it. With plain tasks, a task that ended let the
 next task run before the test could take the spec's next step.
 
+**The ⌘Q deadline is a second layer (2026-12-06, issue #169).** The bounded
+liveness checks of `quint/RecordingClose.qnt` show that the drain's deadline
+alone bounds the close, so ⌘Q exits in time also without its own deadline:
+the instance without only the ⌘Q deadline breaks no invariant. Only an
+instance without both deadlines shows a quit that never exits. The ⌘Q
+deadline stays. It costs nothing, and it bounds the quit if the close can
+hang somewhere that the spec does not model.
+
 **A card cannot cross into the next recording (2026-11-29, code review).**
 The close guard counted only the cards that research. An Ask whose first
 `card` frame had not come was invisible to it, so the window closed with no
@@ -2624,8 +2632,9 @@ this path cleans up its CLI children, because the Codex SDK kills its CLI only
 on abort and the Agent SDK only from Node's `exit` handlers, which a SIGTERM
 skips. `SidecarManager.discardProcess` closes stdin and terminates only a
 sidecar that still runs after `exitGrace` (2 s), as a backstop. On ⌘Q, a
-synchronous `_exit` follows, so `stopForExit` waits at most 1 s, inside the 5 s
-shutdown deadline. On an authentication change, two sidecars can run for up to 2
+synchronous `_exit` follows, so `stopForExit` waits at most 1 s. `finishQuit`
+calls it after the 5 s shutdown deadline, so a wedged sidecar adds at most 1 s
+to ⌘Q. On an authentication change, two sidecars can run for up to 2
 s. A deliberate stop bumps the generation, which every crash, spawn-failure and
 backoff callback checks first, so the `stopping` flag is gone. Commit:
 `c8b8010`.

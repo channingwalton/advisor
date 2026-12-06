@@ -50,6 +50,7 @@ SIMULATE=(
   "AgentSession.qnt AgentSessionWarmUpCli"
   "CodexSession.qnt CodexSessionLocked"
   "CardFrames.qnt CardFramesSmall"
+  "CardFrames.qnt CardFramesLive"
   "WriteDebounce.qnt WriteDebounceSmall"
   "RestartBudget.qnt RestartBudgetSmall"
   "StallDetector.qnt StallDetectorSmall"
@@ -57,14 +58,17 @@ SIMULATE=(
   "MainThreadWatchdog.qnt MainThreadWatchdogLocked"
   "DocumentRequestHandlers.qnt DocumentRequestHandlersSmall"
   "SidecarSupervisor.qnt SidecarSupervisorSmall"
+  "SidecarSupervisor.qnt SidecarSupervisorLive"
   "RecorderLifecycle.qnt RecorderLifecycleGuarded"
   "RecordingClose.qnt RecordingCloseGuarded"
   "RecordingClose.qnt RecordingCloseReplay"
+  "RecordingClose.qnt RecordingCloseLive"
   "RecordingControl.qnt RecordingControlGuarded"
   "SessionWriter.qnt SessionWriterGuarded"
   "TranscriptAutoScroll.qnt TranscriptAutoScrollSmall"
   "SessionFolderWatch.qnt SessionFolderWatchGuarded"
   "OneShotLanes.qnt OneShotLanesSmall"
+  "OneShotLanes.qnt OneShotLanesLive"
 )
 
 # The counterexample instances, which must find a violation: FILE MODULE | INVARIANTS.
@@ -82,12 +86,34 @@ VIOLATE=(
    | atMostOneRunning"
   "AgentSession.qnt AgentSessionWarmUp
    | noLostResult"
+  "SidecarSupervisor.qnt SidecarSupervisorNoFailOnExit
+   | requestsSettleInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorNoFailOnDiscard
+   | requestsSettleInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorNoFailUnsent
+   | requestsSettleInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorSilent
+   | requestsSettleInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorNoSpawnRetry
+   | supervisorSettlesInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorNoBackoff
+   | supervisorSettlesInTime"
+  "SidecarSupervisor.qnt SidecarSupervisorNoBudget
+   | supervisorSettlesInTime"
   "RecordingClose.qnt RecordingCloseUncancelled
    | endOnlyOwnNote endedOnce"
   "RecordingClose.qnt RecordingCloseNoGeneration
    | storeHoldsCurrentLines notesHoldOwnLines"
   "RecordingClose.qnt RecordingCloseUnreleased
    | noSilentLoss"
+  "RecordingClose.qnt RecordingCloseUnshared
+   | endedOnce endOnlyOwnNote"
+  "RecordingClose.qnt RecordingCloseNoDeadline
+   | closeEndsInTime windowSetsUpInTime"
+  "RecordingClose.qnt RecordingCloseNoDeadlines
+   | quitExitsInTime"
+  "RecordingClose.qnt RecordingCloseNoBackstop
+   | closeEndsInTime"
   "RecordingControl.qnt RecordingControlNoStartId
    | startingAgrees"
   "RecordingControl.qnt RecordingControlLateShift
@@ -102,12 +128,26 @@ VIOLATE=(
    | followAgrees layoutKeepsFollow"
   "SessionFolderWatch.qnt SessionFolderWatchUndeferred
    | noStopInsideCallback"
+  "CardFrames.qnt CardFramesNoTimeout
+   | runsEndInTime cardsSettleInTime"
+  "CardFrames.qnt CardFramesNoFailedFrame
+   | cardsSettleInTime"
+  "CardFrames.qnt CardFramesNoThrottleCancel
+   | cardsSettleInTime"
+  "CardFrames.qnt CardFramesNoCancelFrame
+   | cardsSettleInTime"
+  "CardFrames.qnt CardFramesNoCleanup
+   | runsEndInTime"
   "OneShotLanes.qnt OneShotLanesUnregistered
    | noFrameAfterCancel"
   "OneShotLanes.qnt OneShotLanesNoCleanup
    | cancelledBounded endedRunAnswered"
   "OneShotLanes.qnt OneShotLanesUnguardedLane
    | everyRequestAnswered fieldsAgree"
+  "OneShotLanes.qnt OneShotLanesNoTimeout
+   | requestsSettleInTime"
+  "OneShotLanes.qnt OneShotLanesNoSlotRelease
+   | requestsSettleInTime"
 )
 
 # ---------------------------------------------------------------------------

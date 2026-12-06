@@ -97,6 +97,41 @@ Some instances exist only for the replay. Their constants are the constants of
 the code (`AutoPipelineReplay`), or they make a rare state more frequent
 (`StallDetectorReplay`, `RecordingCloseReplay`).
 
+## Bounded liveness
+
+A liveness property says that something good happens: a close ends, a quit
+exits. `quint run` has no fairness, so a random run can put off a step for
+ever. The checks therefore assume a quiet environment (issue #169):
+
+1. At a point in a run, `goQuiet` fires: the user and the outside world start
+   nothing new. Each spec states what "quiet" means for it. In RecordingClose,
+   the user acts no more, no speech engine emits a new final, agent work in
+   flight never ends, and with `wedged` no speech engine stops again.
+2. After the quiet point, only the reactions of the code run: its tasks,
+   callbacks and timers. `tick` (time passes) fires only when none of them can
+   run. Each reaction has a pure guard (`canX`), which the action uses, and
+   which `anyTaskCanRun` combines for `tick`.
+3. A liveness invariant says that a settled state holds from SETTLE_STEPS
+   steps after the quiet point. A hang leaves nothing to run, so `tick` fires
+   until the count passes the bound, and the invariant fails.
+
+The bound is measured: the smallest value that no run breaks in long runs
+with several seeds, plus a margin. Each spec's header gives its measurement.
+Where a channel has no bound, the bound also counts the messages that wait in
+it at the quiet point (`backlog` in CardFrames), so that it does not depend on
+the length of the run.
+A run that needs more steps after a change is a finding: read its trace before
+you raise the bound.
+
+Only a `<Spec>Live` instance goes quiet (QUIET_ODDS > 0). The other instances,
+and every replay instance, keep QUIET_ODDS = 0, so their runs and their traces
+do not depend on the quiet point. A guard that a liveness invariant depends on
+is a constant, and an instance without it must break the invariant (see
+*Counterexample instances*).
+
+A `.fail()` in a scenario test leaves the state unset, so it can only end a
+run. In the middle of a run, test a guard with `.expect(not(canX(...)))`.
+
 ## The specs
 
 The replayed specs are marked "yes" in the last column.
@@ -111,16 +146,16 @@ The replayed specs are marked "yes" in the last column.
 | AutoPipeline | `sidecar/src/autoPipeline.ts`, with `Transcript` and the session handlers of `main.ts` | The history of lines: judged, given up or skipped, and the research that started | `noDoubleJudge`, `linesAccounted`, `oneClassifyAtATime`, `queueBounded`, `lanesAgree`, `noCardBehindWarmUp` | yes |
 | AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult` | no |
 | CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive` | no |
-| CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, and `Card.apply` in `SidecarManager.swift` | The frames that each card sent, and what the app shows | `openFirst`, `terminalIsFinal`, `throttleSpacing`, `cancelWins` | no |
-| OneShotLanes | `sidecar/src/main.ts` (`runCardReply`, `runDocumentTask`, `runSummariseLive`, the caps), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered` | no |
+| CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, and `Card.apply` in `SidecarManager.swift` | The frames that each card sent, and what the app shows | `openFirst`, `terminalIsFinal`, `throttleSpacing`, `cancelWins`; liveness: `runsEndInTime`, `cardsSettleInTime` | no |
+| OneShotLanes | `sidecar/src/main.ts` (`runCardReply`, `runDocumentTask`, `runSummariseLive`, the caps), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered`; liveness: `requestsSettleInTime` | no |
 | WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
 | RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
 | StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `repliedAgrees` | yes |
 | MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall` | no |
 | DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames` | yes |
-| SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`) | The history of each request, and the live session | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noAutomaticCardOutsideASession` | no |
+| SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`) | The history of each request, and the live session | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noAutomaticCardOutsideASession`; liveness: `requestsSettleInTime`, `supervisorSettlesInTime` | no |
 | RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive` | no |
-| RecordingClose | `App/Sources/Advisor/AppServices.swift` (the close and ⌘Q), `QuitSequence.swift`, `TeardownWaits.swift`, `Deadline.swift`, `SessionClose.swift` (`WindowCloseGuard`), the close paths of `TranscriptView.swift`, the note lifecycle of `SessionWriter.swift`, and the generation check of `Recorder.swift` | The lines that each session heard, the saved notes and their recovery copies, and the calls to `writer.end()` | `noSilentLoss`, `notesHoldOwnLines`, `endOnlyOwnNote`, `endedOnce`, `keptNoteIsEnded` | yes |
+| RecordingClose | `App/Sources/Advisor/AppServices.swift` (the close and ⌘Q), `QuitSequence.swift`, `TeardownWaits.swift`, `Deadline.swift`, `SessionClose.swift` (`WindowCloseGuard`), the close paths of `TranscriptView.swift`, the note lifecycle of `SessionWriter.swift`, and the generation check of `Recorder.swift` | The lines that each session heard, the saved notes and their recovery copies, the notes that a close released, and the calls to `writer.end()` | `noSilentLoss`, `notesHoldOwnLines`, `endOnlyOwnNote`, `endedOnce`, `keptNoteIsEnded`, `ownedUntilReleased`; liveness: `closeEndsInTime`, `windowSetsUpInTime`, `quitExitsInTime` | yes |
 | RecordingControl | `App/Sources/Advisor/RecordControl.swift` (`RecordingControl`), the timer of `ListeningToolbar.swift` | The time that the design counts as recording | `timerAgrees`, `startingAgrees`, `stoppedTimerStandsStill` | yes |
 | SessionWriter | `App/Sources/Advisor/SessionWriter.swift` (the title fields), the toolbar's handlers in `TranscriptView.swift`, `renameSession`, `applyTags` | The title that the user gave the session | `writerHoldsIntent`, `diskHasIntent`, `browserAgrees` | yes |
 | TranscriptAutoScroll | `App/Sources/Advisor/TranscriptAutoScroll.swift`, and its calls in `TranscriptView.swift` | The user's intent: follow the tail or not, from the cause of each change | `followAgrees`, `scrollUpStops`, `layoutKeepsFollow`, `contentChangeEndsAtBottom` | yes |
@@ -141,27 +176,48 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `CodexSessionUnlocked` | The `active` check | Two turns run on one thread |
 | `ClassifierSessionLostColdTurn` | The assumption that a lost turn is never the first turn of a conversation | The conversation holds no prompt, but the session thinks that it does |
 | `AgentSessionWarmUp` | The assumption that every interrupted turn ends with a `result` | A warm-up that times out can take the next task's result |
+| `SidecarSupervisorNoFailOnExit` | `failAwaitedCards` when the process ends | A request that waits for a card waits for ever after a crash |
+| `SidecarSupervisorNoFailOnDiscard` | `failAwaitedCards` in `stop()` and when a session start replaces the process | A request that waits for a card waits for ever after its sidecar is replaced |
+| `SidecarSupervisorNoFailUnsent` | The failed card of a request sent while no sidecar runs (#161) | That request waits for ever |
+| `SidecarSupervisorSilent` | The assumption that a running sidecar answers each request that it got | A request waits for ever: the app has no timeout of its own for it |
+| `SidecarSupervisorNoSpawnRetry` | The spawn-failure task (#63) | A sidecar that fails to start is never started again, and nothing says so |
+| `SidecarSupervisorNoBackoff` | The backoff timer of `scheduleRestart` | A crashed sidecar is never restarted |
+| `SidecarSupervisorNoBudget` | `guard restartAttempts < maxRestarts` | A sidecar that always fails restarts for ever |
 | `RecordingCloseUncancelled` | The end task's `Task.isCancelled` check | A stop that completes after the close's deadline ends the next session's note (#140) |
 | `RecordingCloseNoGeneration` | The generation check of the store write | A late final of the old session reaches the next session's note |
 | `RecordingCloseUnreleased` | The reset of `fileURL` and `started` in `releaseNote` | A write after the close puts the cleared store over the saved note |
+| `RecordingCloseUnshared` | The join of the shared end, drain and close tasks | A "Wait" close starts two end tasks, and both end the note |
+| `RecordingCloseNoDeadline` | The deadline of the drain | A wedged speech engine holds the close, the "Wait" overlay and a reopened window for ever (#140) |
+| `RecordingCloseNoDeadlines` | The deadline of the drain and the deadline of ⌘Q | A wedged speech engine holds ⌘Q for ever. Without only the ⌘Q deadline, every invariant holds: the drain's deadline also bounds the close that the quit waits for |
+| `RecordingCloseNoBackstop` | `maxPolls` of the "Wait" close | Agent work that never ends holds the window for ever |
 | `RecordingControlNoStartId` | The `startID == id` check of a start's task | The end of a cancelled start clears `isStarting` while a newer start runs |
 | `RecordingControlLateShift` | The shift of the timer when a Resume's capture starts (the code before 2026-12-04) | A Stop as soon as the capture starts makes the timer jump on by the stopped span |
 | `SessionFolderWatchUndeferred` | The report on the next turn of the main queue | A report that moves the watch stops the stream inside its own callback |
+| `CardFramesNoTimeout` | The task timeout of a run | A hung agent holds its lane, and its card researches for ever |
+| `CardFramesNoFailedFrame` | The `failed` frame of a run that fails or times out | The card never reaches a terminal state in the app |
+| `CardFramesNoThrottleCancel` | `live.cancel()` at the end of a run | A trailing frame after the terminal frame shows the card as streaming again |
+| `CardFramesNoCancelFrame` | The `cancelled` frame of `handleCancel` | A frame in flight after a local cancel leaves the card streaming |
+| `CardFramesNoCleanup` | `cancelledCards.delete(id)` at the end of a run (the code before #55) | `cancelledCards` keeps the id of a run that ended |
 | `OneShotLanesUnregistered` | The reply and summary lanes in the lists that a cancel searches | A cancelled reply sends frames after its cancelled frame |
 | `OneShotLanesNoCleanup` | `cancelledCards.delete(id)` in the `finally` | The set grows (#55), and a re-summarise after a cancelled summary sends no frame |
 | `OneShotLanesUnguardedLane` | `OneShotSlots.take`: the lane is made before the slot is taken, and a throw fails the request | A reply or a document task whose lane cannot be made keeps its slot, and gets no frame |
+| `OneShotLanesNoTimeout` | The 180 s timeout of an agent turn | A hung agent holds its slot, and its request is never answered |
+| `OneShotLanesNoSlotRelease` | `release()` of the slot in the `finally` | The slot stays taken after the run ends, and the cap refuses later requests |
 | `SessionWriterUnchecked` | The `sessionStart` check of the toolbar's handlers | The reset of the toolbar at the end of a session blanks the note's title |
 | `SessionWriterNoRefresh` | `browserRefreshPending` | A live rename never reaches the Sessions browser |
 | `SessionWriterRenameNoRefresh` | The refresh of `renameOwnedNote` (the code before 2026-12-04) | A rename from the Sessions browser whose write fails never reaches the browser |
 | `TranscriptAutoScrollNoClampCheck` | The check that a user scroll starts inside the content | The clamp after a card at the bottom gets shorter stops the follow (#109) |
 
-The last two show what goes wrong without a behaviour of the Claude CLI, not
-without a guard in the code. `sidecar/src/agent.interrupt.sdk.test.ts` checks
-that behaviour on the bundled CLI: an interrupted turn ends with a `result`,
-and a first turn that fails or is interrupted stays in the conversation with
-its recap. `AgentSessionWarmUpCli` adds that behaviour to the warm-up overlap
-of a session start, and its invariants hold. If a new CLI fails that test,
-these two instances show the faults that follow.
+`ClassifierSessionLostColdTurn` and `AgentSessionWarmUp` show what goes wrong
+without a behaviour of the Claude CLI, not without a guard in the code.
+`sidecar/src/agent.interrupt.sdk.test.ts` checks that behaviour on the bundled
+CLI: an interrupted turn ends with a `result`, and a first turn that fails or
+is interrupted stays in the conversation with its recap.
+`AgentSessionWarmUpCli` adds that behaviour to the warm-up overlap of a session
+start, and its invariants hold. If a new CLI fails that test, these two
+instances show the faults that follow. In the same way,
+`SidecarSupervisorSilent` shows what goes wrong without an assumption about
+the sidecar: a running sidecar answers each request that it got.
 
 ## What the specs do not cover
 
@@ -178,8 +234,17 @@ these two instances show the faults that follow.
 - I/O: files and the bytes of the session note (RecordingClose and
   SessionWriter model only which lines and which title a note holds), NDJSON
   framing, audio and speech.
-- Performance, and liveness. The checks are bounded random runs
-  (`quint run`), not exhaustive model checking.
+- Performance. The checks are bounded random runs (`quint run`), not
+  exhaustive model checking.
+- Liveness, other than the bounded liveness after a quiet point (see
+  *Bounded liveness*) in the specs that have a `<Spec>Live` instance. Without
+  a quiet point, no check says that a step happens.
+- Real time in a liveness bound: the bound counts steps, not seconds. For
+  example, RecordingClose cannot show that the echo delay (1.5 s) ends before
+  the 5 s deadline, so in the spec the deadline can fire before a final in the
+  echo delay lands.
+- A hang inside AppKit or SwiftUI, such as the close hang of 2026-10-31. The
+  specs model the logic of the code, not the frameworks under it.
 - In the replay, a constant of the code that is large (for example
   `MAX_RESEARCH_QUEUE = 20`) makes some states hard to reach in a short run.
   The check instances reach them with small constants, but the replay of
@@ -248,6 +313,8 @@ counterexample instance.
    instance reaches in the module of that instance.
 3. Model each lock or guard as a `const`, and add an instance without it. That
    instance must find a violation.
+   If the component must reach a state, such as the end of a close, add a
+   liveness invariant and a `<Spec>Live` instance (see *Bounded liveness*).
 4. Add the instances to `check.sh`, with the invariants that each
    counterexample instance must break, and a row to the table in *The specs*.
 5. To replay the spec, add its instance to `generate-traces.sh`, and write a

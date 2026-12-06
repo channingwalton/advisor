@@ -52,8 +52,34 @@
  * time; each note is marked ended once, by its own session; ⌘Q saves and ends
  * the note before the exit.
  *
- * Three constants take out a guard of the code; each instance without one is
- * a counterexample demo:
+ * The writer holds the note of a session from its Listen until the close
+ * releases it, also after a Stop and while the close waits (F17b
+ * `#folder-owned-preserved`, F18 `#close-speech-finals`): the Sessions
+ * browser locks the note's folder while the writer holds it.
+ *
+ * Bounded liveness (issue #169). `quint run` has no fairness, so the checks
+ * assume a quiet environment: at a point in a run (`goQuiet`), the user and
+ * the agents stop. After it there is no new action of the user, no new
+ * final, and the agent work in flight never ends. With `wedged`, no speech
+ * engine stops again. Only the app's tasks and timers run, and `tick` (time
+ * passes) fires only when none of them can run. Each liveness invariant says
+ * that a state is reached within SETTLE_STEPS steps after the quiet point:
+ * every close is done and its note is released (`#close-deadline`,
+ * `#close-wait-deadline`, `#folder-owned-released`), a reopened window is set
+ * up and does not wait for the old recorder, and a ⌘Q has exited
+ * (`#quit-deadline`). A hang makes `tick` fire until the count passes the
+ * bound. Only the instances with QUIET_ODDS > 0 go quiet. The bound is
+ * measured, not derived: in 60,000 runs of 60 steps (seeds 1, 7 and 11) of
+ * `RecordingCloseLive`, the longest settle took 11 steps, and a bound of 10
+ * fails. SETTLE_STEPS = 12 keeps one step of margin. If a run with a new seed
+ * needs more, read its trace before you raise the bound.
+ *
+ * The spec has no clock, so a deadline can fire before a final in the echo
+ * delay lands. It cannot show that the echo delay (1.5 s) ends before the
+ * deadline (5 s), which `#close-mic-delay` needs when the engine hangs.
+ *
+ * Each guard of the code is a constant; each instance without one is a
+ * counterexample demo:
  * - USE_CANCEL_CHECK = false removes `guard !Task.isCancelled` from the end
  *   task. A stop that completes after a close gave up at its deadline then
  *   ends the next session's note (#140).
@@ -62,6 +88,17 @@
  * - USE_RELEASE = false removes the reset of `fileURL` and `started` from
  *   `releaseNote`. A stray write after the close puts the cleared store over
  *   the saved note.
+ * - USE_SHARED_TASKS = false removes the join of `endRecording`,
+ *   `drainRecording` and `releaseRecording`: each call starts a new task. A
+ *   "Wait" close then ends the note twice.
+ * - USE_DEADLINE = false removes the deadline of the drain
+ *   (`Deadline.wait` in `drain`). A wedged speech engine then holds the close,
+ *   the "Wait" overlay and a reopened window for ever (#140).
+ * - USE_QUIT_DEADLINE = false removes the deadline of ⌘Q (`QuitSequence`).
+ *   The drain's deadline also bounds the close that the quit waits for, so
+ *   only an instance without both deadlines shows a quit that never exits.
+ * - USE_BACKSTOP = false removes `maxPolls` from the "Wait" close. Agent work
+ *   that never ends then holds the window for ever.
  *
  * Left out: the sidecar (SidecarSupervisor.qnt), the card states and the
  * cancel frames (CardFrames.qnt), the notes, the name, the context and the
@@ -78,6 +115,18 @@ module RecordingClose {
   const USE_GENERATION: bool
   /// true models the reset of `fileURL` and `started` in `releaseNote`.
   const USE_RELEASE: bool
+  /// true models the join of the shared end, drain and close tasks.
+  const USE_SHARED_TASKS: bool
+  /// true models the deadline of the drain (`Deadline.wait` in `drain`).
+  const USE_DEADLINE: bool
+  /// true models the deadline of ⌘Q (`Deadline.wait` in `quit`).
+  const USE_QUIT_DEADLINE: bool
+  /// true models the backstop of the "Wait" close (`maxPolls`).
+  const USE_BACKSTOP: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet point.
+  const SETTLE_STEPS: int
   /// The most recording windows (and so recorders) in one run.
   const MAX_WINDOWS: int
   /// The most sessions (Listen from idle) in one run.
@@ -170,6 +219,8 @@ module RecordingClose {
     | EndRan | EndSkipped | ForeignEnd | Drained | DeadlineHit | CloseDone
     | SavedFinal | RecoveryKept | LostAll | Reported | DebouncedWrite
     | QuitAsked | QuitJoined | QuitNothing | QuitCloseReturned | QuitCutOff | Exited | LateStop
+    // The quiet part of a run: what was under way at the quiet point, and a tick.
+    | QuietClose | QuietReopen | QuietQuit | Ticked
 
   type Abstract = {
     // The last session id: sessions are 1 to `sessions`.
@@ -202,6 +253,12 @@ module RecordingClose {
     foreignEnds: int,
     // The closes of the window with agent work in flight, other than the backstop.
     closedWithAgents: int,
+    // The user and the agents stopped (`goQuiet`).
+    quiet: bool,
+    // After the quiet point, no speech engine stops.
+    wedged: bool,
+    // The steps after the quiet point.
+    quietSteps: int,
     seen: Set[Event],
   }
 
@@ -286,7 +343,7 @@ module RecordingClose {
 
   /// `endRecording()`: join the end task, or stop the recorder and start one.
   pure def endRecording(x: World): World =
-    if (x.c.svc.endTask != 0) x
+    if (USE_SHARED_TASKS and x.c.svc.endTask != 0) x
     else {
       val r = x.c.svc.recorder
       val y = stopRecorder(x, r)
@@ -300,7 +357,7 @@ module RecordingClose {
 
   /// `drainRecording()`: join the drain, or start one on the end task.
   pure def drainRecording(x: World): World =
-    if (x.c.svc.drainTask != 0) x
+    if (USE_SHARED_TASKS and x.c.svc.drainTask != 0) x
     else {
       val y = endRecording(x)
       val id = y.e.nextTask
@@ -311,16 +368,18 @@ module RecordingClose {
         e: { ...y.e, nextTask: id + 1 } }
     }
 
-  /// `releaseRecording()`: join the close, or start one.
+  /// `releaseRecording()`: join the close, or start one. The close task keeps
+  /// the end task of its own `endRecording()` call.
   pure def releaseRecording(x: World): World =
-    if (x.c.svc.closeTask != 0) x
+    if (USE_SHARED_TASKS and x.c.svc.closeTask != 0) x
     else {
-      val y = drainRecording(endRecording(withSvc(x, { ...x.c.svc, closing: true })))
+      val ended = endRecording(withSvc(x, { ...x.c.svc, closing: true }))
+      val y = drainRecording(ended)
       val id = y.e.nextTask
       { ...y,
         c: { ...y.c,
           svc: { ...y.c.svc, closeTask: id },
-          closes: y.c.closes.put(id, { end: y.c.svc.endTask, drain: y.c.svc.drainTask, done: false }) },
+          closes: y.c.closes.put(id, { end: ended.c.svc.endTask, drain: y.c.svc.drainTask, done: false }) },
         e: { ...y.e, nextTask: id + 1 } }
     }
 
@@ -393,6 +452,113 @@ module RecordingClose {
   pure def waitingDrains(m: int -> DrainTask): Set[int] = m.keys().filter(i => m.get(i).result == DWaiting)
   pure def openCloses(m: int -> CloseTask): Set[int] = m.keys().filter(i => not(m.get(i).done))
 
+  // The guards of the app's tasks and timers. `tick` fires only when none of
+  // them holds.
+
+  /// The window's `.task` can build its recorder: no close runs.
+  pure def canSetUp(x: World): bool = and {
+    x.c.win.open,
+    not(x.c.win.ready),
+    x.c.svc.closeTask == 0,
+    x.e.nextRec <= MAX_WINDOWS,
+  }
+
+  /// A final of recorder `r` waits in the echo delay.
+  pure def canLand(x: World, r: int): bool =
+    x.e.recs.keys().contains(r) and x.e.recs.get(r).pending != Set()
+
+  /// The stop of recorder `r` can complete: its finals have landed, and the
+  /// engine is not wedged.
+  pure def canStopDone(x: World, r: int): bool = and {
+    x.e.recs.keys().contains(r),
+    x.e.recs.get(r).phase == Stopping,
+    x.e.recs.get(r).pending == Set(),
+    not(x.a.quiet and x.a.wedged),
+  }
+
+  /// End task `id` can resume: its recorder has stopped.
+  pure def canEndResume(x: World, id: int): bool = and {
+    x.c.ends.keys().contains(id),
+    not(x.c.ends.get(id).done),
+    x.c.ends.get(id).recorder == 0 or x.e.recs.get(x.c.ends.get(id).recorder).phase == Stopped,
+  }
+
+  /// Drain `id` waits, and its end task is done.
+  pure def canDrainWorkDone(x: World, id: int): bool = and {
+    x.c.drains.keys().contains(id),
+    x.c.drains.get(id).result == DWaiting,
+    x.c.ends.get(x.c.drains.get(id).end).done,
+  }
+
+  /// Drain `id` waits, and has a deadline.
+  pure def canDrainDeadline(x: World, id: int): bool = and {
+    USE_DEADLINE,
+    x.c.drains.keys().contains(id),
+    x.c.drains.get(id).result == DWaiting,
+  }
+
+  /// Close task `id` can resume: its drain has a result.
+  pure def canCloseResume(x: World, id: int): bool = and {
+    x.c.closes.keys().contains(id),
+    not(x.c.closes.get(id).done),
+    x.c.drains.get(x.c.closes.get(id).drain).result != DWaiting,
+  }
+
+  /// The "Wait" task can close the window: its drain has a result, and no
+  /// agent work is in flight, or the backstop fires (`forced`).
+  pure def canWaitPoll(x: World, forced: bool): bool = and {
+    x.c.win.open,
+    x.c.win.finishing,
+    x.c.win.waitDrain != 0,
+    x.c.drains.get(x.c.win.waitDrain).result != DWaiting,
+    x.e.agents == 0 or (forced and USE_BACKSTOP),
+  }
+
+  pure def canDebouncedWrite(x: World): bool = x.c.w.pending
+
+  pure def canQuitShutdown(x: World): bool = x.c.quit == QPending
+
+  pure def canQuitCloseDone(x: World): bool = match x.c.quit {
+    | QAwaitClose(id) => x.c.closes.get(id).done
+    | _ => false
+  }
+
+  pure def canQuitDeadline(x: World): bool = USE_QUIT_DEADLINE and match x.c.quit {
+    | QAwaitClose(_) => true
+    | _ => false
+  }
+
+  pure def canQuitFinish(x: World): bool = x.c.quit == QShutdownDone or x.c.quit == QCutOff
+
+  /// A task or a timer of the app can run.
+  pure def anyTaskCanRun(x: World): bool = or {
+    canSetUp(x),
+    x.e.recs.keys().exists(r => canLand(x, r) or canStopDone(x, r)),
+    x.c.ends.keys().exists(id => canEndResume(x, id)),
+    x.c.drains.keys().exists(id => canDrainWorkDone(x, id) or canDrainDeadline(x, id)),
+    x.c.closes.keys().exists(id => canCloseResume(x, id)),
+    canWaitPoll(x, false),
+    canWaitPoll(x, true),
+    canDebouncedWrite(x),
+    canQuitShutdown(x),
+    canQuitCloseDone(x),
+    canQuitDeadline(x),
+    canQuitFinish(x),
+  }
+
+  /// No close is under way, and the note of a closed window is released
+  /// (`#folder-owned-released`): every close task is done, no "Wait" overlay
+  /// covers the window, and with no window and no quit the writer holds no
+  /// note.
+  pure def closeSettled(x: World): bool = and {
+    openCloses(x.c.closes) == Set(),
+    not(x.c.win.finishing),
+    (not(x.c.win.open) and x.c.quit == QIdle) implies x.c.w.file == 0,
+  }
+
+  /// A quit is under way: asked, and not exited yet.
+  pure def quitUnderWay(x: World): bool = x.c.quit != QIdle and x.c.quit != QExited
+
   // ---------------------------------------------------------------- state machine
 
   action init = all {
@@ -423,20 +589,25 @@ module RecordingClose {
       endMarks: sessionIds(MAX_SESSIONS).mapBy(_ => 0),
       foreignEnds: 0,
       closedWithAgents: 0,
+      quiet: false,
+      wedged: false,
+      quietSteps: 0,
       seen: Set(),
     },
   }
 
   def world: World = { c: c, e: e, a: a }
 
+  /// Take the next state. A step after the quiet point counts.
   action become(x: World): bool = all {
     c' = x.c,
     e' = x.e,
-    a' = x.a,
+    a' = if (a.quiet) { ...x.a, quietSteps: x.a.quietSteps + 1 } else x.a,
   }
 
   /// The user opens the recording window (⌘N, a record button).
   action openWindow: bool = all {
+    not(a.quiet),
     not(c.win.open),
     e.nextRec <= MAX_WINDOWS,
     become(saw(withWin(world, { open: true, ready: false, session: false, finishing: false, waitDrain: 0 }), Opened)),
@@ -448,10 +619,7 @@ module RecordingClose {
     val r = e.nextRec
     val x = withSvc(withWin(world, { ...c.win, ready: true }), { ...c.svc, recorder: r })
     all {
-      c.win.open,
-      not(c.win.ready),
-      c.svc.closeTask == 0,
-      r <= MAX_WINDOWS,
+      canSetUp(world),
       become(saw({ ...x, e: { ...e,
         recs: e.recs.put(r, { gen: c.st.gen, phase: Stopped, pending: Set() }),
         nextRec: r + 1 } }, SetUp)),
@@ -472,6 +640,7 @@ module RecordingClose {
       e: { ...e, recs: e.recs.setBy(r, rec => { ...rec, gen: g, phase: Running }) },
       a: { ...a, sessions: k, genSession: a.genSession.put(g, k), sessionGen: a.sessionGen.put(k, g) } }
     all {
+      not(a.quiet),
       c.win.open,
       c.win.ready,
       not(c.win.session),
@@ -487,6 +656,7 @@ module RecordingClose {
   action userStop: bool = {
     val r = c.svc.recorder
     all {
+      not(a.quiet),
       c.win.open,
       c.win.session,
       not(c.win.finishing),
@@ -501,6 +671,7 @@ module RecordingClose {
   action userResume: bool = {
     val r = c.svc.recorder
     all {
+      not(a.quiet),
       c.win.open,
       c.win.session,
       not(c.win.finishing),
@@ -517,6 +688,7 @@ module RecordingClose {
   action emitFinal(r: int): bool = {
     val id = e.nextLine
     all {
+      not(a.quiet),
       e.recs.keys().contains(r),
       e.recs.get(r).phase != Stopped,
       id <= MAX_LINES,
@@ -548,16 +720,19 @@ module RecordingClose {
   /// The stop of recorder `r` completes: its finals have landed. A wedged
   /// engine never takes this step.
   action stopDone(r: int): bool = all {
-    e.recs.keys().contains(r),
-    e.recs.get(r).phase == Stopping,
-    e.recs.get(r).pending == Set(),
+    canStopDone(world, r),
     become(
       saw({ ...world, e: { ...e, recs: e.recs.setBy(r, rec => { ...rec, phase: Stopped }) } },
         if (r != c.svc.recorder) LateStop else UserStopped)),
   }
 
-  /// A card starts to research, or a request waits for its card.
+  /// A card starts to research, or a request waits for its card. It can
+  /// also happen while "Wait" finishes, though no new research starts then:
+  /// the sidecar sends a card's first frame when its research starts, so a
+  /// research that started just before `session_end` can show its card after
+  /// the overlay is up (`AutoPipeline.drain`, `runCard`).
   action agentStarts: bool = all {
+    not(a.quiet),
     c.win.open,
     c.win.ready,
     not(c.svc.closing),
@@ -565,8 +740,10 @@ module RecordingClose {
     become({ ...world, e: { ...e, agents: e.agents + 1 } }),
   }
 
-  /// Agent work ends: its card changes, so a debounced write waits.
+  /// Agent work ends: its card changes, so a debounced write waits. After
+  /// the quiet point, the work in flight never ends.
   action agentEnds: bool = all {
+    not(a.quiet),
     e.agents > 0,
     become(saw({ ...world,
       c: { ...c, w: { ...c.w, pending: true } },
@@ -578,6 +755,7 @@ module RecordingClose {
   /// Otherwise the user picks: Stop and Close cancels the work first; Wait
   /// covers the window and closes it later.
   action closeClicked(choice: Choice): bool = all {
+    not(a.quiet),
     c.win.open,
     not(c.win.finishing),
     become(
@@ -592,13 +770,8 @@ module RecordingClose {
   /// flight, or until the backstop (`maxPolls`, `forced`). Then `closeNow`
   /// flushes the note and dismisses the window.
   action waitPoll(forced: bool): bool = {
-    val d = c.win.waitDrain
     all {
-      c.win.open,
-      c.win.finishing,
-      d != 0,
-      c.drains.get(d).result != DWaiting,
-      e.agents == 0 or forced,
+      canWaitPoll(world, forced),
       {
         val x = flush(withWin(world, { ...c.win, finishing: false }))
         val counted = if (forced) x else countClose(x)
@@ -613,9 +786,7 @@ module RecordingClose {
     val t = c.ends.get(id)
     val x = { ...world, c: { ...c, ends: c.ends.set(id, { ...t, done: true }) } }
     all {
-      c.ends.keys().contains(id),
-      not(t.done),
-      t.recorder == 0 or e.recs.get(t.recorder).phase == Stopped,
+      canEndResume(world, id),
       become(
         if (USE_CANCEL_CHECK and t.cancelled) saw(x, EndSkipped)
         else {
@@ -630,9 +801,7 @@ module RecordingClose {
   action drainWorkDone(id: int): bool = {
     val d = c.drains.get(id)
     all {
-      c.drains.keys().contains(id),
-      d.result == DWaiting,
-      c.ends.get(d.end).done,
+      canDrainWorkDone(world, id),
       become(saw({ ...world, c: { ...c, drains: c.drains.set(id, { ...d, result: DStopped }) } }, Drained)),
     }
   }
@@ -641,8 +810,7 @@ module RecordingClose {
   action drainDeadline(id: int): bool = {
     val d = c.drains.get(id)
     all {
-      c.drains.keys().contains(id),
-      d.result == DWaiting,
+      canDrainDeadline(world, id),
       become(saw({ ...world, c: { ...c, drains: c.drains.set(id, { ...d, result: DTimedOut }) } }, DeadlineHit)),
     }
   }
@@ -650,21 +818,20 @@ module RecordingClose {
   /// The close task resumes after its drain. `ok` and `copyOk` are the
   /// results of the final save and of the recovery copy.
   action closeResumes(id: int, ok: bool, copyOk: bool): bool = all {
-    c.closes.keys().contains(id),
-    not(c.closes.get(id).done),
-    c.drains.get(c.closes.get(id).drain).result != DWaiting,
+    canCloseResume(world, id),
     become(runClose(world, id, ok, copyOk)),
   }
 
   /// A debounced write fires (2 s after the last change, or at most 10 s
   /// after the first one: WriteDebounce.qnt).
   action debouncedWrite: bool = all {
-    c.w.pending,
+    canDebouncedWrite(world),
     become(saw(write(withWriter(world, { ...c.w, pending: false })), DebouncedWrite)),
   }
 
   /// ⌘Q: `applicationShouldTerminate` starts the quit sequence once.
   action cmdQ: bool = all {
+    not(a.quiet),
     c.quit == QIdle,
     become(saw({ ...world, c: { ...c, quit: QPending } }, QuitAsked)),
   }
@@ -677,7 +844,7 @@ module RecordingClose {
     val hasRecording = c.svc.recorder != 0 or c.w.file != 0 or c.svc.closeTask != 0
     val y = releaseRecording(x)
     all {
-      c.quit == QPending,
+      canQuitShutdown(world),
       become(
         if (hasRecording) saw({ ...y, c: { ...y.c, quit: QAwaitClose(y.c.svc.closeTask) } }, QuitJoined)
         else saw({ ...x, c: { ...x.c, quit: QShutdownDone } }, QuitNothing)),
@@ -686,20 +853,14 @@ module RecordingClose {
 
   /// `shutdown` returns: the close that it awaits is done.
   action quitCloseDone: bool = all {
-    match c.quit {
-      | QAwaitClose(id) => c.closes.get(id).done
-      | _ => false
-    },
+    canQuitCloseDone(world),
     become(saw({ ...world, c: { ...c, quit: QShutdownDone } }, QuitCloseReturned)),
   }
 
   /// The quit's deadline fires before the close that `shutdown` started is
   /// done. The deadline starts after `shutdown`, so it cannot come first.
   action quitDeadline: bool = all {
-    match c.quit {
-      | QAwaitClose(_) => true
-      | _ => false
-    },
+    canQuitDeadline(world),
     become(saw({ ...world, c: { ...c, quit: QCutOff } }, QuitCutOff)),
   }
 
@@ -709,9 +870,32 @@ module RecordingClose {
     val x = if (c.w.active) markEnded(world) else world
     val saved = saveFinal(x, ok, copyOk)
     all {
-      c.quit == QShutdownDone or c.quit == QCutOff,
+      canQuitFinish(world),
       become(saw({ ...saved.x, c: { ...saved.x.c, quit: QExited } }, Exited)),
     }
+  }
+
+  /// The quiet point: from here on the user and the agents do nothing more.
+  /// No new action of the user, no new final, and the agent work in flight
+  /// never ends. With `wedged`, no speech engine stops again. The events
+  /// record what was under way, for the observations.
+  action goQuiet(wedged: bool): bool = {
+    val x = { ...world, a: { ...a, quiet: true, wedged: wedged, quietSteps: 0 } }
+    val x1 = if (closeSettled(x)) x else saw(x, QuietClose)
+    val x2 = if (c.win.open and not(c.win.ready)) saw(x1, QuietReopen) else x1
+    val x3 = if (quitUnderWay(x2)) saw(x2, QuietQuit) else x2
+    all {
+      not(a.quiet),
+      become(x3),
+    }
+  }
+
+  /// Time passes, after the quiet point, when no task and no timer of the
+  /// app can run. A hang makes this the only step.
+  action tick: bool = all {
+    a.quiet,
+    not(anyTaskCanRun(world)),
+    become(saw(world, Ticked)),
   }
 
   action step = {
@@ -730,6 +914,8 @@ module RecordingClose {
     // get longer, and every state stays reachable.
     nondet quitPick = 1.to(QUIT_ODDS).oneOf()
     nondet closePick = 1.to(CLOSE_ODDS).oneOf()
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet wedged = Set(true, false).oneOf()
     all {
       c.quit != QExited,
       any {
@@ -755,6 +941,8 @@ module RecordingClose {
         quitCloseDone,
         quitDeadline,
         quitFinish(ok, copyOk),
+        all { quietPick == 1, goQuiet(wedged) },
+        tick,
       },
     }
   }
@@ -813,6 +1001,35 @@ module RecordingClose {
   /// ⌘Q ends the session before the exit.
   invariant exitEndsSession: bool = c.quit == QExited implies not(c.w.active)
 
+  /// `#folder-owned-preserved`, `#close-speech-finals`: the writer holds the
+  /// note of each session that no close released, also after a Stop and
+  /// while the close waits. So the folder stays locked, and later lines and
+  /// cards reach the note.
+  invariant ownedUntilReleased: bool =
+    sessionIds(MAX_SESSIONS).forall(k =>
+      (k <= a.sessions and not(a.released.contains(k))) implies c.w.file == k)
+
+  /// `#close-speech-finals`: a close releases a note only after its final
+  /// save, which saved it or kept a copy.
+  invariant releasedAfterFinalSave: bool =
+    a.released.forall(k => a.savedFinal.contains(k) or a.unsaved.contains(k))
+
+  /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = a.quiet and a.quietSteps >= SETTLE_STEPS
+
+  /// `#close-deadline`, `#close-wait-deadline`, `#folder-owned-released`:
+  /// each close is done, the "Wait" overlay is gone, and the note of a closed
+  /// window is released, also when the speech engine never stops.
+  invariant closeEndsInTime: bool = settleDue implies (c.quit == QExited or closeSettled(world))
+
+  /// `#close-deadline`: a reopened window is set up, and does not wait for
+  /// the old recorder.
+  invariant windowSetsUpInTime: bool =
+    settleDue implies (c.quit == QExited or (c.win.open implies c.win.ready))
+
+  /// `#quit-deadline`: a ⌘Q exits, also when the speech engine never stops.
+  invariant quitExitsInTime: bool = settleDue implies not(quitUnderWay(world))
+
   // ---------------------------------------------------------------- observations
 
   observation opened: bool = a.seen.contains(Opened)
@@ -851,38 +1068,114 @@ module RecordingClose {
   observation quitEndedSession: bool = c.quit == QExited and c.w.file != 0 and a.diskEnded.get(c.w.file)
 }
 
-/// The instance that `quint run` uses.
+/// The instance that `quint run` uses for the safety invariants. It never
+/// goes quiet.
 module RecordingCloseGuarded {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+}
+
+/// The instance of the liveness invariants: runs go quiet, often early, so
+/// that most of them reach the bound.
+module RecordingCloseLive {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+
+  /// A close was under way at the quiet point, the engine was wedged, and the
+  /// close is done within the bound.
+  observation wedgedCloseSettled: bool =
+    a.quiet and a.wedged and a.seen.contains(QuietClose) and closeSettled(world) and a.quietSteps >= SETTLE_STEPS
+  /// A "Wait" overlay with agent work that never ends was closed by the backstop.
+  observation quietWaitForced: bool = a.quiet and a.seen.contains(QuietClose) and a.seen.contains(WaitForced)
+  /// A window that waited for the old close at the quiet point was set up.
+  observation reopenedSetUp: bool = a.quiet and a.wedged and a.seen.contains(QuietReopen) and c.win.ready
+  /// A quit under way at the quiet point exited, with a wedged engine.
+  observation quietQuitExited: bool = a.quiet and a.wedged and a.seen.contains(QuietQuit) and c.quit == QExited
+  /// Time passed after the quiet point: nothing could run.
+  observation ticked: bool = a.seen.contains(Ticked)
 }
 
 /// Counterexample demo: no `Task.isCancelled` check in the end task.
 module RecordingCloseUncancelled {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: no generation check at the store write.
 module RecordingCloseNoGeneration {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = false, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: `releaseNote` keeps the note.
 module RecordingCloseUnreleased {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = false,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).*
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+}
+
+/// Counterexample demo: each call of `endRecording`, `drainRecording` and
+/// `releaseRecording` starts a new task.
+module RecordingCloseUnshared {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = false, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+}
+
+/// Counterexample demo: the drain has no deadline. A wedged engine holds the
+/// close, the "Wait" overlay and a reopened window. ⌘Q still exits at its own
+/// deadline.
+module RecordingCloseNoDeadline {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+}
+
+/// Counterexample demo: neither the drain nor ⌘Q has a deadline. A wedged
+/// engine holds the quit.
+module RecordingCloseNoDeadlines {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = false, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+}
+
+/// Counterexample demo: the "Wait" close has no backstop. Agent work that
+/// never ends holds the window.
+module RecordingCloseNoBackstop {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = false,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
 }
 
 /// The instance that the replay test reads: a close and ⌘Q are rare, so the
-/// runs reach the sessions, the finals and the steps of each close.
+/// runs reach the sessions, the finals and the steps of each close. It never
+/// goes quiet: the quiet point has no counterpart in the code.
 module RecordingCloseReplay {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 6, QUIT_ODDS = 40).*
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 6, QUIT_ODDS = 40,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
 }

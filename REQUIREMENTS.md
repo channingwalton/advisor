@@ -174,7 +174,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 - N17. **Agent process lifecycle:**
   - When the agent process stops during a session, the cards that it can never finish fail, and the app starts it again with the session's settings and session start. It restarts at most five times; a run longer than a minute starts the count again. After the last restart, the status line says to press Stop, then Resume; Resume starts the agent process again, with a new count, for a live session whose agent process is down. A dropped line does not hide the restart status, and a failed write to a running agent process shows in the status line. `#sidecar-crash`
   - The agent process exits at once when its input closes, through its exit handlers, which stop the CLI processes that it started. `#shutdown`
-  - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. Quit waits at most 2 s for the exit, then terminates the process. `#sidecar-shutdown`
+  - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. On quit, after the teardown and its 5 s deadline, the app waits at most 1 s for the exit, then terminates the process. `#sidecar-shutdown`
 - N18. **Protocol contract:**
   - `protocol/examples.json` holds one example frame for each message type in each direction. Each frame that the app sends has the fields of its example, and the app handles each example frame that the sidecar sends. `#protocol-every`
 

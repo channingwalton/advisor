@@ -6,7 +6,9 @@
 module RecordingClose_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).* from "./RecordingClose"
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
 
   /// A window with a session that records: recorder 1, session 1, generation 1.
   action recording = init.then(openWindow).then(setUp).then(listen)
@@ -251,6 +253,190 @@ module RecordingClose_test {
       .then(drainWorkDone(2))
       .then(closeResumes(3, false, false))
       .expect(a.lost.contains(1) and not(a.reported.contains(1)))
+
+  /// After the quiet point, the user and the agents do nothing more. A
+  /// `.fail()` ends a run, so each action has its own run.
+  action quietWithAgent =
+    recording
+      .then(agentStarts)
+      .then(goQuiet(false))
+      .expect(a.quiet and a.quietSteps == 0)
+
+  run noCloseAfterTheQuietPointTest = quietWithAgent.then(closeClicked(Wait).fail())
+  run noStopAfterTheQuietPointTest = quietWithAgent.then(userStop.fail())
+  run noFinalAfterTheQuietPointTest = quietWithAgent.then(emitFinal(1).fail())
+  run noAgentEndsAfterTheQuietPointTest = quietWithAgent.then(agentEnds.fail())
+  run noQuitAfterTheQuietPointTest = quietWithAgent.then(cmdQ.fail())
+
+  /// Time passes only when no task and no timer can run: a recording with
+  /// nothing to close settles at once.
+  run aQuietRecordingTicksTest =
+    recording
+      .then(goQuiet(false))
+      .then(tick)
+      .expect(a.quietSteps == 1 and closeSettled(world))
+
+  /// req_close_deadline, req_folder_owned_released: with a wedged engine,
+  /// the deadline fires, and the close saves and releases the note. Time
+  /// passes only after that.
+  run aWedgedCloseSettlesAfterTheQuietPointTest =
+    recording
+      .then(emitFinal(1))
+      .then(closeClicked(Wait))
+      .then(goQuiet(true))
+      .expect(a.seen.contains(QuietClose))
+      .expect(anyTaskCanRun(world))
+      .then(finalLands(1, line1))
+      .expect(not(canStopDone(world, 1)))
+      .then(drainDeadline(2))
+      .then(closeResumes(3, true, true))
+      .then(debouncedWrite)
+      .then(tick)
+      .expect(and {
+        closeSettled(world),
+        c.w.file == 0,
+        a.disk.get(1) == Set(line1),
+        a.diskEnded.get(1),
+        a.quietSteps == 5,
+      })
+
+  /// A reopened window does not wait for the old recorder: it is set up
+  /// once the close gives up at its deadline.
+  run aReopenedWindowIsSetUpAfterTheDeadlineTest =
+    recording
+      .then(closeClicked(Wait))
+      .then(openWindow)
+      .then(goQuiet(true))
+      .expect(a.seen.contains(QuietReopen) and not(canSetUp(world)))
+      .then(drainDeadline(2))
+      .then(closeResumes(3, true, true))
+      .then(setUp)
+      .expect(c.win.ready)
+
+  /// req_quit_deadline: ⌘Q with a wedged engine exits at its deadline.
+  run aQuitWithAWedgedEngineExitsTest =
+    recording
+      .then(cmdQ)
+      .then(goQuiet(true))
+      .expect(a.seen.contains(QuietQuit))
+      .then(quitShutdown)
+      .then(quitDeadline)
+      .then(quitFinish(true, true))
+      .expect(c.quit == QExited and not(quitUnderWay(world)) and a.diskEnded.get(1))
+
+  /// The "Wait" overlay with agent work that never ends: the backstop closes
+  /// the window.
+  run theBackstopEndsAWaitAfterTheQuietPointTest =
+    recording
+      .then(agentStarts)
+      .then(closeClicked(Wait))
+      .then(goQuiet(true))
+      .then(drainDeadline(2))
+      .expect(not(canWaitPoll(world, false)))
+      .then(waitPoll(true))
+      .expect(not(c.win.open) and not(c.win.finishing) and c.svc.closing)
+}
+
+/// Each step of the liveness counterexamples: time passes until the bound.
+/// With no deadline, a wedged engine holds the close and the "Wait" overlay.
+module RecordingCloseNoDeadline_test {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+
+  run aWedgedEngineHoldsTheCloseTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(closeClicked(Wait))
+      .then(openWindow)
+      .then(goQuiet(true))
+      .expect(not(canDrainDeadline(world, 2)))
+      .then(SETTLE_STEPS.reps(_ => tick))
+      .expect(and { not(closeEndsInTime), not(windowSetsUpInTime), quitExitsInTime })
+
+  /// ⌘Q still exits at its own deadline.
+  run theQuitStillExitsTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(cmdQ)
+      .then(goQuiet(true))
+      .then(quitShutdown)
+      .then(quitDeadline)
+      .then(quitFinish(true, true))
+      .expect(c.quit == QExited and a.diskEnded.get(1))
+}
+
+/// With no deadline at all, a wedged engine holds ⌘Q.
+module RecordingCloseNoDeadlines_test {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = false, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+
+  run aWedgedEngineHoldsTheQuitTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(cmdQ)
+      .then(goQuiet(true))
+      .then(quitShutdown)
+      .expect(not(canQuitDeadline(world)))
+      .then(SETTLE_STEPS.reps(_ => tick))
+      .expect(not(quitExitsInTime))
+}
+
+/// With no backstop, agent work that never ends holds the "Wait" overlay.
+module RecordingCloseNoBackstop_test {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = false,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+
+  run anAgentThatNeverEndsHoldsTheWaitTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(agentStarts)
+      .then(closeClicked(Wait))
+      .then(goQuiet(false))
+      .then(stopDone(1))
+      .then(endResumes(1))
+      .then(drainWorkDone(2))
+      .expect(not(canWaitPoll(world, true)))
+      .then(SETTLE_STEPS.reps(_ => tick))
+      .expect(not(closeEndsInTime) and c.win.finishing)
+}
+
+/// With no join of the shared tasks, a "Wait" close starts two end tasks,
+/// and both end the note.
+module RecordingCloseUnshared_test {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = false, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+
+  run aWaitCloseEndsTheNoteTwiceTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(agentStarts)
+      .then(closeClicked(Wait))
+      .then(stopDone(1))
+      .then(endResumes(1))
+      .then(endResumes(2))
+      .expect(not(endedOnce) and a.endMarks.get(1) == 2)
 }
 
 /// The counterexample instance: with no cancel check, the late end task
@@ -258,7 +444,9 @@ module RecordingClose_test {
 module RecordingCloseUncancelled_test {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
-    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8).* from "./RecordingClose"
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
 
   run aLateStopEndsTheNextSessionTest =
     init
