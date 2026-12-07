@@ -110,9 +110,13 @@ struct ItfState {
         self.json = json
     }
 
-    /// The name of the action that made this state (`init` for state 0).
+    /// Random traces carry action metadata. Scenarios record the call as a
+    /// variant with a `Call` suffix and its arguments as record fields.
     var action: String {
-        json["mbt::actionTaken"] as? String ?? "?"
+        if let name = json["mbt::actionTaken"] as? String { return name }
+        guard let call = try? Itf.variant(variable("lastCall")), call.tag.hasSuffix("Call") else { return "?" }
+        if call.tag == "NoCall" { return "init" }
+        return call.tag.prefix(1).lowercased() + call.tag.dropFirst().dropLast("Call".count)
     }
 
     /// The value of a spec variable, by its name without the module path.
@@ -123,12 +127,21 @@ struct ItfState {
         return json[key] as Any
     }
 
-    /// The value that the action picked for the `nondet` binding `name`.
+    /// The input from a random pick or from a scenario's recorded call.
     func pick(_ name: String) throws -> Any {
-        let picks = json["mbt::nondetPicks"] as? [String: Any]
-        let (tag, value) = try Itf.variant(picks?[name])
+        guard let picks = json["mbt::nondetPicks"] as? [String: Any] else {
+            return try Itf.field(Itf.variant(variable("lastCall")).value, name)
+        }
+        let (tag, value) = try Itf.variant(picks[name])
         guard tag == "Some", let value else { throw ItfError("state \(index): no pick for \(name)") }
         return value
+    }
+
+    /// These models sample success on every choice except 1. A deterministic
+    /// scenario records the actual Boolean argument instead of a draw.
+    func pickedSuccess() throws -> Bool {
+        if json["mbt::nondetPicks"] == nil { return try Itf.bool(pick("ok")) }
+        return try Itf.int(pick("okRoll")) > 1
     }
 }
 
@@ -137,11 +150,16 @@ struct ItfTraces {
     let folder: URL
 
     init(spec: String) {
-        folder = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()  // AdvisorTests
-            .deletingLastPathComponent()  // Tests
-            .appendingPathComponent("Traces")
-            .appendingPathComponent(spec)
+        if let root = ProcessInfo.processInfo.environment["QUINT_TRACES"], !root.isEmpty {
+            folder = URL(fileURLWithPath: root, isDirectory: true)
+                .appendingPathComponent("app").appendingPathComponent(spec)
+        } else {
+            folder = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()  // AdvisorTests
+                .deletingLastPathComponent()  // Tests
+                .appendingPathComponent("Traces")
+                .appendingPathComponent(spec)
+        }
     }
 
     /// The message of a test that finds no traces. Git ignores the traces, so
@@ -168,6 +186,23 @@ struct ItfTraces {
             throw ItfError("\(name): no states")
         }
         return states.enumerated().map { ItfState(index: $0.offset, json: $0.element) }
+    }
+
+    /// Mark a trace after its replay. The wrapper checks receipts only after
+    /// the test runner passes, including any nonthrowing `#expect` checks.
+    func recordReplay(of name: String) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let receipts = environment["QUINT_RECEIPTS"] else { return }
+        guard let rootPath = environment["QUINT_REPLAY_ROOT"] else { throw ItfError("missing replay manifest folder") }
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true).resolvingSymlinksInPath().path
+        let file = url(of: name).resolvingSymlinksInPath().path
+        guard file.hasPrefix(root + "/") else {
+            throw ItfError("\(file): trace is outside the replay manifest folder")
+        }
+        let receipt = URL(fileURLWithPath: receipts, isDirectory: true)
+            .appendingPathComponent(String(file.dropFirst(root.count + 1)))
+        try FileManager.default.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: receipt, options: .atomic)
     }
 
     private func url(of name: String) -> URL {

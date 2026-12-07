@@ -31,7 +31,7 @@ jobs:
       - name: Build
         run: sh xcode.sh swift build -Xswiftc -warnings-as-errors
       - name: Test
-        run: sh xcode.sh swift test -Xswiftc -warnings-as-errors
+        run: bash ../quint/verify-replay.sh Tests/Traces/manifest.txt sh xcode.sh swift test -Xswiftc -warnings-as-errors
 
   sidecar:
     name: Sidecar (Node)
@@ -57,4 +57,4 @@ jobs:
       - name: Build
         run: npm run build
       - name: Test
-        run: npm test
+        run: bash ../quint/verify-replay.sh test/traces/manifest.txt npm test

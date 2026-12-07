@@ -489,7 +489,22 @@ private func expectAgrees(_ h: Harness, _ state: ItfState, _ clue: Comment) thro
 @MainActor
 @Test(arguments: traces.files)
 func recordingCloseFollowsTheQuintTrace(_ file: String) async throws {
-    let states = try traces.states(of: file)
+    try await replayRecordingClose(traces.states(of: file), named: file)
+    try traces.recordReplay(of: file)
+}
+
+@MainActor
+@Test func quitSavesTheTailFinalsScenario() async throws {
+    let file = "quitSavesTheTailFinalsTest.itf.json"
+    let scenarios = ItfTraces(spec: "RecordingClose-scenarios")
+    let states = try scenarios.states(of: file)
+    try #require(states.contains { $0.action == "quitCloseDone" })
+    try await replayRecordingClose(states, named: file)
+    try scenarios.recordReplay(of: file)
+}
+
+@MainActor
+private func replayRecordingClose(_ states: [ItfState], named file: String) async throws {
     let h = try Harness()
     defer { h.removeFiles() }
     try expectAgrees(h, states[0], Comment(rawValue: "\(file), state 0"))
@@ -535,7 +550,7 @@ func recordingCloseFollowsTheQuintTrace(_ file: String) async throws {
             try await h.waits.resume(try Itf.int(state.pick("drainId")), false)
         case "closeResumes":
             let k = h.session(of: h.writer.currentFileURL)
-            h.allowWrites(try Itf.bool(state.pick("ok")), copies: try Itf.bool(state.pick("copyOk")))
+            h.allowWrites(try state.pickedSuccess(), copies: try Itf.bool(state.pick("copyOk")))
             try await h.waits.resume(try Itf.int(state.pick("closeId")))
             h.allowWrites(true, copies: true)
             h.collectCopy(of: k)
@@ -563,12 +578,14 @@ func recordingCloseFollowsTheQuintTrace(_ file: String) async throws {
             h.quitFinished = false
         case "quitFinish":
             let k = h.session(of: h.writer.currentFileURL)
-            h.allowWrites(try Itf.bool(state.pick("ok")), copies: try Itf.bool(state.pick("copyOk")))
+            h.allowWrites(try state.pickedSuccess(), copies: try Itf.bool(state.pick("copyOk")))
             await h.waits.endQuit(finished: h.quitFinished)
             h.allowWrites(true, copies: true)
             h.collectCopy(of: k)
             h.pending = false
             h.quitPhase = "QExited"
+        case "afterExit":
+            #expect(h.exited, clue)
         default:
             Issue.record("\(clue.rawValue): unknown action")
         }

@@ -54,7 +54,7 @@ func recordingControlFollowsTheQuintTrace(_ file: String) async throws {
             let id = recorder.nextId
             tasks[id] = try #require(control.resume(recorder: recorder, device: nil, captureSystem: false), clue)
         case "opEnds":
-            recorder.end(try Itf.int(state.pick("op")), ok: try Itf.bool(state.pick("ok")))
+            recorder.end(try Itf.int(state.pick("op")), ok: try state.pickedSuccess())
         case "autoStop":
             recorder.stop()
         case "completes":
@@ -74,4 +74,5 @@ func recordingControlFollowsTheQuintTrace(_ file: String) async throws {
     }
     recorder.releaseAll()
     for task in tasks.values { await task.value }
+    try traces.recordReplay(of: file)
 }

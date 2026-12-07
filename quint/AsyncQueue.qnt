@@ -46,6 +46,8 @@ module AsyncQueue {
   var nextWaiter: WaiterId
   /// How many values `push` handed straight to a waiting call.
   var handedOver: int
+  /// Whether `end()` released a call that was already pending.
+  var releasedByEnd: bool
 
   // ---------------------------------------------------------------- functional layer
 
@@ -85,6 +87,7 @@ module AsyncQueue {
     results' = Map(),
     nextWaiter' = 0,
     handedOver' = 0,
+    releasedByEnd' = false,
   }
 
   action push(v: int): bool = {
@@ -98,6 +101,7 @@ module AsyncQueue {
       results' = if (pushGoesToWaiter(queue)) results.put(resolvers[0], Value(v)) else results,
       nextWaiter' = nextWaiter,
       handedOver' = if (pushGoesToWaiter(queue)) handedOver + 1 else handedOver,
+      releasedByEnd' = releasedByEnd,
     }
   }
 
@@ -112,6 +116,7 @@ module AsyncQueue {
       results' = resolvers.foldl(results, (m, w) => m.put(w, Done)),
       nextWaiter' = nextWaiter,
       handedOver' = handedOver,
+      releasedByEnd' = (releasedByEnd or resolvers.length() > 0),
     }
   }
 
@@ -128,6 +133,7 @@ module AsyncQueue {
       results' = results.put(nextWaiter, r),
       nextWaiter' = nextWaiter + 1,
       handedOver' = handedOver,
+      releasedByEnd' = releasedByEnd,
     }
   }
 
@@ -180,7 +186,7 @@ module AsyncQueue {
   /// Two calls wait at the same time.
   observation twoWaiters: bool = resolvers.length() >= 2
   /// `end()` released a waiting call.
-  observation endReleasedWaiter: bool = results.keys().exists(w => results.get(w) == Done)
+  observation endReleasedWaiter: bool = releasedByEnd
   /// A value waits after `end()`; the next call still gets it.
   observation valueAfterEnd: bool = done and items.length() > 0
 }

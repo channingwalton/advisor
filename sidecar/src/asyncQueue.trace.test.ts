@@ -43,7 +43,7 @@ test("the AsyncQueue traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`AsyncQueue follows the Quint trace ${file}`, async () => {
     const q = new AsyncQueue<number>();
     const it = q[Symbol.asyncIterator]();
@@ -74,5 +74,6 @@ for (const { file, states } of traces) {
       assert.deepEqual(realQueue(q), specQueue(state), clue);
       assert.deepEqual(results, specResults(state), clue);
     }
+    recordReplay();
   });
 }

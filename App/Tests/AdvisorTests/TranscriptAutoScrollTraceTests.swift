@@ -92,4 +92,5 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
         #expect(scroll.followsTail == (try Itf.bool(state.variable("followsTail"))), clue)
         #expect(scroll.interimHeld == (try Itf.bool(state.variable("held"))), clue)
     }
+    try traces.recordReplay(of: file)
 }

@@ -66,4 +66,5 @@ func writeDebounceFollowsTheQuintTrace(_ file: String) throws {
         let (real, spec) = (try realState(debounce), try specState(state))
         #expect(real == spec, clue)
     }
+    try traces.recordReplay(of: file)
 }

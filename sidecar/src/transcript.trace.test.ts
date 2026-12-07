@@ -37,7 +37,7 @@ test("the Transcript traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`Transcript follows the Quint trace ${file}`, () => {
     const t = new Transcript();
     assert.deepEqual(realState(t), specState(states[0]), "state 0");
@@ -76,5 +76,6 @@ for (const { file, states } of traces) {
       }
       assert.deepEqual(realState(t), specState(state), clue);
     }
+    recordReplay();
   });
 }

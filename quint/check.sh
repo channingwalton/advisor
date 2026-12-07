@@ -6,7 +6,8 @@
 #      definition of the instance after every step, and counts the runs that
 #      reach each `observation` definition. The script fails when no invariant
 #      is checked, when no observation is counted, or when an observation is
-#      reached in 0 runs;
+#      reached in 0 runs, when an observation holds at init, or when a
+#      run stops before STEPS. A model with a terminal state idles there;
 #   4. simulate each counterexample instance with the invariants that it must
 #      break, and fail when it finds no violation.
 #
@@ -154,6 +155,13 @@ VIOLATE=(
 echo "== typecheck"
 for f in *.qnt; do
   quint typecheck "$f" >/dev/null || fail "typecheck $f"
+  if [[ $f != *_test.qnt ]]; then
+    found=false
+    for entry in "${SIMULATE[@]}"; do
+      if [[ ${entry%% *} == "$f" ]]; then found=true; break; fi
+    done
+    $found || fail "$f: no simulation instance registered"
+  fi
 done
 
 echo "== scenario tests"
@@ -179,6 +187,14 @@ for entry in "${SIMULATE[@]}"; do
   [ -n "$counts" ] || { echo "$out" >&2; fail "$module: no observation was counted"; }
   unreached=$(echo "$counts" | awk '$5 == 0 { printf " %s", $1 }')
   [ -z "$unreached" ] || fail "$module: observations reached in 0 runs:$unreached"
+  min=$(sed -n 's/^Trace length statistics:.*min=\([0-9][0-9]*\).*/\1/p' <<<"$out")
+  [[ $min == "$((STEPS + 1))" ]] || fail "$module: shortest run has ${min:-an unknown number of} states, expected $((STEPS + 1))"
+  initial=$(quint run "$file" --main="$module" --max-steps=0 --max-samples=100 "${seed_args[@]}" 2>&1) || {
+    echo "$initial" >&2
+    fail "$module: initial state check failed"
+  }
+  observedAtInit=$(awk '$2 == "was" && $3 == "observed" && $4 == "in" && $5 > 0 { printf " %s", $1 }' <<<"$initial")
+  [[ -z $observedAtInit ]] || fail "$module: observations true in state 0:$observedAtInit"
   if [ "$VERBOSE" = 1 ]; then echo "$counts" | sed 's/^/    /'; fi
   n_invariants=$(echo "$checked" | tr ',' '\n' | wc -l | tr -d ' ')
   n_observations=$(echo "$counts" | wc -l | tr -d ' ')
@@ -195,7 +211,7 @@ for entry in "${VIOLATE[@]}"; do
     --invariants "${invariants[@]}" 2>&1); then
     fail "$module: expected a violation, found none"
   fi
-  echo "$out" | grep -q '^\[violation\]' || { echo "$out" >&2; fail "$module: quint stopped with an error, not a violation"; }
+  grep -q '^\[violation\]' <<<"$out" || { echo "$out" >&2; fail "$module: quint stopped with an error, not a violation"; }
   echo "  $module: violation found, as expected"
 done
 

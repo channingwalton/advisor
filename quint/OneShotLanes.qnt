@@ -404,9 +404,11 @@ module OneShotLanes {
     nondet k = kinds.oneOf()
     nondet id = idsOf(k).oneOf()
     nondet r = runs.keys().union(Set(0)).oneOf()
-    nondet ok = Set(true, true, false).oneOf()
+    nondet okRoll = 1.to(3).oneOf()
+    val ok = okRoll > 1
     nondet anyId = REPLY_IDS.union(DOCUMENT_IDS).union(SUMMARY_IDS).oneOf()
-    nondet made = Set(true, true, true, false).oneOf()
+    nondet madeRoll = 1.to(4).oneOf()
+    val made = madeRoll > 1
     nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet hung = Set(true, false).oneOf()
     any {

@@ -36,9 +36,15 @@ module AsyncQueue_test {
       .then(callNext)
       .then(callNext)
       .then(end)
-      .expect(and { results.get(0) == Done, results.get(1) == Done, resolvers == List() })
+      .expect(and { results.get(0) == Done, results.get(1) == Done, resolvers == List(), endReleasedWaiter })
       .then(callNext)
       .expect(results.get(2) == Done)
+
+  run nextAfterEndIsNotAReleasedWaiterTest =
+    init
+      .then(end)
+      .then(callNext)
+      .expect(results.get(0) == Done and not(endReleasedWaiter))
 
   /// A value that waits when `end()` comes still goes to the next call.
   run valueBeforeEndTest =

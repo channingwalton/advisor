@@ -63,7 +63,7 @@ test("the QueryLanes traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`QueryLanes follows the Quint trace ${file}`, () => {
     // MAX is a constant of the spec instance (QueryLanesSmall).
     const h = harness(2);
@@ -100,5 +100,6 @@ for (const { file, states } of traces) {
       assert.deepEqual(h.real(), spec(state), clue);
       assert.deepEqual(h.queries.all.map((l) => h.ids.get(l)), [spec(state).current, ...spec(state).transient], clue);
     }
+    recordReplay();
   });
 }

@@ -898,8 +898,14 @@ module RecordingClose {
     become(saw(world, Ticked)),
   }
 
-  action step = {
-    nondet ok = Set(true, true, false).oneOf()
+  /// The process has exited. No work can run, but a simulation can still
+  /// take an idle step so a premature deadlock is distinguishable from exit.
+  action afterExit = all { c.quit == QExited, c' = c, e' = e, a' = a }
+
+  // `any` records afterExit as the chosen action in replay traces.
+  action step = if (c.quit == QExited) any { afterExit } else {
+    nondet okRoll = 1.to(3).oneOf()
+    val ok = okRoll > 1
     nondet copyOk = Set(true, false).oneOf()
     nondet forced = Set(true, false).oneOf()
     nondet choice = Set(Wait, Terminate).oneOf()
@@ -910,8 +916,8 @@ module RecordingClose {
     nondet endId = openEnds(c.ends).union(Set(0)).oneOf()
     nondet drainId = waitingDrains(c.drains).union(Set(0)).oneOf()
     nondet closeId = openCloses(c.closes).union(Set(0)).oneOf()
-    // ⌘Q ends the run, so it fires only on one pick in QUIT_ODDS: the runs
-    // get longer, and every state stays reachable.
+    // ⌘Q ends the app's work, so it fires only on one pick in QUIT_ODDS:
+    // more of each run can explore the app before it exits.
     nondet quitPick = 1.to(QUIT_ODDS).oneOf()
     nondet closePick = 1.to(CLOSE_ODDS).oneOf()
     nondet quietPick = 0.to(QUIET_ODDS).oneOf()

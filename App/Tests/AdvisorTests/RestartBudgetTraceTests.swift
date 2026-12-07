@@ -59,4 +59,5 @@ func restartBudgetFollowsTheQuintTrace(_ file: String) throws {
         #expect(real == spec, clue)
         #expect(budget.limit == limit && budget.window == TimeInterval(window), clue)
     }
+    try traces.recordReplay(of: file)
 }

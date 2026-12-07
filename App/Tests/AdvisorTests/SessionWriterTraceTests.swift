@@ -226,7 +226,7 @@ func sessionWriterFollowsTheQuintTrace(_ file: String) throws {
     for state in states.dropFirst() {
         let clue = Comment(rawValue: "\(file), state \(state.index), after \(state.action)")
         if state.action == "listen" { harness.sessions += 1 }
-        try harness.allowWrites(try Itf.bool(state.pick("ok")))
+        try harness.allowWrites(try state.pickedSuccess())
         switch state.action {
         case "listen":
             harness.listen()
@@ -250,6 +250,7 @@ func sessionWriterFollowsTheQuintTrace(_ file: String) throws {
         try harness.allowWrites(true)
         try expectAgrees(harness, state, clue)
     }
+    try traces.recordReplay(of: file)
 }
 
 /// A rename of the live note whose write fails reaches the Sessions browser

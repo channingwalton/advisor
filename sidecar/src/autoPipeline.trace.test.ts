@@ -150,7 +150,7 @@ test("the AutoPipeline traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`AutoPipeline follows the Quint trace ${file}`, async (t) => {
     const h = harness(t);
     assert.deepEqual(h.real(), spec(states[0]), "state 0");
@@ -230,5 +230,6 @@ for (const { file, states } of traces) {
       await flush();
       assert.deepEqual(h.real(), spec(state), clue);
     }
+    recordReplay();
   });
 }

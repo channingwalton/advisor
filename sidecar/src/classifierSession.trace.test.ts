@@ -105,7 +105,7 @@ test("the ClassifierSession traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`ClassifierSession follows the Quint trace ${file}`, async () => {
     const agent = new FakeAgent();
     // LIMIT is a constant of the spec instance (ClassifierSessionSmall).
@@ -142,5 +142,6 @@ for (const { file, states } of traces) {
       }
       assert.deepEqual(real(session, agent), spec(state), clue);
     }
+    recordReplay();
   });
 }

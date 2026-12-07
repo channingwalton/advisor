@@ -263,9 +263,11 @@ module SessionFolderWatch {
   }
 
   action step = {
-    nondet ok = Set(true, true, true, false).oneOf()
+    nondet okRoll = 1.to(4).oneOf()
+    val ok = okRoll > 1
     nondet f = FOLDERS.oneOf()
-    nondet visible = Set(true, true, false).oneOf()
+    nondet visibleRoll = 1.to(3).oneOf()
+    val visible = visibleRoll > 1
     nondet note = Set(1, e.live).oneOf()
     nondet j = e.jobs.keys().union(Set(0)).oneOf()
     // The view and Preferences change on one pick in four, so that the runs

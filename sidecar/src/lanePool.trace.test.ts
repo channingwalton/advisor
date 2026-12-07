@@ -64,7 +64,7 @@ test("the LanePool traces exist", () => {
   assert.ok(traces.length > 0, NO_TRACES);
 });
 
-for (const { file, states } of traces) {
+for (const { file, states, recordReplay } of traces) {
   test(`LanePool follows the Quint trace ${file}`, () => {
     const h = harness(itf.int(itf.field(states[0].variable("pool"), "max")));
     assert.deepEqual(h.real(), spec(states[0]), "state 0");
@@ -100,5 +100,6 @@ for (const { file, states } of traces) {
       assert.equal(h.pool.size, spec(state).max, clue);
       assert.deepEqual(h.pool.all.map((l) => h.ids.get(l)), [...spec(state).lanes, ...spec(state).retired], clue);
     }
+    recordReplay();
   });
 }

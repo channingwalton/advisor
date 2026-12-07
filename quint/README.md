@@ -17,7 +17,13 @@ another version may write other traces from the same seed.
 | `bash quint/check.sh` (`mise run quint-check`) | Typecheck every file, run every scenario test, simulate each instance with its invariants and observations, and simulate each counterexample instance |
 | `bash quint/generate-traces.sh [SPEC...]` (`mise run quint-traces`) | Write the replay traces from the specs (all of them, or the specs that you name) |
 | `mise run quint-trace-test` | Write the traces, then run only the replay tests |
+| `mise run quint-live-test` | Generate a separate corpus with a fresh seed and run the same replay tests |
 | `devtool check` (`mise run commit-check`) | The commit check: it runs `quint-check` and `quint-traces` first, so that its `swift test` and `npm test` replay fresh traces |
+
+To repeat a live run, set `QUINT_SEED` to the printed seed, for example
+`QUINT_SEED=7 mise run quint-live-test`. Live replay uses a temporary folder
+and keeps the replay assertions and named scenario active. The fixed corpus
+enforces observation coverage so a live seed can explore different paths.
 
 `check.sh` reads these environment variables:
 
@@ -27,10 +33,11 @@ another version may write other traces from the same seed.
   one run to the next). `SEED=random` takes a new seed, and explores new runs.
 - `VERBOSE=1`: print the percentage of runs that reached each observation.
 
-The script fails when an invariant fails, when a scenario test fails, when an
-observation is reached in 0 runs (an action that never fires, or a state that
-the model cannot reach), when an instance checks no invariant or counts no
-observation, or when a counterexample instance finds no violation.
+The script fails when a spec has no simulation instance, an invariant or
+scenario fails, or a simulation reaches no observation, misses a declared
+observation, reaches one at initialisation, or stops early. An intentionally
+finished model idles in its terminal state. Counterexample instances must
+violate a named invariant.
 
 Each spec declares its properties as `invariant` and `observation`
 definitions. `quint run` checks every invariant of the instance after every
@@ -53,7 +60,16 @@ action that made it (`mbt::actionTaken`) and the values that the action picked
 (`mbt::nondetPicks`). Quint checks every invariant of the instance while it
 writes the runs, so a spec that breaks an invariant gives no traces. The
 script removes the creation time, so that a file changes only when its run
-changes.
+changes. The generated fixed traces must reach each replay instance's
+observations. `VERBOSE=1 bash quint/generate-traces.sh` shows random replay
+coverage separately from the larger simulation.
+
+`quitCloseReturned` has an explicit source of coverage. Generation writes
+`quitSavesTheTailFinalsTest` with `quint test` and checks that a Quint run
+asserting `quitCloseReturned` produces the same states. The scenario records
+each operation and its arguments in `lastCall`, including the close returning
+before quit finishes. Generation also checks every replay instance for early
+deadlocks and observations already true at initialisation.
 
 Git ignores the traces (`sidecar/test/traces/`, `App/Tests/Traces/`), because
 the specs and the seed define them. The commit check and CI write them before
@@ -64,11 +80,17 @@ that instruction.
 A replay test reads the traces in order. For each state, it calls the same
 operation on the real object, with the picked values. Then it compares the
 private fields of the object, and the value that the call returned, with the
-state of the spec. A test that finds no trace files fails.
+state of the spec. A test that finds no trace files fails. A complete generation
+writes a manifest for each of Swift and the sidecar. The commit check, CI and
+replay tasks run the tests through `verify-replay.sh`. Each replay leaves one
+receipt after its checks. The wrapper uses a new receipt folder on every run
+and compares it with the manifest only if the test runner passes. A filtered-out
+suite or scenario therefore fails even if the selected tests passed.
 
 ```mermaid
 flowchart LR
   spec["Spec (.qnt)"] -->|quint run --mbt --seed| gen[generate-traces.sh]
+  scenario["Named quit scenario"] -->|quint test| gen
   gen --> traces["Traces (ITF JSON)<br/>sidecar/test/traces/&lt;Spec&gt;<br/>App/Tests/Traces/&lt;Spec&gt;"]
   traces --> replay["Replay test<br/>*.trace.test.ts<br/>*TraceTests.swift"]
   code["Real code<br/>(TypeScript, Swift)"] --> replay

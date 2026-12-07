@@ -267,7 +267,8 @@ module SessionWriter {
   }
 
   action step = {
-    nondet ok = Set(true, true, true, false).oneOf()
+    nondet okRoll = 1.to(4).oneOf()
+    val ok = okRoll > 1
     nondet c = values(VALUES).oneOf()
     nondet n = values(VALUES).oneOf()
     nondet g = values(VALUES).oneOf()

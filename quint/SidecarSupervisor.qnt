@@ -570,7 +570,8 @@ module SidecarSupervisor {
   }
 
   action step = {
-    nondet ok = Set(true, true, false).oneOf()
+    nondet okRoll = 1.to(3).oneOf()
+    val ok = okRoll > 1
     nondet healthy = Set(true, false).oneOf()
     // Each callback picks from the generations whose callback can run, or
     // -1 (no action).

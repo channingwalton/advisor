@@ -83,4 +83,5 @@ func documentRequestHandlersFollowTheQuintTrace(_ file: String) throws {
         #expect(real == spec, clue)
         #expect(registry.count == spec.handlers.count, clue)
     }
+    try traces.recordReplay(of: file)
 }

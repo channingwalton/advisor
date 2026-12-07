@@ -297,7 +297,8 @@ module RecordingControl {
 
   action step = {
     nondet dt = 1.to(MAX_TICK).oneOf()
-    nondet ok = Set(true, true, false).oneOf()
+    nondet okRoll = 1.to(3).oneOf()
+    val ok = okRoll > 1
     nondet op = env.rec.running.union(Set(0)).oneOf()
     nondet task = env.waiting.union(Set(0)).oneOf()
     // An automatic stop and a window close fire on one pick in six, so that

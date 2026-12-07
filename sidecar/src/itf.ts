@@ -4,6 +4,8 @@
 /// `sidecar/test/traces/<Spec>/`. See quint/README.md.
 
 import fs from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 /// One state of a trace.
 export class ItfState {
@@ -37,6 +39,21 @@ export class ItfState {
 export interface Trace {
   file: string;
   states: ItfState[];
+  recordReplay(): void;
+}
+
+function recordReplay(url: URL): void {
+  const receipts = process.env.QUINT_RECEIPTS;
+  if (!receipts) return;
+  const root = process.env.QUINT_REPLAY_ROOT;
+  const file = fs.realpathSync(url);
+  const id = root ? relative(root, file) : "";
+  if (!id || id === ".." || id.startsWith(`..${sep}`) || isAbsolute(id)) {
+    throw new Error(`${file}: trace is outside the replay manifest folder`);
+  }
+  const receipt = resolve(receipts, id);
+  fs.mkdirSync(dirname(receipt), { recursive: true });
+  fs.writeFileSync(receipt, "");
 }
 
 /// The traces in `folder`, named `trace_0.itf.json`, `trace_1.itf.json` and
@@ -48,13 +65,15 @@ export function loadTraces(folder: URL): Trace[] {
     const url = new URL(file, folder);
     if (!fs.existsSync(url)) break;
     const json = JSON.parse(fs.readFileSync(url, "utf8")) as { states: Record<string, unknown>[] };
-    traces.push({ file, states: json.states.map((s, index) => new ItfState(s, index)) });
+    traces.push({ file, states: json.states.map((s, index) => new ItfState(s, index)), recordReplay: () => recordReplay(url) });
   }
   return traces;
 }
 
 /// The folder of the traces of `spec`, from the compiled test in `dist/`.
 export function traceFolder(spec: string): URL {
+  const root = process.env.QUINT_TRACES;
+  if (root) return pathToFileURL(resolve(root, "sidecar", spec) + sep);
   return new URL(`../test/traces/${spec}/`, import.meta.url);
 }
 

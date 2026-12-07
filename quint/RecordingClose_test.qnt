@@ -173,27 +173,6 @@ module RecordingClose_test {
       .then(closeClicked(Terminate))
       .expect(not(c.win.open) and e.agents == 0 and a.closedWithAgents == 0)
 
-  /// req_quit_saves_tail_finals: ⌘Q closes the recording as the window close
-  /// does, then saves and exits.
-  run quitSavesTheTailFinalsTest =
-    recording
-      .then(emitFinal(1))
-      .then(cmdQ)
-      .then(quitShutdown)
-      .expect(c.quit == QAwaitClose(3) and c.svc.quitting)
-      .then(finalLands(1, line1))
-      .then(stopDone(1))
-      .then(endResumes(1))
-      .then(drainWorkDone(2))
-      .then(closeResumes(3, true, true))
-      .then(quitCloseDone)
-      .then(quitFinish(true, true))
-      .expect(and {
-        c.quit == QExited,
-        a.disk.get(1) == Set(line1),
-        a.diskEnded.get(1),
-      })
-
   /// A close that gave up at its deadline, and whose writes fail, keeps a
   /// recovery copy: the end and the final save write in one turn, so the
   /// note on disk keeps what it had.
@@ -462,4 +441,47 @@ module RecordingCloseUncancelled_test {
       .then(stopDone(1))
       .then(endResumes(1))
       .expect(and { not(endOnlyOwnNote), not(c.w.active), a.endMarks.get(2) == 1 })
+}
+
+/// Record calls and arguments for the Swift replay. `quint test` does not
+/// include the action and nondeterministic pick metadata from `quint run`.
+module RecordingCloseScenario_test {
+  // quint-mbd: witness RecordingCloseScenario_test
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+
+  type Call = NoCall | OpenWindowCall | SetUpCall | ListenCall | EmitFinalCall({ r: int })
+    | CmdQCall | QuitShutdownCall | FinalLandsCall({ r: int, l: Line }) | StopDoneCall({ r: int })
+    | EndResumesCall({ endId: int }) | DrainWorkDoneCall({ drainId: int })
+    | CloseResumesCall({ closeId: int, ok: bool, copyOk: bool }) | QuitCloseDoneCall | QuitFinishCall({ ok: bool, copyOk: bool })
+  var lastCall: Call
+  val line1: Line = { id: 1, gen: 1 }
+
+  /// req_quit_saves_tail_finals: ⌘Q closes the recording as the window close
+  /// does, then saves and exits.
+  run quitSavesTheTailFinalsTest =
+    all { init, lastCall' = NoCall }
+      .then(all { openWindow, lastCall' = OpenWindowCall })
+      .then(all { setUp, lastCall' = SetUpCall })
+      .then(all { listen, lastCall' = ListenCall })
+      .then(all { emitFinal(1), lastCall' = EmitFinalCall({ r: 1 }) })
+      .then(all { cmdQ, lastCall' = CmdQCall })
+      .then(all { quitShutdown, lastCall' = QuitShutdownCall })
+      .expect(c.quit == QAwaitClose(3) and c.svc.quitting)
+      .then(all { finalLands(1, line1), lastCall' = FinalLandsCall({ r: 1, l: line1 }) })
+      .then(all { stopDone(1), lastCall' = StopDoneCall({ r: 1 }) })
+      .then(all { endResumes(1), lastCall' = EndResumesCall({ endId: 1 }) })
+      .then(all { drainWorkDone(2), lastCall' = DrainWorkDoneCall({ drainId: 2 }) })
+      .then(all { closeResumes(3, true, true), lastCall' = CloseResumesCall({ closeId: 3, ok: true, copyOk: true }) })
+      .then(all { quitCloseDone, lastCall' = QuitCloseDoneCall })
+      .expect(quitCloseReturned)
+      .then(all { quitFinish(true, true), lastCall' = QuitFinishCall({ ok: true, copyOk: true }) })
+      .expect(and {
+        c.quit == QExited,
+        a.disk.get(1) == Set(line1),
+        a.diskEnded.get(1),
+      })
 }

@@ -442,8 +442,10 @@ module RecorderLifecycle {
 
   action step = {
     nondet withSystem = Set(true, false).oneOf()
-    nondet ok = Set(true, true, true, true, true, true, true, false).oneOf()
-    nondet allowed = Set(true, true, false).oneOf()
+    nondet okRoll = 1.to(8).oneOf()
+    val ok = okRoll > 1
+    nondet allowedRoll = 1.to(3).oneOf()
+    val allowed = allowedRoll > 1
     nondet micSide = Set(true, false).oneOf()
     // The user and the hardware act less often than the lifecycle runs, so
     // that some starts complete without a stop in between.
