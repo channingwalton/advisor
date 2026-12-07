@@ -38,9 +38,12 @@ The recording window and the Sessions detail show the same feed: the
 conversation as plain text, with the time of each paragraph in the margin, and
 cards and notes in place on a faint fill. A past session reads as it did live.
 
-In the recording window, the feed follows new content: new lines, notes and
-cards, and the text of a card as its answer arrives. Scroll up to stop it, for
-example to read a card. Scroll back to the bottom to follow again.
+In the recording window, the feed follows new content: new lines and the grey
+text that is still being spoken, notes and cards, and the text of a card as its
+answer arrives. Scroll up to stop it, for example to read a card. A scroll up of
+only a few points, less than one wheel notch, does not stop it. Scroll back to
+the bottom to follow again. When you open or close a card, the grey text does
+not move the feed until new content comes or you scroll back to the bottom.
 
 ### Toolbar
 

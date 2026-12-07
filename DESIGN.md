@@ -64,7 +64,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **Recording window** (`TranscriptView`, `ListeningToolbar`, `ComposerForm`, `RecordControl`). Toolbar: Listen / Stop / Resume with the timer (Stop is resumable), mic mute, audio source, then Ask and Note, the folder indicator, Name, Context and Tags chips, Auto cards, Hide Transcript, Summarise, Float and Export. Ask (⌘K) sends a free-text query and Note (⇧⌘N) an editorial note, each from a popover. Closing the window ends the session; if cards are still researching, `WindowCloseGuard` (`SessionClose.swift`) asks whether to wait for them or stop them. ⌘Q runs the same close through `QuitSequence` (`AppServices.shutdown`, 5 s deadline, then a synchronous save, sidecar stop and `_exit`).
 
-**Feed** (`Feed`, `FeedView`). One model and view for both windows: transcript runs (paragraphs with their time in the margin), cards anchored under the line that triggered them, editorial NOTE cards (`FeedNoteView`) and headings, in chronological order. The live feed follows the tail unless the user scrolls up. Right-click a line for AI actions (Answer / Context / Fact check), a correction, or Add note. Cards collapse, copy, skip or delete, and take follow-ups. Each window supplies its behaviour through `FeedActions`. A card link opens only an `http`, `https` or `mailto` address: the card renderer, `MarkdownText`, removes every other link (see *A card link opens only a web or mail address*).
+**Feed** (`Feed`, `FeedView`). One model and view for both windows: transcript runs (paragraphs with their time in the margin), cards anchored under the line that triggered them, editorial NOTE cards (`FeedNoteView`) and headings, in chronological order. The live feed follows the tail, also the interim line, unless the user scrolls up away from it. Right-click a line for AI actions (Answer / Context / Fact check), a correction, or Add note. Cards collapse, copy, skip or delete, and take follow-ups. Each window supplies its behaviour through `FeedActions`. A card link opens only an `http`, `https` or `mailto` address: the card renderer, `MarkdownText`, removes every other link (see *A card link opens only a web or mail address*).
 
 **Sessions browser** (`SessionsView`, `SessionArchive`, `SessionDetail`, `TranscriptDoc`, `NoteEdit`, `AnswerPanel`). Master/detail: search (a `#tag` term filters by tag) and a date-grouped list with folders (each folder can hold a default context and tags, and has its own record button); the detail renders the saved note through the shared feed. Ask and Summarise stream into the Answer panel and can be stopped; research actions, follow-ups, corrections and notes work on saved notes too. Edits splice the note's lines (`NoteEdit`) and decline if the note changed underneath; the note still being recorded is read-only there.
 
@@ -1854,6 +1854,7 @@ scroll away from the bottom stops it. A viewport within 24 pt (about one line)
 of the bottom starts it again. It stops only when the visible bottom moves up
 while the container size stays the same. Thus it does not depend on the
 delivery of SwiftUI scroll phases, and content growth alone never stops it.
+(Changed by #175, below: the end of a user scroll is a scroll phase.)
 
 Change (2026-11-02, issue #109): the trigger for the scroll is a change of
 the content that the speech engine and the sidecar supply
@@ -1884,9 +1885,9 @@ cards stream, and a scroll back to the bottom starts it again.
 - **No scroll animation**, also for a new line or card, which now moves into
   place at once. Each new item can come while an earlier scroll still
   animates, so an animation only for new items did not prevent the overlap.
-- **The interim line is not a trigger**, as before. It changes several times a
-  second, and the feed then scrolled away from a card that the user opened
-  almost at once.
+- **The interim line is not a trigger**, as before (changed by #175, below).
+  It changes several times a second, and the feed then scrolled away from a
+  card that the user opened almost at once.
 - **No scroll while the user types** in an editable field (#37). The scroll
   that was skipped is not made later: the feed follows again at the next
   content change.
@@ -1901,13 +1902,94 @@ cards stream, and a scroll back to the bottom starts it again.
   update, from a visible bottom past the end, which the probe also showed.
 - **Only a move down starts the follow again**, to within the tolerance. Growth
   alone does not: after a scroll up of a few points, the next card update can
-  leave the view within the tolerance.
+  leave the view within the tolerance. (Changed by #175, below: the end of a
+  user scroll within the tolerance, and content that fits in the window, also
+  start it.)
 - **Residual:** a user scroll in the same update as a content change is not
   seen. The next update of the scroll is. If the lazy stack changes its height
   estimates in each update of a fast scroll, the scroll is not seen; the probes
   scrolled only through rows that were laid out. SwiftUI scroll phases
   (`onScrollPhaseChange`) can tell a user scroll from a layout change, but the
-  #70 decision does not depend on them.
+  #70 decision does not depend on them. (Changed by #175, below: the end of a
+  user scroll is a scroll phase.)
+
+Change (2026-12-07, issue #175): the feed stopped following in four cases. A
+probe in the dev build put lines and interim text into the recording window,
+and logged each geometry report and scroll phase.
+
+- **The interim line ran below the view.** While a person spoke, the grey line
+  grew below the visible bottom, by up to three lines in the probe, until its
+  final text came. A change of the interim line now scrolls a following feed,
+  as new content does. After the user opens or closes a card, the interim line
+  does not scroll until the next change of the content, or until the view is
+  at the bottom again (`interimHeld`). So an opened card stays in place as
+  before, and a scroll back to the bottom follows the interim line again. A
+  collapse at the bottom, or an expand of less than one line there, leaves the
+  view at the bottom, so it holds nothing.
+- **A small scroll up stopped the follow, but the view still looked as if it
+  was at the bottom.** A scroll up of 3 pt stopped it (#109), and new lines then
+  went below the view. Now a user scroll that ends within 8 pt of the bottom
+  (`restTolerance`) starts the follow again: the end is the scroll phase that
+  goes idle. This is a dependency on scroll phases, which #70 avoided. The
+  move down to the bottom still starts the follow if no phase comes. In the
+  probe, wheel events gave phases with and without gesture phases, and
+  `proxy.scrollTo` gave none.
+- **8 pt, not the 24 pt tolerance, for the end of a scroll.** Each wheel event
+  ends a scroll: the probe saw the phase go idle after each one. With 24 pt, a
+  wheel notch up of less than one line would start the follow again, and the
+  next change would undo it. The grey line changes several times a second, so
+  a mouse user could not scroll up one notch at a time while a person speaks:
+  the #109 fault again. AppKit scrolls 10 pt for a wheel line, so 8 pt is less
+  than one notch. The probe could not measure a real notch: SwiftUI did not
+  move for a synthetic line event. Unverified: a notch at a low Scrolling
+  speed, or on a high-resolution wheel, can be shorter than 8 pt, and is then
+  undone. A slow trackpad scroll up while cards stream still stops the
+  follow: the content grows below the view during the gesture, which ends
+  further from the bottom. Channing chose 8 pt (2026-12-07).
+  Rejected: 24 pt, for the notch above; no restart at the end of a scroll,
+  which leaves the 3 pt case.
+- **A stopped follow stayed stopped after a close.** The recording window is a
+  single `Window`, which keeps its state across a close and a reopen. A feed
+  that the user scrolled up stayed stopped in the next session. Its content
+  first fits in the window, so no scroll could start the follow again. Now a
+  feed whose content fits in the window follows: nothing can scroll, so the
+  user cannot be away from the tail.
+- **A scroll can stop at the old bottom.** In one probe run, each content
+  change after a card came scrolled to the bottom of the content before the
+  new line, so the view stayed one line short. Seven later runs, with about 150
+  content changes and the app active and inactive, did not show it again. As a
+  guard, the feed scrolls again on the next turn of the main queue, if it still
+  follows. This guard is not verified against the fault.
+- **Rejected: an at-bottom test as the condition for the interim scroll**,
+  instead of the hold after an open or a close. In the probe, the report of a
+  new height came before `onChange` in some updates and after it in others. A
+  new line of interim text could then read as a view that is not at the
+  bottom.
+- **Kept: a field with the focus holds the scroll** (#37). A sent follow-up
+  does not hold it: its field goes while the answer comes, and the window
+  takes the focus, which the probe showed.
+- **Accepted:** a layout change that makes the content fit in the window
+  starts the follow, such as a correction of the lazy stack's height estimates
+  in a short feed. The whole feed then shows, so the next scroll to the bottom
+  is short.
+- **Residual:** a card toggle that does not change the height, such as a card
+  with no text yet, gives no geometry report, so its hold stays until the next
+  change of the content. Such a card gets its text soon, and before #175 the
+  interim line did not scroll at all.
+- **Residual:** the #109 residual, a user scroll in the same update as a
+  content change, applies to the interim line too, and the interim line
+  changes more often. If SwiftUI puts the first step of a scroll up and a new
+  line of interim text in one report, the next interim change can scroll the
+  view back by that step. The next step of the scroll stops the follow. The
+  probe did not show this. Only a change of the content scrolls a second time
+  on the next turn, and it checks the follow again first. The interim line
+  scrolls once: it changes several times a second, so a second scroll could
+  undo the first step of a scroll up that has no report yet.
+- **Residual:** the second scroll after a change of the content can undo the
+  first step of a scroll up, if that step has no report before the next turn
+  of the main queue. The next step stops the follow, so the user loses one
+  step at most. Channing kept the second scroll (2026-12-07): it guards against
+  a new final line that stays below the view, which is the fault of #175.
 
 ## Transcript disfluency cleanup (2026-07-13, issue #40)
 

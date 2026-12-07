@@ -177,10 +177,138 @@ private func content(
 
 @Test func aContentChangeScrollsOnlyWhileFollowingAndNotWhileTyping() {
     var state = TranscriptAutoScroll()
-    #expect(state.scrollsOnContentChange(editingText: false))
-    #expect(!state.scrollsOnContentChange(editingText: true))
+    let following = state.contentChanged(editingText: false)
+    let typing = state.contentChanged(editingText: true)
     state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 900))
-    #expect(!state.scrollsOnContentChange(editingText: false))
+    let scrolledUp = state.contentChanged(editingText: false)
+    #expect(following)
+    #expect(!typing)
+    #expect(!scrolledUp)
+}
+
+// Issue #175: a scroll up of a few points stops the follow, but the view still
+// looks as if it is at the bottom. When the scroll ends there, the feed
+// follows again.
+@Test func aScrollThatEndsWithinAFewPointsOfTheBottomFollowsAgain() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 997))
+    #expect(!state.followsTail)
+
+    state.scrollEnded(at: viewport(visibleBottom: 997))
+
+    #expect(state.followsTail)
+}
+
+// Review of #175: each wheel event ends a scroll. A notch up (a line is 10 pt)
+// that restarted the follow would be undone by the next change, as in #109.
+@Test func aWheelNotchUpStaysOffAlsoWithinTheTolerance() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 990))
+
+    state.scrollEnded(at: viewport(visibleBottom: 990))
+
+    #expect(viewport(visibleBottom: 990).isAtBottom)
+    #expect(!state.followsTail)
+}
+
+@Test func aScrollThatEndsAwayFromTheBottomStaysOff() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 960))
+
+    state.scrollEnded(at: viewport(visibleBottom: 960))
+
+    #expect(!state.followsTail)
+}
+
+@Test func contentThatGrewDuringTheScrollDecidesWhereItEnds() {
+    // A slow scroll up while cards stream (issue #109): the content grows below
+    // the view, so the scroll ends more than one line from the bottom.
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 997))
+    state.viewportChanged(
+        from: viewport(visibleBottom: 997),
+        to: viewport(visibleBottom: 997, contentHeight: 1_030))
+
+    state.scrollEnded(at: viewport(visibleBottom: 997, contentHeight: 1_030))
+
+    #expect(!state.followsTail)
+}
+
+// Issue #175: the recording window keeps its state across a close. A feed that
+// stopped following stayed stopped in the next session, whose content first
+// fits in the window, so no scroll could start it again.
+@Test func aFeedWhoseContentFitsInTheWindowFollows() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 700))
+    #expect(!state.followsTail)
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 700),
+        to: viewport(visibleBottom: 500, contentHeight: 136))
+
+    #expect(state.followsTail)
+}
+
+// Issue #175: the interim line grows below the view while a person speaks.
+@Test func anInterimChangeScrollsOnlyAFollowingFeedWhileTheUserDoesNotType() {
+    var state = TranscriptAutoScroll()
+    #expect(state.scrollsToBottom(editingText: false))
+    #expect(!state.scrollsToBottom(editingText: true))
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 900))
+    #expect(!state.scrollsToBottom(editingText: false))
+}
+
+@Test func anOpenedCardHoldsTheInterimLineUntilTheNextContentChange() {
+    var state = TranscriptAutoScroll()
+
+    state.cardToggled()
+
+    #expect(state.interimHeld)
+    #expect(!state.scrollsToBottom(editingText: false), "the interim line does not move the card")
+    #expect(state.followsTail)
+    let scrolled = state.contentChanged(editingText: false)
+    #expect(scrolled, "new content scrolls as before")
+    #expect(!state.interimHeld)
+    #expect(state.scrollsToBottom(editingText: false))
+}
+
+// Review of #175: after an expand, a user who scrolls back to the bottom wants
+// the interim line to follow again.
+@Test func aViewAtTheBottomAgainEndsTheHold() {
+    var state = TranscriptAutoScroll()
+    state.cardToggled()
+    state.viewportChanged(
+        from: viewport(visibleBottom: 1_000),
+        to: viewport(visibleBottom: 1_000, contentHeight: 1_300))
+    #expect(state.interimHeld, "the expand moved the bottom away")
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 1_000, contentHeight: 1_300),
+        to: viewport(visibleBottom: 1_300, contentHeight: 1_300))
+
+    #expect(!state.interimHeld)
+    #expect(state.scrollsToBottom(editingText: false))
+}
+
+@Test func aCollapseAtTheBottomHoldsNothing() {
+    var state = TranscriptAutoScroll()
+    state.cardToggled()
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 1_000),
+        to: viewport(visibleBottom: 1_000, contentHeight: 900))
+
+    #expect(!state.interimHeld)
+}
+
+@Test func aContentChangeWhileTypingAlsoEndsTheHold() {
+    var state = TranscriptAutoScroll()
+    state.cardToggled()
+
+    let scrolled = state.contentChanged(editingText: true)
+
+    #expect(!scrolled)
+    #expect(!state.interimHeld)
 }
 
 // Issue #109: while cards stream, each update scrolls a following feed back to

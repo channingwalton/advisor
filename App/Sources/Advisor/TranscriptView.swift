@@ -361,7 +361,11 @@ struct TranscriptView: View {
                     store.correctAll(of: request.original, with: request.replacement)
                 }
             },
-            onToggleCard: { store.toggleCard($0.id) },
+            onToggleCard: {
+                // The interim line must not move the card (issue #175).
+                transcriptAutoScroll.cardToggled()
+                store.toggleCard($0.id)
+            },
             onDeleteCard: { card in
                 // Cancel the underlying research so a deleted in-flight card
                 // doesn't keep a lane busy.
@@ -428,12 +432,16 @@ struct TranscriptView: View {
                 .id(ScrollTarget.bottom)
             }
             .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
-                TranscriptViewport(
-                    visibleBottom: geometry.visibleRect.maxY,
-                    contentHeight: geometry.contentSize.height,
-                    containerHeight: geometry.containerSize.height)
+                TranscriptViewport(geometry)
             } action: { previous, current in
                 transcriptAutoScroll.viewportChanged(from: previous, to: current)
+            }
+            .onScrollPhaseChange { _, phase, context in
+                // A user scroll that ends within a few points of the bottom,
+                // less than one wheel line, follows again (issue #175). A
+                // scroll by `proxy.scrollTo` has no phase.
+                guard phase == .idle else { return }
+                transcriptAutoScroll.scrollEnded(at: TranscriptViewport(context.geometry))
             }
             .onChange(of: feedContent) { _, _ in
                 // Don't auto-scroll while the user is typing in an editable text
@@ -441,11 +449,33 @@ struct TranscriptView: View {
                 // transcript yanks focus away mid-keystroke, and a stray space then
                 // toggles recording (issue #37). The non-editable selectable
                 // transcript NSTextView is fine to scroll past.
-                guard transcriptAutoScroll.scrollsOnContentChange(editingText: isEditingTextField) else { return }
-                // No animation: two animated scrolls that overlap moved the
-                // visible bottom back up, which read as a user scroll (#109).
+                guard transcriptAutoScroll.contentChanged(editingText: isEditingTextField) else { return }
+                scrollToBottom(proxy)
+            }
+            .onChange(of: hideTranscript ? "" : interimText) { _, _ in
+                // The interim line grows below the view while a person speaks
+                // (issue #175). It does not move a card that the user opened.
+                // One scroll only: this changes several times a second, and a
+                // second scroll can undo the first step of a user scroll up
+                // that has no report yet.
+                guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
                 proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
             }
+        }
+    }
+
+    /// Scroll the feed to its bottom. No animation: two animated scrolls that
+    /// overlap moved the visible bottom back up, which read as a user scroll
+    /// (#109). SwiftUI can resolve the scroll before the layout of the new
+    /// content, so that the view stops at the old bottom (seen once in the dev
+    /// build, issue #175). So the feed scrolls again on the next turn of the
+    /// main queue, after the layout, if it still follows. Only a change of the
+    /// content uses this.
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
+        DispatchQueue.main.async {
+            guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
+            proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
         }
     }
 
@@ -819,5 +849,14 @@ struct BlinkingCaret: View {
                     on = false
                 }
             }
+    }
+}
+
+private extension TranscriptViewport {
+    init(_ geometry: ScrollGeometry) {
+        self.init(
+            visibleBottom: geometry.visibleRect.maxY,
+            contentHeight: geometry.contentSize.height,
+            containerHeight: geometry.containerSize.height)
     }
 }

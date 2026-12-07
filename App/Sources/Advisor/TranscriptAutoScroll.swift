@@ -10,6 +10,15 @@ struct TranscriptViewport: Equatable {
         visibleBottom >= contentHeight - TranscriptAutoScroll.bottomTolerance
     }
 
+    /// Within a few points of the bottom: a distance that an accidental touch
+    /// can scroll, but not a wheel notch.
+    var restsAtBottom: Bool {
+        visibleBottom >= contentHeight - TranscriptAutoScroll.restTolerance
+    }
+
+    /// The whole content shows, so nothing can scroll.
+    var fits: Bool { contentHeight <= containerHeight }
+
     /// A user scroll up: the visible bottom moves up while the container and
     /// the content keep their sizes. A layout change, such as a card that gets
     /// shorter at the bottom, changes the content size (issue #109). The scroll
@@ -29,26 +38,71 @@ struct TranscriptAutoScroll {
     /// fractional-pixel exact bottom before tail-following resumes.
     static let bottomTolerance: CGFloat = 24
 
+    /// Less than one wheel line (AppKit scrolls 10 pt a line). Each wheel event
+    /// ends a scroll, so a scroll that ends nearer to the bottom than this is
+    /// an accidental touch, not a notch up (issue #175).
+    static let restTolerance: CGFloat = 8
+
     private(set) var followsTail = true
+
+    /// True after the user opens or closes a card, until the next change of
+    /// the content or until the view is at the bottom again: the interim line
+    /// does not scroll the feed meanwhile. It changes several times a second,
+    /// so it would move the card at once (issue #175).
+    private(set) var interimHeld = false
 
     /// A user scroll up stops the follow, also within the tolerance: while
     /// cards stream, each update scrolls a following feed back to the bottom,
     /// so a slow scroll never left the tolerance (issue #109). A move down to
     /// within the tolerance starts it again. Growth alone does not: after a
-    /// small scroll up, the view can still be within the tolerance.
+    /// small scroll up, the view can still be within the tolerance. A feed
+    /// whose content fits in the window follows: nothing can scroll, so the
+    /// user cannot be away from the tail. This also starts the follow again
+    /// when a close empties the window, which keeps this state (issue #175).
+    /// A view at the bottom ends the hold of the interim line: no opened card
+    /// is in place below it.
     mutating func viewportChanged(from previous: TranscriptViewport, to current: TranscriptViewport) {
-        if current.movedAway(from: previous) {
+        if current.fits {
+            followsTail = true
+        } else if current.movedAway(from: previous) {
             followsTail = false
         } else if current.isAtBottom, current.visibleBottom > previous.visibleBottom {
             followsTail = true
         }
+        if current.isAtBottom { interimHeld = false }
     }
 
-    /// Whether a change of the feed's content scrolls it to the bottom: only
-    /// while it follows the tail, and not while the user types in an editable
-    /// field, where a scroll takes the focus away (issue #37).
-    func scrollsOnContentChange(editingText: Bool) -> Bool {
-        followsTail && !editingText
+    /// A user scroll ends at `viewport`: SwiftUI's scroll phase goes idle. A
+    /// scroll that ends within a few points of the bottom starts the follow
+    /// again: a scroll up of a few points stops it, but the view still looks
+    /// as if it is at the bottom (issue #175). A wheel notch up still stops it,
+    /// and so does a slow scroll up while cards stream, because the content
+    /// grows below the view meanwhile (#109).
+    mutating func scrollEnded(at viewport: TranscriptViewport) {
+        if viewport.restsAtBottom { followsTail = true }
+    }
+
+    /// The user opens or closes a card.
+    mutating func cardToggled() {
+        interimHeld = true
+    }
+
+    /// The feed's content changes. Returns whether it scrolls to the bottom:
+    /// only while it follows the tail, and not while the user types in an
+    /// editable field, where a scroll takes the focus away (issue #37). The
+    /// change ends the hold of the interim line: an opened card scrolls away,
+    /// as it did before.
+    mutating func contentChanged(editingText: Bool) -> Bool {
+        interimHeld = false
+        return scrollsToBottom(editingText: editingText)
+    }
+
+    /// Whether the feed scrolls to the bottom now: for a change of the interim
+    /// line, and for the second scroll after a change. Only while it follows
+    /// the tail, not while the user types, and not while the interim line is
+    /// held.
+    func scrollsToBottom(editingText: Bool) -> Bool {
+        followsTail && !editingText && !interimHeld
     }
 
     /// The content of the live feed that the speech engine and the sidecar

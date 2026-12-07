@@ -6,16 +6,22 @@ import Testing
 
 // Replays the traces of quint/TranscriptAutoScroll.qnt on the real
 // TranscriptAutoScroll. For each state, it gives `viewportChanged(from:to:)`
-// the reports that the action made, in order, and compares `followsTail` with
-// the spec. For a change of the feed's content, it also compares the result
-// of `scrollsOnContentChange(editingText:)`, which the view asks after the
-// report of the new height and before the report of the scroll.
-// `quint/generate-traces.sh` writes the traces (see quint/README.md).
+// the reports that the action made, in order, and compares `followsTail` and
+// `interimHeld` with the spec. For a change of the feed's content or of the
+// interim line, it also compares the result of `contentChanged(editingText:)`
+// or `scrollsToBottom(editingText:)`, which the view asks after the report of
+// the new height and before the report of the scroll. A card toggle calls
+// `cardToggled()` before its report, and the end of a user scroll calls
+// `scrollEnded(at:)`. `quint/generate-traces.sh` writes the traces (see
+// quint/README.md).
 
 private let traces = ItfTraces(spec: "TranscriptAutoScroll")
 
 /// The tolerance of the instance TranscriptAutoScrollSmall, in points.
 private let tolerance: CGFloat = 24
+
+/// The rest tolerance of the instance TranscriptAutoScrollSmall, in points.
+private let restTolerance: CGFloat = 8
 
 private func viewport(_ value: Any) throws -> TranscriptViewport {
     TranscriptViewport(
@@ -36,6 +42,7 @@ private func reports(_ state: ItfState) throws -> [(previous: TranscriptViewport
 
 @Test func theReplayedInstanceHasTheCodeTolerance() {
     #expect(TranscriptAutoScroll.bottomTolerance == tolerance)
+    #expect(TranscriptAutoScroll.restTolerance == restTolerance)
 }
 
 @Test(arguments: traces.files)
@@ -52,7 +59,15 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
             for change in changes {
                 scroll.viewportChanged(from: change.previous, to: change.current)
             }
-        case "contentChange":
+        case "toggleCard":
+            scroll.cardToggled()
+            for change in changes {
+                scroll.viewportChanged(from: change.previous, to: change.current)
+            }
+        case "scrollEnd":
+            #expect(changes.isEmpty, clue)
+            scroll.scrollEnded(at: try viewport(state.variable("vp")))
+        case "contentChange", "interimChange":
             // The report of a new height comes first, then the view asks
             // whether to scroll, then the scroll reports.
             let (height, scrolls) = (
@@ -62,9 +77,10 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
                 scroll.viewportChanged(from: change.previous, to: change.current)
             }
             let editing = try Itf.bool(state.variable("editing"))
-            #expect(
-                scroll.scrollsOnContentChange(editingText: editing) == (try Itf.bool(state.variable("scrolled"))),
-                clue)
+            let scrolled = state.action == "contentChange"
+                ? scroll.contentChanged(editingText: editing)
+                : scroll.scrollsToBottom(editingText: editing)
+            #expect(scrolled == (try Itf.bool(state.variable("scrolled"))), clue)
             for change in scrolls {
                 scroll.viewportChanged(from: change.previous, to: change.current)
             }
@@ -74,5 +90,6 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
             Issue.record("\(clue.rawValue): unknown action")
         }
         #expect(scroll.followsTail == (try Itf.bool(state.variable("followsTail"))), clue)
+        #expect(scroll.interimHeld == (try Itf.bool(state.variable("held"))), clue)
     }
 }
