@@ -584,6 +584,10 @@ private func replayRecordingClose(_ states: [ItfState], named file: String) asyn
             h.collectCopy(of: k)
             h.pending = false
             h.quitPhase = "QExited"
+        case "timePasses":
+            // The spec's clock: the harness holds each wait until the spec's
+            // step for it, so time has nothing to move here.
+            break
         case "afterExit":
             #expect(h.exited, clue)
         default:

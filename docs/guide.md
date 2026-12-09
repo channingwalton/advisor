@@ -60,7 +60,9 @@ controls then lose their labels.
 - **Stop** pauses capture but keeps the session live, and **Resume** continues
   it with full context. The session ends when you close the recording window.
   If cards are still researching, or a question or summary has no answer yet,
-  the close asks you to **Wait** for them or to **Stop and Close**. A close,
+  the close asks you to **Wait** for them or to **Stop and Close**. **Wait**
+  closes the window when the last answer comes, or after about 200 seconds,
+  when the app stops the cards that are still in progress. A close,
   and a quit with ⌘Q, adds the last speech to the note before the save. If
   speech recognition has not stopped after 5 seconds, the app saves the note
   without the rest. If the note cannot be saved (for example, the disk is full
@@ -345,7 +347,9 @@ paste an Anthropic or OpenAI key, to match the provider. Preferences checks the
 key with the provider when you enter it. The key is kept in your macOS
 Keychain, not in `config.json`. Use of the key is billed to that key, not to
 your subscription. A change of authentication, key or provider applies at the
-next recording session. If a hand edit leaves `config.json` with a syntax
+next recording session, or earlier when the agent process restarts after a
+crash, because each start of the agent process reads the settings again. If a
+hand edit leaves `config.json` with a syntax
 error (a trailing comma, for example), a repeated key, or text that is not
 UTF-8, the agents use the CLI login and not the key until you correct the file.
 Preferences shows that it cannot use the file, and the app log says why. For a

@@ -113,9 +113,11 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Retire the old generation only after saving; late old results cannot enter a reopened session. `#close-generation-isolation`
   - Closing still finishes if speech teardown hangs, after the quit deadline: the note is saved and released, and the window can open again (issue #140). `#close-deadline`
   - Closing with **Wait** stops waiting for speech teardown at the same deadline, so the finishing overlay waits only for the cards. `#close-wait-deadline`
+  - Closing with **Wait** does not wait for ever: about 200 seconds after the click (longer than the agents' 180-second task timeout), the window closes with cards still in flight, and the close stops their agents. `#close-wait-backstop`
   - A question or summary that has no card yet counts as an agent task at the close, and Stop and Close stops it. A card that belongs to a closed recording never enters the next one. `#close-awaited-cards`
   - A question, right-click action or summary that has no card yet when the agent process crashes, or is replaced after an authentication change, shows as a failed card with the reason. Failed questions and summaries show in the order sent; a failed action shows under its line. One that is sent while no agent process runs shows the same way, and a re-summarise then keeps the summary with a line that says why (issue #161). `#lost-requests-fail`
   - The close stops the agent of each card that still researches, because that card can land nowhere. `#close-cancels-research`
+  - After **Stop and Close**, a card that was researching stays cancelled: a stream frame that was on its way does not show it as researching again. An answer that arrives after the cancel is still kept. `#close-cancel-stands`
   - When the final save fails, the note is kept as a recovery copy outside the session folder, and a window close says where it is. `#close-save-recovery`
   - Quitting (⌘Q) saves the same tail — echo-delayed microphone text and finals emitted while the engines stop — before exiting. `#quit-saves-tail-finals`
   - Quitting still exits if speech teardown hangs, after a deadline, and saves the note first. `#quit-deadline`
@@ -149,7 +151,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Explicit cancellation settles active and queued work without dispatching queued requests; abandoned output cannot reach later cards. `#codex-session-cancel`
   - Failed startup or turns release the queue and retry with configured instructions. `#codex-session-recovery`
 - N9. **Sidecar authentication (issue #82):**
-  - The next recording session applies the selected authentication mode and current provider key, including key replacements and provider changes. `#sidecar-auth-refresh`
+  - The next recording session applies the selected authentication mode and current provider key, including key replacements and provider changes. A restart after a crash reads the setting again, so it can apply a change before the next session. `#sidecar-auth-refresh`
   - Subscription mode removes both provider API-key overrides from the child environment. `#sidecar-auth-subscription`
   - Unchanged effective authentication reuses the existing sidecar. `#sidecar-auth-stable`
   - Late termination, output and retry callbacks from a replaced sidecar cannot affect its replacement. `#sidecar-auth-generation`
@@ -172,7 +174,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 - N16. **Card links (GHSA-3xvp-r46q-p3gm):**
   - A link that Advisor shows in a card, a NOTE card or an Ask answer, live or saved, opens only an `http`, `https` or `mailto` address. A link with any other scheme (such as `file`, `shortcuts`, `smb` or `javascript`), or with no scheme, shows as its label and cannot be clicked. `#card-link-schemes`
 - N17. **Agent process lifecycle:**
-  - When the agent process stops during a session, the cards that it can never finish fail, and the app starts it again with the session's settings and session start. It restarts at most five times; a run longer than a minute starts the count again. After the last restart, the status line says to press Stop, then Resume; Resume starts the agent process again, with a new count, for a live session whose agent process is down. A dropped line does not hide the restart status, and a failed write to a running agent process shows in the status line. `#sidecar-crash`
+  - When the agent process stops during a session, the cards that it can never finish fail, and the app starts it again with the session's settings and session start. It restarts at most five times; a run longer than a minute starts the count again, and so does a recording session that starts a new agent process (because none runs, or because the authentication changed). After the last restart, the status line says to press Stop, then Resume; Resume starts the agent process again, with a new count, for a live session whose agent process is down. A dropped line does not hide the restart status, and a failed write to a running agent process shows in the status line. `#sidecar-crash`
   - The agent process exits at once when its input closes, through its exit handlers, which stop the CLI processes that it started. `#shutdown`
   - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. On quit, after the teardown and its 5 s deadline, the app waits at most 1 s for the exit, then terminates the process. `#sidecar-shutdown`
 - N18. **Protocol contract:**

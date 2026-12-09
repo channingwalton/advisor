@@ -1,76 +1,109 @@
 // -*- mode: Bluespec; -*-
 /**
  * How the app supervises the Node sidecar: spawn, crash, backoff restart,
- * the session that a restart replays, and the requests that await a card.
+ * the session that a restart replays, the requests that await a card, the
+ * cards that research, the status line, and how a discarded sidecar leaves.
  *
  * Source: App/Sources/Advisor/SidecarManager.swift (`SidecarManager`), and
- * the calls from AppServices.swift and TranscriptView.swift.
+ * the calls from AppServices.swift (`stopAgents`, `releaseRecording`) and
+ * TranscriptView.swift.
  *
  * The code state (`m`) mirrors these fields: `process` (as the generation of
  * the process, or None), `generation`, `restartAttempts`, `downAfterFailure`,
  * `lastSessionId` (whether it is set), `awaitedCards` (the request ids in
- * send order; the send order is the `sequence`), `acceptsAutomaticCards`, and
- * `spawnedAuth` (an int for the authentication setting).
+ * send order; the send order is the `sequence`), `acceptsAutomaticCards`,
+ * `spawnedAuth` (an int for the authentication setting), the cards of the
+ * store that research (`researching`, by card id), and the status line
+ * (`status`: a crash, a dropped message, a failed write, or none).
  *
  * The environment (`e`) holds what the code reacts to: the OS processes that
- * run, the callbacks that wait on the main queue (termination handlers,
- * spawn-failure tasks, backoff timers, each with the generation that it
- * captured), the authentication setting, and the requests that each sidecar
- * got. Each callback is its own action, because it runs later on the main
- * actor; all other methods are atomic on the main actor.
+ * run, the processes whose stdin is closed and the ones that ignore the
+ * close, the callbacks that wait on the main queue (termination handlers,
+ * spawn-failure tasks, backoff timers, write-failure tasks, each with the
+ * generation that it captured), the exit timers of `discardProcess`, the
+ * authentication setting, the requests that each sidecar got and has not
+ * answered, and the cards that each sidecar runs. Each callback is its own
+ * action, because it runs later on the main actor; all other methods are
+ * atomic on the main actor.
  *
  * The abstract model (`a`) is the history of each request (a query, an
  * action, a new summary): waiting, answered with a card, failed with a card,
- * or given up by Stop or Close. The design rules: each request gets at most
- * one card, and a waiting one gets one unless the user gives it up; no
- * request waits while no sidecar runs; lost requests fail in send order; a
- * running sidecar knows the live session; a callback of an old generation
- * changes nothing; the restarts stop after MAX_RESTARTS in a crash loop.
+ * or given up by Stop or Close; the generation that runs each card; the live
+ * session; and the facts that the design rules need. The design rules: each
+ * request gets at most one card, and a waiting one gets one unless the user
+ * gives it up; no request waits while no sidecar runs; lost requests fail in
+ * send order; a running sidecar knows the live session, and no session after
+ * its end; a live sidecar runs with the authentication of its session start
+ * or of its latest restart; a callback of an old generation changes nothing;
+ * no sidecar runs after a stop; no card researches on a sidecar that is gone;
+ * the restart budget resets only for a reason (a launch, a healthy run, a
+ * Resume, or a session start that replaces the sidecar); from a crash or a
+ * failed spawn until the next spawn or a stop, the status line keeps the
+ * crash; the restarts stop after MAX_RESTARTS in a crash loop.
  *
  * Assumptions, from the callers: `start()` runs once, at launch, before any
  * session (`AppServices.start`). Only the quit calls `stop()`
- * (`stopForExit`); the spec lets it come at any time. Request ids are fresh
- * (UUIDs).
+ * (`stopForExit`); the spec lets it come at any time. The app exits after
+ * the stop, so the cards that research at a stop stay as they are
+ * (`leftAtStop`): `stop()` does not fail them, and no rule applies to them.
+ * Request ids are fresh (UUIDs).
+ *
+ * The stop contract: `discardProcess` closes the stdin of the process, and
+ * the sidecar leaves at once (its `close` handler). A process can ignore the
+ * close (`processIgnoresClose`, for example a hung event loop), so
+ * `discardProcess` also starts an exit timer (`exitGrace`, 2 s) that
+ * terminates the process if it still runs.
  *
  * Bounded liveness (issue #169). `quint run` has no fairness, so the checks
  * assume a quiet environment: at a point in a run (`goQuiet`), the user and
- * the outside world stop. After it there is no new request, no Stop or
- * Close, no session start or end, no Resume, no change of the
- * authentication setting, and no new automatic card. No sidecar process
- * ends: the current one does not crash, and a discarded one that has not
- * left yet stays (its callback would be stale). The callbacks that wait on
- * the main queue still run (termination handlers, spawn-failure tasks and
- * backoff timers, of any generation), and so do the restarts that they
- * start. With `broken`, no spawn succeeds after the quiet point (for
- * example, Node is missing); otherwise each spawn succeeds. `tick` (time
- * passes) fires only when no callback and no card can come.
+ * the outside world stop. After it there is no new request, no message, no
+ * Stop or Close, no session start or end, no Resume, no change of the
+ * authentication setting, and no new automatic card. The current sidecar does
+ * not crash, and no process starts to ignore the close of its stdin. The
+ * reactions still run: the callbacks that wait on the main queue (of any
+ * generation), the exit timers, the exit of a discarded process whose stdin
+ * is closed, and the restarts that the callbacks start. With `broken`, no
+ * spawn succeeds after the quiet point (for example, Node is missing);
+ * otherwise each spawn succeeds. `tick` (time passes) fires only when no
+ * reaction and no card frame can come.
  *
  * Assumption (SIDECAR_ANSWERS): a running sidecar answers each request that
- * it got with a card. OneShotLanes.qnt and CardFrames.qnt model that side,
- * and the sidecar's task timeout. The app has no timeout of its own for a
- * request whose sidecar runs but sends no card.
+ * it got with a card, and ends each card that it runs with a terminal frame.
+ * OneShotLanes.qnt and CardFrames.qnt model that side, and the sidecar's task
+ * timeout. The app has no timeout of its own for a request or a card whose
+ * sidecar runs but sends nothing.
  *
  * Each liveness invariant says that a state is reached within the bound
  * after the quiet point:
  * - each request that waited at the quiet point is settled: answered with a
  *   card, or failed with a card (`#lost-requests-fail`). Stop and Close and
  *   the close (`#close-awaited-cards`) cannot come after the quiet point.
- * - the supervisor settles: no callback waits, and a sidecar runs, or its
- *   restart budget is spent and the status says to press Stop, then Resume
- *   (`#sidecar-crash`), or the app wants no sidecar (before the launch, or
- *   after the stop).
- * The bound is SETTLE_STEPS steps, plus one step for each callback that
- * waits at the quiet point. Without fairness, the runs let stale callbacks
- * wait for long before the quiet point (up to one for each generation), and
- * each takes one step after it. SETTLE_STEPS bounds the work that remains:
- * the cards of the running sidecar (at most MAX_REQUEST + 1), or, when no
- * sidecar runs, the restarts after its callback (at most 2 * MAX_RESTARTS:
- * a backoff and a failed spawn for each attempt). The instances use 5.
- * A hang makes `tick` fire until the count passes the bound. Only the
- * instances with QUIET_ODDS > 0 go quiet.
+ * - the supervisor settles: no callback and no exit timer waits, and a
+ *   sidecar runs, or its restart budget is spent and the status says to
+ *   press Stop, then Resume (`#sidecar-crash`), or the app wants no sidecar
+ *   (before the launch, or after the stop).
+ * - no discarded process runs: each one left after the close of its stdin,
+ *   or the exit timer terminated it.
+ * - no card researches, other than the cards that a stop left: the running
+ *   sidecar ended each card, or a crash failed it (`#sidecar-crash`).
+ * The bound is SETTLE_STEPS steps plus the backlog at the quiet point: one
+ * step for each callback and each exit timer that waits, two for each
+ * discarded process that runs (it leaves, then its termination handler
+ * runs), two for each request that waits (its card, then the end of the
+ * card), and one for each card that the current sidecar runs. Without
+ * fairness, the runs let this work pile up before the quiet point, so a
+ * fixed bound would hold only for the run lengths that were measured.
+ * SETTLE_STEPS bounds the work that the backlog does not count: the restarts
+ * after a crash or a failed spawn (at most 2 * MAX_RESTARTS: a backoff and a
+ * failed spawn for each attempt). The bound is measured: in 50,000 runs of
+ * 60 steps (seeds 1, 7, 11, 23 and 42) of `SidecarSupervisorLive`, the
+ * longest settle beyond the backlog took 4 steps, and SETTLE_STEPS = 3
+ * fails. SETTLE_STEPS = 5 keeps one step of margin. A hang makes `tick` fire
+ * until the count passes the bound. Only the instances with QUIET_ODDS > 0 go
+ * quiet.
  *
- * Each guard that the liveness invariants depend on is a constant; each
- * instance without one is a counterexample demo:
+ * Each guard that an invariant depends on is a constant; each instance
+ * without one is a counterexample demo:
  * - USE_FAIL_ON_EXIT = false removes `failAwaitedCards` from
  *   `handleTermination`. A request to a sidecar that crashed never settles:
  *   the restarted sidecar never got it.
@@ -86,15 +119,29 @@
  *   After a crash, nothing starts the sidecar again.
  * - USE_BUDGET = false removes `guard restartAttempts < maxRestarts`. A
  *   sidecar that cannot start is restarted with no end.
+ * - USE_GENERATION = false removes the generation checks of the callbacks:
+ *   the termination handler, the spawn-failure task, the backoff timer, the
+ *   write-failure task and the output handler. A termination handler of a
+ *   replaced sidecar then clears the new one, and a backoff timer that a
+ *   stop made stale starts a sidecar after the stop.
+ * - USE_EXIT_BACKSTOP = false removes the exit timer of `discardProcess`. A
+ *   discarded sidecar that ignores the close of its stdin then runs for ever.
+ * - USE_FAIL_RESEARCHING = false removes `failResearchingCards` from
+ *   `handleTermination` and from the replacement in `sendSessionStart`. A
+ *   card of a crashed or replaced sidecar then researches for ever (#49).
  * - SIDECAR_ANSWERS = false: after the quiet point the running sidecar
  *   sends no card, and its request never settles.
  *
- * Left out: the NDJSON framing and the write queue, the status texts, the
- * replay of lanes, the Auto setting and the notes (only `session_start` is
- * modelled), card states in the store (`failResearchingCards`), document
- * requests (DocumentRequestHandlers.qnt), re-summarise of an existing card,
- * and the healthy-run time window: a termination callback says
- * nondeterministically whether the run was longer than the window.
+ * Left out: the NDJSON framing and the write queue, the status texts (only
+ * their kind), the replay of lanes, the Auto setting and the notes (only
+ * `session_start` is modelled), the bodies of the card frames and the frames
+ * that do not end a card (CardFrames.qnt), the local cancel of a card and the
+ * cancel frames (only that Stop and Close ends the research in the store),
+ * document requests (DocumentRequestHandlers.qnt), re-summarise of an
+ * existing card, the synchronous wait of `stopForExit` (the app exits after
+ * it), a write that fails to a process that still runs, and the healthy-run
+ * time window: a termination callback says nondeterministically whether the
+ * run was longer than the window.
  */
 module SidecarSupervisor {
   /// `maxRestarts`.
@@ -116,14 +163,34 @@ module SidecarSupervisor {
   const USE_BACKOFF: bool
   /// `guard restartAttempts < maxRestarts` in `scheduleRestart`.
   const USE_BUDGET: bool
-  /// The assumption: a running sidecar answers each request that it got.
+  /// The generation checks of the callbacks (`self.generation == generation`).
+  const USE_GENERATION: bool
+  /// The exit timer of `discardProcess`, which terminates a process that
+  /// still runs after `exitGrace`.
+  const USE_EXIT_BACKSTOP: bool
+  /// `failResearchingCards` in `handleTermination` and in the replacement of
+  /// `sendSessionStart`.
+  const USE_FAIL_RESEARCHING: bool
+  /// The assumption: a running sidecar answers each request that it got, and
+  /// ends each card that it runs.
   const SIDECAR_ANSWERS: bool
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
-  /// The bound of the liveness invariants: the steps after the quiet point.
+  /// The bound of the liveness invariants: the steps after the quiet point,
+  /// on top of the backlog at the quiet point.
   const SETTLE_STEPS: int
 
   type OptInt = None | Some(int)
+
+  /// The kind of text on the status line.
+  type Status =
+    | NoStatus
+    | CrashStatus        // a crash or a failed spawn: "restarting (n/5)…" or "press Stop, then Resume"
+    | DroppedStatus      // "sidecar not running — message dropped"
+    | WriteFailedStatus  // "sidecar write failed: …"
+
+  /// Why the restart budget was reset.
+  type ResetCause = NoReason | Launch | HealthyRun | Resume | Replacement
 
   type Manager = {
     process: OptInt,
@@ -135,6 +202,9 @@ module SidecarSupervisor {
     acceptsAutomaticCards: bool,
     spawnedAuth: int,
     started: bool,
+    // The cards in the store that research (pending or streaming), by id.
+    researching: Set[int],
+    status: Status,
   }
 
   type Request = { gen: int, id: int }
@@ -142,16 +212,26 @@ module SidecarSupervisor {
   type Environment = {
     // The generations of the sidecar processes that run.
     alive: Set[int],
+    // The processes whose stdin `discardProcess` closed.
+    stdinClosed: Set[int],
+    // The processes that ignore the close of their stdin.
+    ignoresClose: Set[int],
     // Termination handlers that wait to run, by generation.
     terminations: Set[int],
     // Spawn-failure tasks that wait to run, by generation.
     spawnFailures: Set[int],
     // Backoff timers that wait to fire, by the generation that they captured.
     backoffs: Set[int],
+    // The exit timers of `discardProcess`, by the generation of the process.
+    exitTimers: Set[int],
+    // Write-failure tasks that wait to run, by the generation that they captured.
+    writeFailures: Set[int],
     // The authentication setting that `apiKeyEnv()` reads.
     auth: int,
     // The requests that each sidecar got, and has not answered yet.
     sidecarRequests: Set[Request],
+    // The cards that each sidecar runs, and has not ended yet.
+    sidecarCards: Set[Request],
   }
 
   type RequestStatus = Waiting | Answered | FailedCard | GivenUp
@@ -161,6 +241,16 @@ module SidecarSupervisor {
     | Launched | SpawnFailed | Crashed | Restarted | Exhausted | Resumed | HealthyReset
     | StaleCallback | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
     | CardRefused | AutoAccepted | AutoRefused | SessionEnded | Stopped
+    // The session end reached a running sidecar.
+    | SessionEndSent
+    // A restart in a live session took a new authentication setting.
+    | AuthAtRestart
+    // The stop contract.
+    | DiscardedLeft | IgnoredClose | Terminated | QuietTerminated
+    // The status line.
+    | Dropped | DropKeptCrash | WriteFailed | WriteFailureKept
+    // The cards that research.
+    | CardEnded | ResearchFailedAtCrash | ResearchFailedAtReplacement | CardsCancelled | CardLeftAtStop
     // The quiet part of a run: a wanted sidecar was down at the quiet point, and a tick.
     | QuietDown | Ticked
 
@@ -170,7 +260,8 @@ module SidecarSupervisor {
     nextRequest: int,
     // The live session, by the calls: from a session start to its end or a stop.
     sessionLive: bool,
-    // Whether the current process got the `session_start` of the live session.
+    // Whether the current process got the `session_start` of the live
+    // session, and no `session_end` since.
     knowsSession: bool,
     // The request ids of each `failAwaitedCards` call, in the order of their cards.
     failBatches: List[List[int]],
@@ -180,9 +271,31 @@ module SidecarSupervisor {
     recordingHasSession: bool,
     // The app wants a sidecar: from the launch or a session start, until a stop.
     wanted: bool,
+    // A spawn came while the app wanted no sidecar.
+    unwantedSpawn: bool,
     // The last failure found the restart budget spent, and no spawn came
     // since: the status says to press Stop, then Resume.
     restartsSpent: bool,
+    // The authentication setting at the last session start, or at the
+    // latest restart, whichever came later.
+    expectedAuth: int,
+    // From a crash or a failed spawn of the current sidecar until the next
+    // spawn or a stop: the status line must keep the crash.
+    crashHeld: bool,
+    // The causes of the resets of the restart budget.
+    resets: Set[ResetCause],
+    // A step reset the restart budget, and its action had no reason to.
+    unexplainedReset: bool,
+    // The last step was a callback of an old generation, and `before` is
+    // the manager before it.
+    staleCall: bool,
+    before: Manager,
+    // The generation that runs each card that opened.
+    cardGen: int -> int,
+    // The id of the next automatic card.
+    nextAuto: int,
+    // The cards that researched at a stop: the app exits after it.
+    leftAtStop: Set[int],
     // The user and the outside world stopped (`goQuiet`).
     quiet: bool,
     // After the quiet point, no spawn succeeds.
@@ -191,7 +304,11 @@ module SidecarSupervisor {
     quietSteps: int,
     // The requests that waited at the quiet point.
     waitingAtQuiet: Set[int],
-    // The callbacks that waited at the quiet point: each takes one step.
+    // The cards that researched at the quiet point (not the ones a stop left).
+    researchingAtQuiet: Set[int],
+    // The discarded processes that ran at the quiet point.
+    discardedAtQuiet: Set[int],
+    // The work that waited at the quiet point, in steps (see the header).
     backlog: int,
     seen: Set[Note],
   }
@@ -202,6 +319,12 @@ module SidecarSupervisor {
   var e: Environment
   var a: Abstract
 
+  pure val INITIAL_MANAGER: Manager = {
+    process: None, generation: 0, restartAttempts: 0, downAfterFailure: false,
+    lastSessionId: false, awaitedCards: List(), acceptsAutomaticCards: false,
+    spawnedAuth: -1, started: false, researching: Set(), status: NoStatus,
+  }
+
   // ---------------------------------------------------------------- functional layer
 
   pure def note(w: World, n: Note): World = { ...w, a: { ...w.a, seen: w.a.seen.union(Set(n)) } }
@@ -209,7 +332,10 @@ module SidecarSupervisor {
   /// `spawn(auth:)`. `ok` is whether `launchProcess` succeeds.
   pure def spawn(w: World, ok: bool): World = {
     val gen = w.m.generation + 1
-    val w1 = { ...w, a: { ...w.a, restartsSpent: false } }
+    val w1 = { ...w, a: { ...w.a,
+      restartsSpent: false,
+      crashHeld: false,
+      unwantedSpawn: w.a.unwantedSpawn or not(w.a.wanted) } }
     if (ok)
       { ...w1,
         m: { ...w1.m, generation: gen, process: Some(gen), downAfterFailure: false, spawnedAuth: w1.e.auth },
@@ -222,16 +348,39 @@ module SidecarSupervisor {
         SpawnFailed)
   }
 
-  /// `discardProcess()`: the old process gets its stdin closed and leaves later.
-  pure def discardProcess(w: World): World =
-    { ...w, m: { ...w.m, generation: w.m.generation + 1, process: None, downAfterFailure: false } }
+  /// `discardProcess()`: a new generation, the close of the old process's
+  /// stdin, and, while it runs, the exit timer that terminates it if it
+  /// does not leave.
+  pure def discardProcess(w: World): World = {
+    val e1 = match w.m.process {
+      | Some(g) => { ...w.e,
+          stdinClosed: w.e.stdinClosed.union(Set(g)),
+          exitTimers: if (USE_EXIT_BACKSTOP and w.e.alive.contains(g)) w.e.exitTimers.union(Set(g)) else w.e.exitTimers }
+      | None => w.e
+    }
+    { ...w, m: { ...w.m, generation: w.m.generation + 1, process: None, downAfterFailure: false }, e: e1 }
+  }
 
   /// `send(_:)` returns whether a process is there.
   pure def canSend(m: Manager): bool = m.process != None
 
+  /// `send(_:)`. With no process the message is dropped, and the status says
+  /// so, unless the sidecar is down after a failure (#150). A write to a
+  /// process that has ended fails, and its task waits on the main queue with
+  /// the generation.
+  pure def sendFrame(w: World): World =
+    match w.m.process {
+      | Some(g) =>
+          if (w.e.alive.contains(g)) w
+          else { ...w, e: { ...w.e, writeFailures: w.e.writeFailures.union(Set(g)) } }
+      | None =>
+          if (w.m.downAfterFailure) note(w, DropKeptCrash)
+          else note({ ...w, m: { ...w.m, status: DroppedStatus } }, Dropped)
+    }
+
   /// `send` of a `session_start` frame.
   pure def sendSessionStartFrame(w: World): World =
-    if (canSend(w.m)) { ...w, a: { ...w.a, knowsSession: true } } else w
+    if (canSend(w.m)) sendFrame({ ...w, a: { ...w.a, knowsSession: true } }) else w
 
   /// `failAwaitedCards(reason:)`: a failed card for each request, in send order.
   pure def failAwaitedCards(w: World): World = {
@@ -248,6 +397,11 @@ module SidecarSupervisor {
   /// `failAwaitedCards` at a call site that the guard `use` keeps.
   pure def failAwaitedIf(w: World, use: bool): World = if (use) failAwaitedCards(w) else w
 
+  /// `failResearchingCards()`: each card that researches fails.
+  pure def failResearching(w: World, n: Note): World =
+    if (not(USE_FAIL_RESEARCHING) or w.m.researching == Set()) w
+    else note({ ...w, m: { ...w.m, researching: Set() } }, n)
+
   /// Give up every awaited request (`abandonAwaitedCards`, `closeRecording`).
   pure def giveUpAwaited(w: World): World = {
     val gone = w.m.awaitedCards
@@ -257,9 +411,9 @@ module SidecarSupervisor {
       a: { ...w.a, status: gone.foldl(w.a.status, (st, id) => st.set(id, GivenUp)) } }, GaveUp)
   }
 
-  /// `scheduleRestart(reason:)`.
+  /// `scheduleRestart(reason:)`. Both branches set the crash status.
   pure def scheduleRestart(w: World): World = {
-    val down = { ...w, m: { ...w.m, downAfterFailure: true } }
+    val down = { ...w, m: { ...w.m, downAfterFailure: true, status: CrashStatus } }
     if (not(USE_BUDGET) or w.m.restartAttempts < MAX_RESTARTS)
       { ...down,
         m: { ...down.m, restartAttempts: w.m.restartAttempts + 1 },
@@ -267,9 +421,11 @@ module SidecarSupervisor {
     else note({ ...down, a: { ...down.a, restartsSpent: true } }, Exhausted)
   }
 
-  /// `restart()`: spawn, then replay the live session.
+  /// `restart()`: spawn, then replay the live session. The spawn reads the
+  /// authentication setting again, so the abstract model records it.
   pure def restart(w: World, ok: bool): World = {
-    val spawned = spawn(w, ok)
+    val authNote = if (w.a.sessionLive and w.e.auth != w.a.expectedAuth) note(w, AuthAtRestart) else w
+    val spawned = spawn({ ...authNote, a: { ...authNote.a, expectedAuth: w.e.auth } }, ok)
     if (spawned.m.process == None) spawned
     else if (spawned.m.lastSessionId) sendSessionStartFrame(spawned)
     else spawned
@@ -287,7 +443,13 @@ module SidecarSupervisor {
   /// The current sidecar runs.
   pure def running(x: World): bool = x.m.process != None and x.e.alive.contains(x.m.generation)
 
-  // The guards of the callbacks and of the sidecar's cards: they still run
+  /// The processes that run, other than the current one: each was discarded.
+  pure def discarded(x: World): Set[int] = x.e.alive.filter(g => x.m.process != Some(g))
+
+  /// A callback of generation `g` passes its generation check.
+  pure def current(x: World, g: int): bool = g == x.m.generation or not(USE_GENERATION)
+
+  // The guards of the reactions and of the sidecar's frames: they still run
   // after the quiet point. `tick` fires only when none of them holds.
 
   /// The termination handler of generation `g` waits to run.
@@ -300,43 +462,77 @@ module SidecarSupervisor {
   pure def canBackoff(x: World, g: int): bool =
     x.e.backoffs.contains(g) and (x.a.quiet or x.m.generation < MAX_GENERATION)
 
-  /// The card frame that answers `r` can come. The output handler drops a
+  /// The exit timer of the process of generation `g` can fire.
+  pure def canExitTimer(x: World, g: int): bool = x.e.exitTimers.contains(g)
+
+  /// The write-failure task of generation `g` waits to run.
+  pure def canWriteFail(x: World, g: int): bool = x.e.writeFailures.contains(g)
+
+  /// The process of generation `g` leaves after the close of its stdin.
+  pure def canLeave(x: World, g: int): bool = and {
+    x.e.alive.contains(g),
+    x.e.stdinClosed.contains(g),
+    not(x.e.ignoresClose.contains(g)),
+  }
+
+  /// A frame of the sidecar of `r.gen` can come. The output handler drops a
   /// frame of an old generation. After the quiet point, only a running
-  /// sidecar answers, and only if SIDECAR_ANSWERS.
-  pure def canCardFrame(x: World, r: Request): bool = and {
-    x.e.sidecarRequests.contains(r),
-    r.gen == x.m.generation,
+  /// sidecar sends, and only if SIDECAR_ANSWERS.
+  pure def canFrame(x: World, r: Request): bool = and {
+    current(x, r.gen),
     x.a.quiet implies (SIDECAR_ANSWERS and x.e.alive.contains(r.gen)),
   }
 
-  /// A callback or a card can come.
+  /// The card frame that answers `r` can come.
+  pure def canCardFrame(x: World, r: Request): bool =
+    x.e.sidecarRequests.contains(r) and canFrame(x, r)
+
+  /// The terminal frame of the card `r` can come.
+  pure def canCardEnd(x: World, r: Request): bool =
+    x.e.sidecarCards.contains(r) and canFrame(x, r)
+
+  /// A reaction or a frame can come.
   pure def anyTaskCanRun(x: World): bool = or {
     x.e.terminations.exists(g => canTerminate(x, g)),
     x.e.spawnFailures.exists(g => canSpawnFail(x, g)),
     x.e.backoffs.exists(g => canBackoff(x, g)),
+    x.e.exitTimers.exists(g => canExitTimer(x, g)),
+    x.e.writeFailures.exists(g => canWriteFail(x, g)),
+    x.e.alive.exists(g => canLeave(x, g)),
     x.e.sidecarRequests.exists(r => canCardFrame(x, r)),
+    x.e.sidecarCards.exists(r => canCardEnd(x, r)),
   }
 
-  /// No callback waits, and a sidecar runs, or its restart budget is spent,
-  /// or the app wants no sidecar.
+  /// No callback and no exit timer waits, and a sidecar runs, or its restart
+  /// budget is spent, or the app wants no sidecar.
   pure def supervisorSettled(x: World): bool = and {
     x.e.terminations == Set(),
     x.e.spawnFailures == Set(),
     x.e.backoffs == Set(),
+    x.e.exitTimers == Set(),
+    x.e.writeFailures == Set(),
     or { not(x.a.wanted), running(x), x.a.restartsSpent },
   }
+
+  /// The work that waits, in steps (see the header).
+  pure def backlogOf(x: World): int =
+    x.e.terminations.size()
+      + x.e.spawnFailures.size()
+      + x.e.backoffs.size()
+      + x.e.exitTimers.size()
+      + x.e.writeFailures.size()
+      + 2 * discarded(x).size()
+      + 2 * waiting(x).size()
+      + x.e.sidecarCards.filter(r => r.gen == x.m.generation).size()
 
   // ---------------------------------------------------------------- state machine
 
   action init = all {
-    m' = {
-      process: None, generation: 0, restartAttempts: 0, downAfterFailure: false,
-      lastSessionId: false, awaitedCards: List(), acceptsAutomaticCards: false,
-      spawnedAuth: -1, started: false,
-    },
+    m' = INITIAL_MANAGER,
     e' = {
-      alive: Set(), terminations: Set(), spawnFailures: Set(), backoffs: Set(),
-      auth: 0, sidecarRequests: Set(),
+      alive: Set(), stdinClosed: Set(), ignoresClose: Set(),
+      terminations: Set(), spawnFailures: Set(), backoffs: Set(), exitTimers: Set(), writeFailures: Set(),
+      auth: 0, sidecarRequests: Set(), sidecarCards: Set(),
     },
     a' = {
       status: allIds(MAX_REQUEST).mapBy(_ => Waiting),
@@ -348,11 +544,23 @@ module SidecarSupervisor {
       autoOutside: 0,
       recordingHasSession: false,
       wanted: false,
+      unwantedSpawn: false,
       restartsSpent: false,
+      expectedAuth: 0,
+      crashHeld: false,
+      resets: Set(),
+      unexplainedReset: false,
+      staleCall: false,
+      before: INITIAL_MANAGER,
+      cardGen: Map(),
+      nextAuto: MAX_REQUEST + 1,
+      leftAtStop: Set(),
       quiet: false,
       broken: false,
       quietSteps: 0,
       waitingAtQuiet: Set(),
+      researchingAtQuiet: Set(),
+      discardedAtQuiet: Set(),
       backlog: 0,
       seen: Set(),
     },
@@ -360,12 +568,26 @@ module SidecarSupervisor {
 
   def world: World = { m: m, e: e, a: a }
 
-  /// Take the next state. A step after the quiet point counts.
-  action become(w: World): bool = all {
-    m' = w.m,
-    e' = w.e,
-    a' = if (a.quiet) { ...w.a, quietSteps: w.a.quietSteps + 1 } else w.a,
+  /// Take the next state. A step after the quiet point counts. `cause` is
+  /// the reason that the action has to reset the restart budget, and
+  /// `stale` says that the action is a callback of an old generation.
+  action settle(w: World, cause: ResetCause, stale: bool): bool = {
+    val reset = w.m.restartAttempts < m.restartAttempts
+    all {
+      m' = w.m,
+      e' = w.e,
+      a' = { ...w.a,
+        quietSteps: if (a.quiet) w.a.quietSteps + 1 else w.a.quietSteps,
+        before: m,
+        staleCall: stale,
+        resets: if (reset) w.a.resets.union(Set(cause)) else w.a.resets,
+        unexplainedReset: w.a.unexplainedReset or (reset and cause == NoReason) },
+    }
   }
+
+  /// Take the next state, for an action that is no callback of an old
+  /// generation, and has no reason to reset the restart budget.
+  action become(w: World): bool = settle(w, NoReason, false)
 
   /// `start()`, from `AppServices.start` at launch.
   action start(ok: bool): bool = all {
@@ -376,59 +598,84 @@ module SidecarSupervisor {
     m.generation == 0,
     not(m.lastSessionId),
     m.generation < MAX_GENERATION,
-    become(note(spawn({ ...world, m: { ...m, started: true, restartAttempts: 0 }, a: { ...a, wanted: true } }, ok),
-      Launched)),
+    settle(note(spawn({ ...world, m: { ...m, started: true, restartAttempts: 0 }, a: { ...a, wanted: true } }, ok),
+      Launched), Launch, false),
   }
 
   /// `sendSessionStart(_:context:notes:)`, at Listen.
   action sendSessionStart(ok: bool): bool = {
     val w0 = { ...world,
       m: { ...m, lastSessionId: true, acceptsAutomaticCards: true },
-      a: { ...a, sessionLive: true, recordingHasSession: true, wanted: true } }
+      a: { ...a, sessionLive: true, recordingHasSession: true, wanted: true, expectedAuth: e.auth } }
     val replace = m.process == None or m.spawnedAuth != e.auth
     val replaced = {
-      val d = failAwaitedIf(discardProcess(w0), USE_FAIL_ON_DISCARD)
+      val f = if (m.process != None) failResearching(w0, ResearchFailedAtReplacement) else w0
+      val d = failAwaitedIf(discardProcess(f), USE_FAIL_ON_DISCARD)
       val authNote = if (m.process != None) note(d, AuthReplaced) else d
       spawn({ ...authNote, m: { ...authNote.m, restartAttempts: 0 } }, ok)
     }
     all {
       not(a.quiet),
       m.generation + 1 < MAX_GENERATION,
-      become(
+      settle(
         if (replace) (if (replaced.m.process == None) replaced else sendSessionStartFrame(replaced))
-        else sendSessionStartFrame(w0)),
+        else sendSessionStartFrame(w0),
+        if (replace) Replacement else NoReason, false),
     }
   }
 
-  /// `sendSessionEnd()`.
-  action sendSessionEnd: bool = all {
-    not(a.quiet),
-    m.lastSessionId,
-    become(note({ ...world, m: { ...m, lastSessionId: false }, a: { ...a, sessionLive: false } }, SessionEnded)),
+  /// `sendSessionEnd()`. A running sidecar gets the `session_end`, so it
+  /// knows no session any more.
+  action sendSessionEnd: bool = {
+    val w1 = sendFrame({ ...world, m: { ...m, lastSessionId: false }, a: { ...a, sessionLive: false } })
+    all {
+      not(a.quiet),
+      m.lastSessionId,
+      become(note(
+        if (canSend(m)) note({ ...w1, a: { ...w1.a, knowsSession: false } }, SessionEndSent) else w1,
+        SessionEnded)),
+    }
   }
 
-  /// `closeRecording()`, when the recording window closes.
-  action closeRecording: bool = all {
-    not(a.quiet),
-    become({ ...giveUpAwaited(world),
-      m: { ...giveUpAwaited(world).m, acceptsAutomaticCards: false },
-      a: { ...giveUpAwaited(world).a, recordingHasSession: false } }),
+  /// `closeRecording()`, when the recording window closes and its store is
+  /// cleared (`AppServices.releaseRecording`): no card researches any more.
+  action closeRecording: bool = {
+    val w = giveUpAwaited(world)
+    all {
+      not(a.quiet),
+      become({ ...w,
+        m: { ...w.m, acceptsAutomaticCards: false, researching: Set() },
+        a: { ...w.a, recordingHasSession: false } }),
+    }
   }
 
-  /// `abandonAwaitedCards()`, from Stop and Close.
-  action abandonAwaitedCards: bool = all {
-    not(a.quiet),
-    m.awaitedCards.length() > 0,
-    become(giveUpAwaited(world)),
+  /// Stop and Close (`AppServices.stopAgents`): each card that researches is
+  /// cancelled, with a `cancel` to the sidecar, and `abandonAwaitedCards()`
+  /// gives up the awaited requests.
+  action abandonAwaitedCards: bool = {
+    val w = giveUpAwaited(world)
+    val cancelled =
+      if (m.researching == Set()) w
+      else note(sendFrame({ ...w, m: { ...w.m, researching: Set() } }), CardsCancelled)
+    all {
+      not(a.quiet),
+      m.awaitedCards.length() > 0 or m.researching != Set(),
+      become(cancelled),
+    }
   }
 
-  /// `stop()`.
-  action stop: bool = all {
-    not(a.quiet),
-    m.started,
-    become(note(failAwaitedIf(discardProcess(
-      { ...world, m: { ...m, lastSessionId: false }, a: { ...a, sessionLive: false, wanted: false } }),
-      USE_FAIL_ON_DISCARD), Stopped)),
+  /// `stop()`. The cards that research stay as they are: the app exits.
+  action stop: bool = {
+    val w1 = { ...world,
+      m: { ...m, lastSessionId: false },
+      a: { ...a, sessionLive: false, wanted: false, crashHeld: false,
+        leftAtStop: a.leftAtStop.union(m.researching) } }
+    val w2 = if (m.researching == Set()) w1 else note(w1, CardLeftAtStop)
+    all {
+      not(a.quiet),
+      m.started,
+      become(note(failAwaitedIf(discardProcess(w2), USE_FAIL_ON_DISCARD), Stopped)),
+    }
   }
 
   /// `sendQuery(_:)` (also `sendAction` and a new `sendSummariseLive`):
@@ -437,7 +684,7 @@ module SidecarSupervisor {
   /// with no card.
   action sendQuery: bool = {
     val id = a.nextRequest
-    val w = { ...world, a: { ...a, nextRequest: id + 1 } }
+    val w = sendFrame({ ...world, a: { ...a, nextRequest: id + 1 } })
     all {
       not(a.quiet),
       id <= MAX_REQUEST,
@@ -446,8 +693,8 @@ module SidecarSupervisor {
           { ...w,
             m: { ...w.m, awaitedCards: m.awaitedCards.append(id) },
             e: if (e.alive.contains(m.generation))
-                 { ...e, sidecarRequests: e.sidecarRequests.union(Set({ gen: m.generation, id: id })) }
-               else e }
+                 { ...w.e, sidecarRequests: w.e.sidecarRequests.union(Set({ gen: m.generation, id: id })) }
+               else w.e }
         else if (USE_FAIL_UNSENT)
           note({ ...w, a: { ...w.a,
             status: a.status.set(id, FailedCard),
@@ -456,42 +703,81 @@ module SidecarSupervisor {
     }
   }
 
-  /// A `card` frame that answers a request. The output handler drops a frame
-  /// of an old generation, so the action needs the current one.
+  /// Any other message (an utterance, a note, the session context, a
+  /// cancel): `send(_:)`.
+  action sendMessage: bool = all {
+    not(a.quiet),
+    become(sendFrame(world)),
+  }
+
+  /// A `card` frame that answers a request. An answered request opens a card
+  /// that researches, which the sidecar now runs.
   action cardFrame(r: Request): bool = {
     val w = { ...world, e: { ...e, sidecarRequests: e.sidecarRequests.exclude(Set(r)) } }
     all {
       canCardFrame(world, r),
-      become(
+      settle(
         if (m.awaitedCards.indices().exists(i => m.awaitedCards[i] == r.id))
           note({ ...w,
-            m: { ...m, awaitedCards: m.awaitedCards.select(id => id != r.id) },
+            m: { ...m,
+              awaitedCards: m.awaitedCards.select(id => id != r.id),
+              researching: m.researching.union(Set(r.id)) },
+            e: { ...w.e, sidecarCards: w.e.sidecarCards.union(Set(r)) },
             a: { ...a,
               status: a.status.set(r.id, Answered),
-              cardsShown: a.cardsShown.set(r.id, a.cardsShown.get(r.id) + 1) } }, CardShown)
-        else note(w, CardRefused)),
+              cardsShown: a.cardsShown.set(r.id, a.cardsShown.get(r.id) + 1),
+              cardGen: a.cardGen.put(r.id, r.gen) } }, CardShown)
+        else note(w, CardRefused),
+        NoReason, r.gen != m.generation),
     }
   }
 
-  /// A `card` frame with no request: an automatic card from the current sidecar.
-  action autoCardFrame: bool = all {
-    not(a.quiet),
-    m.process != None,
-    become(
-      if (m.acceptsAutomaticCards)
-        note({ ...world, a: { ...a, autoOutside: if (a.recordingHasSession) a.autoOutside else a.autoOutside + 1 } },
-          AutoAccepted)
-      else note(world, AutoRefused)),
+  /// A `card` frame with no request: an automatic card from the current
+  /// sidecar. An accepted one researches.
+  action autoCardFrame: bool = {
+    val card = { gen: m.generation, id: a.nextAuto }
+    all {
+      not(a.quiet),
+      m.process != None,
+      become(
+        if (m.acceptsAutomaticCards)
+          note({ ...world,
+            m: { ...m, researching: m.researching.union(Set(card.id)) },
+            e: { ...e, sidecarCards: e.sidecarCards.union(Set(card)) },
+            a: { ...a,
+              autoOutside: if (a.recordingHasSession) a.autoOutside else a.autoOutside + 1,
+              cardGen: a.cardGen.put(card.id, card.gen),
+              nextAuto: a.nextAuto + 1 } },
+            AutoAccepted)
+        else note(world, AutoRefused)),
+    }
+  }
+
+  /// The terminal `card_update` of a card (done or failed). The card stops
+  /// researching, if it is still in the store and researches.
+  action cardEnds(r: Request): bool = {
+    val w = { ...world, e: { ...e, sidecarCards: e.sidecarCards.exclude(Set(r)) } }
+    all {
+      canCardEnd(world, r),
+      settle(
+        if (m.researching.contains(r.id))
+          note({ ...w, m: { ...m, researching: m.researching.exclude(Set(r.id)) } }, CardEnded)
+        else w,
+        NoReason, r.gen != m.generation),
+    }
   }
 
   /// `restartIfDown()`, from Resume.
-  action restartIfDown(ok: bool): bool = all {
-    not(a.quiet),
-    m.generation < MAX_GENERATION,
-    become(
-      if (m.process == None and m.lastSessionId)
-        note(restart({ ...world, m: { ...m, restartAttempts: 0 } }, ok), Resumed)
-      else world),
+  action restartIfDown(ok: bool): bool = {
+    val down = m.process == None and m.lastSessionId
+    all {
+      not(a.quiet),
+      m.generation < MAX_GENERATION,
+      settle(
+        if (down) note(restart({ ...world, m: { ...m, restartAttempts: 0 } }, ok), Resumed)
+        else world,
+        if (down) Resume else NoReason, false),
+    }
   }
 
   /// The user changes the authentication setting.
@@ -510,17 +796,54 @@ module SidecarSupervisor {
       terminations: e.terminations.union(Set(g)) } }),
   }
 
+  /// A process that runs stops reading its stdin, so it will ignore the
+  /// close (for example, its event loop hangs).
+  action processIgnoresClose(g: int): bool = all {
+    not(a.quiet),
+    e.alive.contains(g),
+    not(e.stdinClosed.contains(g)),
+    not(e.ignoresClose.contains(g)),
+    become(note({ ...world, e: { ...e, ignoresClose: e.ignoresClose.union(Set(g)) } }, IgnoredClose)),
+  }
+
+  /// A discarded process leaves after the close of its stdin (its `close`
+  /// handler), also after the quiet point.
+  action processLeaves(g: int): bool = all {
+    canLeave(world, g),
+    become(note({ ...world, e: { ...e,
+      alive: e.alive.exclude(Set(g)),
+      terminations: e.terminations.union(Set(g)) } }, DiscardedLeft)),
+  }
+
+  /// The exit timer of `discardProcess` fires: `if process.isRunning {
+  /// process.terminate() }`. It acts only on its own process.
+  action onExitTimer(g: int): bool = {
+    val w = { ...world, e: { ...e, exitTimers: e.exitTimers.exclude(Set(g)) } }
+    val terminated = { ...w, e: { ...w.e,
+      alive: w.e.alive.exclude(Set(g)),
+      terminations: w.e.terminations.union(Set(g)) } }
+    all {
+      canExitTimer(world, g),
+      settle(
+        if (e.alive.contains(g)) note(note(terminated, Terminated), if (a.quiet) QuietTerminated else Terminated)
+        else w,
+        NoReason, g != m.generation),
+    }
+  }
+
   /// `handleTermination(_:generation:)`. `healthy` says whether the run was
   /// longer than the healthy-run window.
   action onTermination(g: int, healthy: bool): bool = {
     val w = { ...world, e: { ...e, terminations: e.terminations.exclude(Set(g)) } }
-    val crashed = failAwaitedIf({ ...w, m: { ...m, process: None } }, USE_FAIL_ON_EXIT)
+    val failed = failAwaitedIf({ ...w, m: { ...m, process: None }, a: { ...a, crashHeld: true } }, USE_FAIL_ON_EXIT)
+    val crashed = failResearching(failed, ResearchFailedAtCrash)
     val budget = if (healthy) note({ ...crashed, m: { ...crashed.m, restartAttempts: 0 } }, HealthyReset) else crashed
     all {
       canTerminate(world, g),
-      become(
-        if (g == m.generation) note(scheduleRestart(budget), Crashed)
-        else note(w, StaleCallback)),
+      settle(
+        if (current(world, g)) note(scheduleRestart(budget), Crashed)
+        else note(w, StaleCallback),
+        if (current(world, g) and healthy) HealthyRun else NoReason, g != m.generation),
     }
   }
 
@@ -529,9 +852,10 @@ module SidecarSupervisor {
     val w = { ...world, e: { ...e, spawnFailures: e.spawnFailures.exclude(Set(g)) } }
     all {
       canSpawnFail(world, g),
-      become(
-        if (g == m.generation) scheduleRestart({ ...w, m: { ...w.m, process: None } })
-        else note(w, StaleCallback)),
+      settle(
+        if (current(world, g)) scheduleRestart({ ...w, m: { ...w.m, process: None }, a: { ...w.a, crashHeld: true } })
+        else note(w, StaleCallback),
+        NoReason, g != m.generation),
     }
   }
 
@@ -542,26 +866,46 @@ module SidecarSupervisor {
     val spawnOk = if (a.quiet) not(a.broken) else ok
     all {
       canBackoff(world, g),
-      become(
-        if (g == m.generation) note(restart(w, spawnOk), Restarted)
-        else note(w, StaleCallback)),
+      settle(
+        if (current(world, g)) note(restart(w, spawnOk), Restarted)
+        else note(w, StaleCallback),
+        NoReason, g != m.generation),
+    }
+  }
+
+  /// The task of a failed write: `guard self.generation == generation,
+  /// self.process != nil`, then the status says that the write failed. After
+  /// a crash, the process is gone, so the crash status stays (#150).
+  action onWriteFailure(g: int): bool = {
+    val w = { ...world, e: { ...e, writeFailures: e.writeFailures.exclude(Set(g)) } }
+    all {
+      canWriteFail(world, g),
+      settle(
+        if (not(current(world, g))) note(w, StaleCallback)
+        else if (m.process != None) note({ ...w, m: { ...w.m, status: WriteFailedStatus } }, WriteFailed)
+        else note(w, WriteFailureKept),
+        NoReason, g != m.generation),
     }
   }
 
   /// The quiet point: from here on the user and the outside world do
   /// nothing more (see the header). With `broken`, no spawn succeeds after
-  /// it. The events record what was under way, for the observations.
+  /// it. The fields record what was under way, for the bound and the
+  /// observations.
   action goQuiet(broken: bool): bool = {
-    val backlog = e.terminations.size() + e.spawnFailures.size() + e.backoffs.size()
     val x = { ...world, a: { ...a,
-      quiet: true, broken: broken, quietSteps: 0, waitingAtQuiet: waiting(world), backlog: backlog } }
+      quiet: true, broken: broken, quietSteps: 0,
+      waitingAtQuiet: waiting(world),
+      researchingAtQuiet: m.researching.exclude(a.leftAtStop),
+      discardedAtQuiet: discarded(world),
+      backlog: backlogOf(world) } }
     all {
       not(a.quiet),
       become(if (a.wanted and not(running(world)) and not(a.restartsSpent)) note(x, QuietDown) else x),
     }
   }
 
-  /// Time passes, after the quiet point, when no callback and no card can
+  /// Time passes, after the quiet point, when no reaction and no frame can
   /// come. A hang makes this the only step.
   action tick: bool = all {
     a.quiet,
@@ -576,12 +920,18 @@ module SidecarSupervisor {
     // Each callback picks from the generations whose callback can run, or
     // -1 (no action).
     nondet exiting = orNone(e.alive).oneOf()
+    nondet leaving = orNone(e.alive.filter(g => canLeave(world, g))).oneOf()
     nondet terminated = orNone(e.terminations.filter(g => canTerminate(world, g))).oneOf()
     nondet failedSpawn = orNone(e.spawnFailures.filter(g => canSpawnFail(world, g))).oneOf()
     nondet backoff = orNone(e.backoffs.filter(g => canBackoff(world, g))).oneOf()
+    nondet exitTimer = orNone(e.exitTimers.filter(g => canExitTimer(world, g))).oneOf()
+    nondet failedWrite = orNone(e.writeFailures.filter(g => canWriteFail(world, g))).oneOf()
     nondet req = (
       val answerable = e.sidecarRequests.filter(r => canCardFrame(world, r))
       if (answerable == Set()) Set({ gen: -1, id: -1 }) else answerable).oneOf()
+    nondet ended = (
+      val endable = e.sidecarCards.filter(r => canCardEnd(world, r))
+      if (endable == Set()) Set({ gen: -1, id: -1 }) else endable).oneOf()
     nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet broken = Set(true, false).oneOf()
     any {
@@ -592,14 +942,20 @@ module SidecarSupervisor {
       abandonAwaitedCards,
       stop,
       sendQuery,
+      sendMessage,
       cardFrame(req),
       autoCardFrame,
+      cardEnds(ended),
       restartIfDown(ok),
       changeAuth,
       processExits(exiting),
+      processIgnoresClose(exiting),
+      processLeaves(leaving),
       onTermination(terminated, healthy),
       onSpawnFailure(failedSpawn),
       onBackoff(backoff, ok),
+      onExitTimer(exitTimer),
+      onWriteFailure(failedWrite),
       all { quietPick == 1, goQuiet(broken) },
       tick,
     }
@@ -610,7 +966,8 @@ module SidecarSupervisor {
   def waitingIds: Set[int] = waiting(world)
 
   /// Representation: the process is the newest generation; a failure status
-  /// needs a missing process; the awaited ids are distinct and sent.
+  /// needs a missing process; the awaited ids are distinct and sent; a card
+  /// that researches runs on its sidecar, unless a stop left it.
   invariant managerConsistent: bool = and {
     match m.process {
       | Some(g) => g == m.generation
@@ -620,6 +977,8 @@ module SidecarSupervisor {
     m.awaitedCards.indices().forall(i => m.awaitedCards[i] < a.nextRequest
       and m.awaitedCards.indices().forall(j => i < j implies m.awaitedCards[i] < m.awaitedCards[j])),
     0 <= m.restartAttempts and m.restartAttempts <= MAX_RESTARTS,
+    m.researching.forall(c => a.leftAtStop.contains(c)
+      or e.sidecarCards.contains({ gen: a.cardGen.get(c), id: c })),
   }
 
   /// Refinement: `awaitedCards` holds exactly the waiting requests.
@@ -655,23 +1014,70 @@ module SidecarSupervisor {
   /// A running sidecar knows the live session: it got its `session_start`.
   invariant liveSessionReplayed: bool = (m.process != None and a.sessionLive) implies a.knowsSession
 
+  /// No session is replayed after it ends: a sidecar that runs while no
+  /// session is live knows no session.
+  invariant noSessionAfterItEnds: bool = (m.process != None and not(a.sessionLive)) implies not(a.knowsSession)
+
+  /// `#sidecar-auth-refresh`: a live sidecar runs with the authentication
+  /// setting of its session start, or of its latest restart, which reads the
+  /// setting again.
+  invariant liveSidecarUsesItsAuth: bool =
+    (a.sessionLive and m.process != None) implies m.spawnedAuth == a.expectedAuth
+
   /// At most one backoff timer can restart the sidecar: the others are stale.
   invariant oneLiveBackoff: bool = e.backoffs.filter(g => g == m.generation).size() <= 1
+
+  /// `#sidecar-auth-generation`: a callback of an old generation (a
+  /// termination handler, a spawn-failure task, a backoff timer, a
+  /// write-failure task, a frame, an exit timer) changes nothing in the
+  /// manager.
+  invariant staleCallbackChangesNothing: bool = a.staleCall implies m == a.before
+
+  /// No sidecar starts while the app wants none: none before the launch,
+  /// and none after a stop, also when a backoff timer of the stopped
+  /// sidecar fires.
+  invariant noSpawnAfterAStop: bool = and {
+    not(a.unwantedSpawn),
+    not(a.wanted) implies m.process == None,
+  }
+
+  /// No card researches on a sidecar that is gone (#49): each one runs on
+  /// the current process, unless a stop left it.
+  invariant noCardOnAGoneSidecar: bool =
+    m.researching.forall(c => a.leftAtStop.contains(c) or m.process == Some(a.cardGen.get(c)))
+
+  /// `#sidecar-crash`: the restart budget resets only for a reason: a
+  /// launch, a healthy run, a Resume, or a session start that replaces the
+  /// sidecar.
+  invariant budgetResetsForAReason: bool = not(a.unexplainedReset)
+
+  /// `#sidecar-crash` (#150): from a crash or a failed spawn until the next
+  /// spawn or a stop, a dropped message or a failed write does not replace
+  /// the crash status.
+  invariant crashStatusStays: bool = a.crashHeld implies m.status == CrashStatus
 
   /// No automatic card enters a recording that has no session.
   invariant noAutomaticCardOutsideASession: bool = a.autoOutside == 0
 
   /// The liveness invariants hold from SETTLE_STEPS steps after the quiet
-  /// point, plus one step for each callback that waited at it.
+  /// point, plus the backlog at it.
   def settleDue: bool = a.quiet and a.quietSteps >= SETTLE_STEPS + a.backlog
 
   /// `#lost-requests-fail`, `#close-awaited-cards`: each request that waited
   /// at the quiet point got its card, or a failed card.
   invariant requestsSettleInTime: bool = settleDue implies waitingIds == Set()
 
-  /// `#sidecar-crash`: no callback waits, and a sidecar runs, or its restart
-  /// budget is spent, or the app wants no sidecar.
+  /// `#sidecar-crash`: no callback and no exit timer waits, and a sidecar
+  /// runs, or its restart budget is spent, or the app wants no sidecar.
   invariant supervisorSettlesInTime: bool = settleDue implies supervisorSettled(world)
+
+  /// The stop contract: no discarded process runs. Each one left after the
+  /// close of its stdin, or the exit timer terminated it.
+  invariant discardedLeaveInTime: bool = settleDue implies discarded(world) == Set()
+
+  /// `#sidecar-crash`: no card researches, other than the ones that a stop
+  /// left. The running sidecar ended each card, or a crash failed it.
+  invariant cardsSettleInTime: bool = settleDue implies m.researching.subseteq(a.leftAtStop)
 
   // ---------------------------------------------------------------- observations
 
@@ -696,6 +1102,38 @@ module SidecarSupervisor {
   observation autoRefused: bool = saw(AutoRefused)
   observation sessionReplayedAfterCrash: bool = saw(Restarted) and a.sessionLive and a.knowsSession
   observation stopped: bool = saw(Stopped)
+  /// The `session_end` reached a running sidecar.
+  observation sessionEndSent: bool = saw(SessionEndSent)
+  /// A restart in a live session took the new authentication setting.
+  observation authAtRestart: bool = saw(AuthAtRestart)
+  /// A session start that replaced the sidecar reset a restart budget that was in use.
+  observation budgetResetByReplacement: bool = a.resets.contains(Replacement)
+  /// A Resume reset a restart budget that was in use.
+  observation budgetResetByResume: bool = a.resets.contains(Resume)
+  /// A discarded process left after the close of its stdin.
+  observation discardedLeft: bool = saw(DiscardedLeft)
+  /// A process stopped reading its stdin.
+  observation closeIgnored: bool = saw(IgnoredClose)
+  /// The exit timer terminated a discarded process that still ran.
+  observation backstopTerminated: bool = saw(Terminated)
+  /// A message was dropped, and the status says so.
+  observation messageDropped: bool = saw(Dropped)
+  /// A message was dropped after a crash, and the crash status stayed.
+  observation dropKeptCrashStatus: bool = saw(DropKeptCrash)
+  /// A write failed, and the status says so.
+  observation writeFailed: bool = saw(WriteFailed)
+  /// A write failed after a crash, and the crash status stayed.
+  observation writeFailureKeptCrashStatus: bool = saw(WriteFailureKept)
+  /// A card ended with its terminal frame.
+  observation cardEnded: bool = saw(CardEnded)
+  /// A crash failed the cards that researched.
+  observation researchFailedAtCrash: bool = saw(ResearchFailedAtCrash)
+  /// A session start that replaced the sidecar failed the cards that researched.
+  observation researchFailedAtReplacement: bool = saw(ResearchFailedAtReplacement)
+  /// Stop and Close cancelled the cards that researched.
+  observation cardsCancelled: bool = saw(CardsCancelled)
+  /// A stop left cards that researched.
+  observation cardLeftAtStop: bool = saw(CardLeftAtStop)
 }
 
 /// The instance that `quint run` uses for the safety invariants. It never
@@ -704,7 +1142,8 @@ module SidecarSupervisorSmall {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).*
 }
 
@@ -714,7 +1153,8 @@ module SidecarSupervisorLive {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 
   /// A request that waited at the quiet point got its card from the running sidecar.
@@ -731,6 +1171,14 @@ module SidecarSupervisorLive {
   observation boundReached: bool = settleDue and (a.waitingAtQuiet != Set() or saw(QuietDown))
   /// Time passed after the quiet point: nothing could run.
   observation ticked: bool = saw(Ticked)
+  /// A discarded process that ran at the quiet point is gone.
+  observation quietDiscardedGone: bool =
+    a.quiet and a.discardedAtQuiet != Set() and a.discardedAtQuiet.forall(g => not(e.alive.contains(g)))
+  /// The exit timer terminated a discarded process after the quiet point.
+  observation quietBackstopTerminated: bool = saw(QuietTerminated)
+  /// The cards that researched at the quiet point settled.
+  observation quietCardsSettled: bool =
+    a.quiet and a.researchingAtQuiet != Set() and m.researching.subseteq(a.leftAtStop)
 }
 
 /// Counterexample demo: a crash does not fail the awaited requests.
@@ -738,7 +1186,8 @@ module SidecarSupervisorNoFailOnExit {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = false, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -747,7 +1196,8 @@ module SidecarSupervisorNoFailOnDiscard {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = false, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -756,7 +1206,8 @@ module SidecarSupervisorNoFailUnsent {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = false,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -765,7 +1216,8 @@ module SidecarSupervisorNoSpawnRetry {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = false, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = false, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -774,7 +1226,8 @@ module SidecarSupervisorNoBackoff {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = false, USE_BUDGET = true, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = false, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -784,7 +1237,42 @@ module SidecarSupervisorNoBudget {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = false, SIDECAR_ANSWERS = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = false,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    QUIET_ODDS = 2, SETTLE_STEPS = 5).*
+}
+
+/// Counterexample demo: the callbacks have no generation check. A
+/// termination handler of a replaced sidecar clears the new one, and a
+/// backoff timer of a stopped sidecar starts a sidecar after the stop.
+module SidecarSupervisorNoGeneration {
+  import SidecarSupervisor(
+    MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
+    USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = false, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 5).*
+}
+
+/// Counterexample demo: `discardProcess` starts no exit timer. A discarded
+/// sidecar that ignores the close of its stdin runs for ever.
+module SidecarSupervisorNoExitBackstop {
+  import SidecarSupervisor(
+    MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
+    USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = false, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    QUIET_ODDS = 2, SETTLE_STEPS = 5).*
+}
+
+/// Counterexample demo: a crash or a replacement does not fail the cards
+/// that research (the code before #49). Such a card researches for ever.
+module SidecarSupervisorNoFailResearching {
+  import SidecarSupervisor(
+    MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
+    USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = false, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -794,6 +1282,7 @@ module SidecarSupervisorSilent {
   import SidecarSupervisor(
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
-    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true, SIDECAR_ANSWERS = false,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = false,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }

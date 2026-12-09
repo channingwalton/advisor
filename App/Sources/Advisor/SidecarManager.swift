@@ -33,6 +33,11 @@ struct Card: Identifiable, Equatable {
     /// “Cedar”"), from the sidecar's `activity`. Each update replaces it; nil once
     /// the research ends. Shown on the card only, never saved.
     var activity: String?
+    /// True from Stop and Close (`cancel()`) until the sidecar's terminal
+    /// frame (its `cancelled`, or an answer). A `pending` or `streaming` frame
+    /// that was on its way meanwhile does not show the card as researching
+    /// again. App-only, never saved.
+    private(set) var cancelledLocally = false
 
     /// Maps the streaming `state` onto the spec's research lifecycle: a card is
     /// "researching" (spinner) until its first terminal state.
@@ -62,6 +67,12 @@ struct Card: Identifiable, Equatable {
 
     /// Apply a sidecar `card_update`'s body, state and activity.
     mutating func apply(body newBody: String?, state: String?, activity newActivity: String? = nil) {
+        if cancelledLocally {
+            // A frame of the run that Stop and Close cancelled (CardFrames.qnt,
+            // `localCancelStands`). The terminal frame ends the wait.
+            guard state == "done" || state == "failed" || state == "cancelled" else { return }
+            cancelledLocally = false
+        }
         if let newBody { body = newBody }
         // Set after the state below, so a card that has stopped researching drops it.
         defer { activity = isResearching ? newActivity : nil }
@@ -104,8 +115,10 @@ struct Card: Identifiable, Equatable {
     }
 
     /// Cancelled from the app (Stop and Close), before the sidecar confirms.
+    /// Until the sidecar's terminal frame, a stream frame changes nothing.
     mutating func cancel() {
         apply(body: nil, state: "cancelled")
+        cancelledLocally = true
     }
 }
 

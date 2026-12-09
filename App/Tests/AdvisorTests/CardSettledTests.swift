@@ -166,6 +166,58 @@ private let followUp = SessionMarkdown.replyBody(base: "Our migration.", questio
     #expect(card.body == "Our migration.")
 }
 
+/// A stream frame on its way at Stop and Close does not show the card as
+/// researching again: it waits for the sidecar's terminal frame (CardFrames.qnt,
+/// `localCancelStands`).
+@Test func req_close_cancel_stands() {
+    var card = Card(id: "c1", created: t0, kind: "answer", title: "Cedar", body: "…", state: "pending")
+    card.apply(body: "Cedar is", state: "streaming")
+    card.cancel()
+    card.apply(body: "Cedar is our", state: "streaming")
+    card.apply(body: "…", state: "pending", activity: "Reading example.com")
+
+    #expect(card.state == "cancelled")
+    #expect(!card.isResearching)
+    #expect(card.body == "Cedar is")
+    #expect(card.activity == nil)
+
+    card.apply(body: "cancelled", state: "cancelled")
+    #expect(card.state == "cancelled")
+}
+
+/// The same for a follow-up that Stop and Close cuts off: the answer stands.
+@Test func aStreamFrameAfterStopAndCloseKeepsTheAnswer() {
+    var card = doneCard(body: "Our migration.")
+    card.replying = true
+    card.apply(body: followUp, state: "streaming")
+    card.cancel()
+    card.apply(body: followUp + " Priya", state: "streaming")
+
+    #expect(card.state == "done")
+    #expect(card.body == "Our migration.")
+    #expect(note([card]).contains("> Our migration."))
+}
+
+/// An answer that comes after Stop and Close is still kept, and the sidecar's
+/// terminal frame ends the wait: the card then takes a new run's frames.
+@Test func aTerminalFrameAfterStopAndCloseEndsTheWait() {
+    var answered = Card(id: "c1", created: t0, kind: "answer", title: "Cedar", body: "…", state: "pending")
+    answered.cancel()
+    answered.apply(body: "Cedar is a migration.", state: "done")
+    #expect(answered.state == "done")
+    #expect(answered.body == "Cedar is a migration.")
+
+    var summary = doneCard(kind: "summary", body: "We agreed on Cedar.")
+    summary.apply(body: "…", state: "pending")
+    summary.cancel()
+    summary.apply(body: "cancelled", state: "cancelled")
+    summary.apply(body: "…", state: "pending")  // Summarise again
+    #expect(summary.state == "pending")
+    summary.apply(body: "We agreed on Birch.", state: "streaming")
+    #expect(summary.state == "streaming")
+    #expect(summary.body == "We agreed on Birch.")
+}
+
 @Test func aFollowUpCutOffByASidecarCrashKeepsTheAnswer() {
     // A crash fails in-flight cards with no body of its own (issue #49).
     var card = doneCard(body: "Our migration.")

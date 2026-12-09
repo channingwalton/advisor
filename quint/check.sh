@@ -1,218 +1,227 @@
 #!/usr/bin/env bash
-# Checks every Quint spec in this folder:
-#   1. typecheck every spec and test file;
-#   2. run the scenario tests (`quint test`) of every test module;
-#   3. simulate each instance (`quint run`). Quint checks every `invariant`
-#      definition of the instance after every step, and counts the runs that
-#      reach each `observation` definition. The script fails when no invariant
-#      is checked, when no observation is counted, or when an observation is
-#      reached in 0 runs, when an observation holds at init, or when a
-#      run stops before STEPS. A model with a terminal state idles there;
-#   4. simulate each counterexample instance with the invariants that it must
-#      break, and fail when it finds no violation.
+# Typechecks, tests and simulates every Quint spec in this folder.
 #
-# Environment:
-#   STEPS    the length of each run (default 30)
-#   SAMPLES  the number of runs for each instance (default 10000)
-#   SEED     the random seed (default 1, so that the result does not change
-#            from one run to the next); SEED=random takes a new seed each time
-#   VERBOSE  1 prints the observation counts
+# 1. Typecheck every .qnt file.
+# 2. Run `quint test` on each module of each *_test.qnt file.
+# 3. Simulate each instance in INSTANCES. `quint run` checks every `invariant`
+#    definition after every step, and counts the traces that reach each
+#    `observation` definition. The run fails when Quint finds a violation,
+#    when no invariant is checked, when no observation is counted, when an
+#    observation is reached in 0 traces, when the observations are too rare
+#    for the miss chance (another seed could miss one), or when a trace
+#    ends before SIMULATION_STEPS steps (a deadlock). A model that
+#    legitimately ends keeps running a no-op action guarded by its terminal
+#    state. A run of state 0 fails when an observation holds there: it would
+#    be reached in every trace, so it shows no branch. `quint run` exits with
+#    0 for most of these failures, so the script reads its output.
+# 4. Simulate each instance in COUNTEREXAMPLES with only the named invariants.
+#    The run fails when the output has no `[violation]` line. A non-zero exit
+#    is not enough: a wrong invariant or module name also exits with 1.
+#
+# Every spec file (a .qnt file that is not a *_test.qnt file) needs at least
+# one entry in INSTANCES.
+#
+# settings.sh holds the miss chance, the seed, and the number and length of
+# the runs. When QUINT_REPORT names a folder, the script keeps the output of
+# each Quint run there, for report.mjs.
 #
 # `mise run quint-check` runs this script. See README.md.
 set -euo pipefail
 cd "$(dirname "$0")"
+# shellcheck source=settings.sh
+source settings.sh
 
-STEPS=${STEPS:-30}
-SAMPLES=${SAMPLES:-10000}
-SEED=${SEED:-1}
-VERBOSE=${VERBOSE:-0}
+# The instances to simulate, as FILE:MODULE. Each spec declares its
+# invariants and observations. An observation that only one instance reaches
+# is declared in the module of that instance.
+INSTANCES=(
+  AsyncQueue.qnt:AsyncQueueSmall
+  Transcript.qnt:TranscriptSmall
+  LanePool.qnt:LanePoolSmall
+  QueryLanes.qnt:QueryLanesSmall
+  ClassifierSession.qnt:ClassifierSessionSmall
+  AutoPipeline.qnt:AutoPipelineLocked
+  AutoPipeline.qnt:AutoPipelineReplay
+  AgentSession.qnt:AgentSessionSmall
+  AgentSession.qnt:AgentSessionWarmUpCli
+  CodexSession.qnt:CodexSessionLocked
+  CardFrames.qnt:CardFramesSmall
+  CardFrames.qnt:CardFramesLive
+  WriteDebounce.qnt:WriteDebounceSmall
+  RestartBudget.qnt:RestartBudgetSmall
+  StallDetector.qnt:StallDetectorSmall
+  StallDetector.qnt:StallDetectorReplay
+  MainThreadWatchdog.qnt:MainThreadWatchdogLocked
+  DocumentRequestHandlers.qnt:DocumentRequestHandlersSmall
+  SidecarSupervisor.qnt:SidecarSupervisorSmall
+  SidecarSupervisor.qnt:SidecarSupervisorLive
+  RecorderLifecycle.qnt:RecorderLifecycleGuarded
+  RecordingClose.qnt:RecordingCloseGuarded
+  RecordingClose.qnt:RecordingCloseReplay
+  RecordingClose.qnt:RecordingCloseLive
+  RecordingControl.qnt:RecordingControlGuarded
+  SessionWriter.qnt:SessionWriterGuarded
+  TranscriptAutoScroll.qnt:TranscriptAutoScrollSmall
+  SessionFolderWatch.qnt:SessionFolderWatchGuarded
+  OneShotLanes.qnt:OneShotLanesSmall
+  OneShotLanes.qnt:OneShotLanesLive
+)
 
-seed_args=()
-if [ "$SEED" != "random" ]; then seed_args=(--seed="$SEED"); fi
+# The instances that must break invariants, as FILE:MODULE:INVARIANT[,INVARIANT...].
+# The run checks only the invariants that are named.
+# shellcheck disable=SC2054 # the commas separate the invariants of one entry
+COUNTEREXAMPLES=(
+  AutoPipeline.qnt:AutoPipelineUnlocked:noDoubleJudge,linesAccounted,currentPassAtCursor
+  ClassifierSession.qnt:ClassifierSessionLostColdTurn:knownContextIsHeld
+  MainThreadWatchdog.qnt:MainThreadWatchdogUnlocked:pendingIsTheWaitingBlock,reportedIsTheBlockReport,noFalseStall
+  RecorderLifecycle.qnt:RecorderLifecycleUnguarded:samplesNeedSinks,stoppedIsSilent,listeningIsLive
+  CodexSession.qnt:CodexSessionUnlocked:atMostOneRunning
+  AgentSession.qnt:AgentSessionWarmUp:noLostResult
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:requestsSettleInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailOnDiscard:requestsSettleInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:requestsSettleInTime
+  SidecarSupervisor.qnt:SidecarSupervisorSilent:requestsSettleInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoSpawnRetry:supervisorSettlesInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoBackoff:supervisorSettlesInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoBudget:supervisorSettlesInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:staleCallbackChangesNothing,noSpawnAfterAStop
+  SidecarSupervisor.qnt:SidecarSupervisorNoExitBackstop:discardedLeaveInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailResearching:noCardOnAGoneSidecar,cardsSettleInTime
+  RecordingClose.qnt:RecordingCloseUncancelled:endOnlyOwnNote,endedOnce
+  RecordingClose.qnt:RecordingCloseNoGeneration:storeHoldsCurrentLines,notesHoldOwnLines
+  RecordingClose.qnt:RecordingCloseUnreleased:noSilentLoss
+  RecordingClose.qnt:RecordingCloseUnshared:endedOnce,endOnlyOwnNote
+  RecordingClose.qnt:RecordingCloseNoDeadline:closeEndsInTime,windowSetsUpInTime
+  RecordingClose.qnt:RecordingCloseNoDeadlines:quitExitsInTime
+  RecordingClose.qnt:RecordingCloseNoBackstop:closeEndsInTime
+  RecordingClose.qnt:RecordingCloseLongEcho:echoLandsBeforeDeadline,closeKeepsEchoFinals
+  RecordingControl.qnt:RecordingControlNoStartId:startingAgrees
+  RecordingControl.qnt:RecordingControlLateShift:timerAgrees
+  SessionWriter.qnt:SessionWriterUnchecked:writerHoldsIntent
+  SessionWriter.qnt:SessionWriterNoRefresh:browserAgrees
+  SessionWriter.qnt:SessionWriterRenameNoRefresh:browserAgrees
+  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoClampCheck:followAgrees,layoutKeepsFollow
+  SessionFolderWatch.qnt:SessionFolderWatchUndeferred:noStopInsideCallback
+  CardFrames.qnt:CardFramesNoTimeout:runsEndInTime,cardsSettleInTime
+  CardFrames.qnt:CardFramesNoFailedFrame:cardsSettleInTime
+  CardFrames.qnt:CardFramesNoThrottleCancel:cardsSettleInTime
+  CardFrames.qnt:CardFramesNoCancelFrame:cardsSettleInTime
+  CardFrames.qnt:CardFramesNoCleanup:runsEndInTime
+  CardFrames.qnt:CardFramesNoInterrupt:stoppedRunsEndInTime
+  CardFrames.qnt:CardFramesStreamAfterCancel:localCancelStands
+  OneShotLanes.qnt:OneShotLanesUnregistered:noFrameAfterCancel
+  OneShotLanes.qnt:OneShotLanesNoCleanup:cancelledBounded,endedRunAnswered
+  OneShotLanes.qnt:OneShotLanesUnguardedLane:everyRequestAnswered,fieldsAgree
+  OneShotLanes.qnt:OneShotLanesNoTimeout:requestsSettleInTime
+  OneShotLanes.qnt:OneShotLanesNoSlotRelease:requestsSettleInTime
+)
 
 fail() {
-  echo "FAIL: $*" >&2
+  echo "FAIL: $*"
   exit 1
 }
 
-# ---------------------------------------------------------------------------
-# The instances to simulate: FILE MODULE. Each spec declares its invariants and
-# observations. An observation that only one instance reaches is declared in
-# the module of that instance.
-SIMULATE=(
-  "AsyncQueue.qnt AsyncQueueSmall"
-  "Transcript.qnt TranscriptSmall"
-  "LanePool.qnt LanePoolSmall"
-  "QueryLanes.qnt QueryLanesSmall"
-  "ClassifierSession.qnt ClassifierSessionSmall"
-  "AutoPipeline.qnt AutoPipelineLocked"
-  "AutoPipeline.qnt AutoPipelineReplay"
-  "AgentSession.qnt AgentSessionSmall"
-  "AgentSession.qnt AgentSessionWarmUpCli"
-  "CodexSession.qnt CodexSessionLocked"
-  "CardFrames.qnt CardFramesSmall"
-  "CardFrames.qnt CardFramesLive"
-  "WriteDebounce.qnt WriteDebounceSmall"
-  "RestartBudget.qnt RestartBudgetSmall"
-  "StallDetector.qnt StallDetectorSmall"
-  "StallDetector.qnt StallDetectorReplay"
-  "MainThreadWatchdog.qnt MainThreadWatchdogLocked"
-  "DocumentRequestHandlers.qnt DocumentRequestHandlersSmall"
-  "SidecarSupervisor.qnt SidecarSupervisorSmall"
-  "SidecarSupervisor.qnt SidecarSupervisorLive"
-  "RecorderLifecycle.qnt RecorderLifecycleGuarded"
-  "RecordingClose.qnt RecordingCloseGuarded"
-  "RecordingClose.qnt RecordingCloseReplay"
-  "RecordingClose.qnt RecordingCloseLive"
-  "RecordingControl.qnt RecordingControlGuarded"
-  "SessionWriter.qnt SessionWriterGuarded"
-  "TranscriptAutoScroll.qnt TranscriptAutoScrollSmall"
-  "SessionFolderWatch.qnt SessionFolderWatchGuarded"
-  "OneShotLanes.qnt OneShotLanesSmall"
-  "OneShotLanes.qnt OneShotLanesLive"
-)
-
-# The counterexample instances, which must find a violation: FILE MODULE | INVARIANTS.
-# The run checks only the invariants that are named.
-VIOLATE=(
-  "AutoPipeline.qnt AutoPipelineUnlocked
-   | noDoubleJudge linesAccounted currentPassAtCursor"
-  "ClassifierSession.qnt ClassifierSessionLostColdTurn
-   | knownContextIsHeld"
-  "MainThreadWatchdog.qnt MainThreadWatchdogUnlocked
-   | pendingIsTheWaitingBlock reportedIsTheBlockReport noFalseStall"
-  "RecorderLifecycle.qnt RecorderLifecycleUnguarded
-   | samplesNeedSinks stoppedIsSilent listeningIsLive"
-  "CodexSession.qnt CodexSessionUnlocked
-   | atMostOneRunning"
-  "AgentSession.qnt AgentSessionWarmUp
-   | noLostResult"
-  "SidecarSupervisor.qnt SidecarSupervisorNoFailOnExit
-   | requestsSettleInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorNoFailOnDiscard
-   | requestsSettleInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorNoFailUnsent
-   | requestsSettleInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorSilent
-   | requestsSettleInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorNoSpawnRetry
-   | supervisorSettlesInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorNoBackoff
-   | supervisorSettlesInTime"
-  "SidecarSupervisor.qnt SidecarSupervisorNoBudget
-   | supervisorSettlesInTime"
-  "RecordingClose.qnt RecordingCloseUncancelled
-   | endOnlyOwnNote endedOnce"
-  "RecordingClose.qnt RecordingCloseNoGeneration
-   | storeHoldsCurrentLines notesHoldOwnLines"
-  "RecordingClose.qnt RecordingCloseUnreleased
-   | noSilentLoss"
-  "RecordingClose.qnt RecordingCloseUnshared
-   | endedOnce endOnlyOwnNote"
-  "RecordingClose.qnt RecordingCloseNoDeadline
-   | closeEndsInTime windowSetsUpInTime"
-  "RecordingClose.qnt RecordingCloseNoDeadlines
-   | quitExitsInTime"
-  "RecordingClose.qnt RecordingCloseNoBackstop
-   | closeEndsInTime"
-  "RecordingControl.qnt RecordingControlNoStartId
-   | startingAgrees"
-  "RecordingControl.qnt RecordingControlLateShift
-   | timerAgrees"
-  "SessionWriter.qnt SessionWriterUnchecked
-   | writerHoldsIntent"
-  "SessionWriter.qnt SessionWriterNoRefresh
-   | browserAgrees"
-  "SessionWriter.qnt SessionWriterRenameNoRefresh
-   | browserAgrees"
-  "TranscriptAutoScroll.qnt TranscriptAutoScrollNoClampCheck
-   | followAgrees layoutKeepsFollow"
-  "SessionFolderWatch.qnt SessionFolderWatchUndeferred
-   | noStopInsideCallback"
-  "CardFrames.qnt CardFramesNoTimeout
-   | runsEndInTime cardsSettleInTime"
-  "CardFrames.qnt CardFramesNoFailedFrame
-   | cardsSettleInTime"
-  "CardFrames.qnt CardFramesNoThrottleCancel
-   | cardsSettleInTime"
-  "CardFrames.qnt CardFramesNoCancelFrame
-   | cardsSettleInTime"
-  "CardFrames.qnt CardFramesNoCleanup
-   | runsEndInTime"
-  "OneShotLanes.qnt OneShotLanesUnregistered
-   | noFrameAfterCancel"
-  "OneShotLanes.qnt OneShotLanesNoCleanup
-   | cancelledBounded endedRunAnswered"
-  "OneShotLanes.qnt OneShotLanesUnguardedLane
-   | everyRequestAnswered fieldsAgree"
-  "OneShotLanes.qnt OneShotLanesNoTimeout
-   | requestsSettleInTime"
-  "OneShotLanes.qnt OneShotLanesNoSlotRelease
-   | requestsSettleInTime"
-)
-
-# ---------------------------------------------------------------------------
-echo "== typecheck"
-for f in *.qnt; do
-  quint typecheck "$f" >/dev/null || fail "typecheck $f"
-  if [[ $f != *_test.qnt ]]; then
-    found=false
-    for entry in "${SIMULATE[@]}"; do
-      if [[ ${entry%% *} == "$f" ]]; then found=true; break; fi
-    done
-    $found || fail "$f: no simulation instance registered"
+# keep NAME: when QUINT_REPORT names a folder, keep the input there as NAME,
+# for report.mjs.
+keep() {
+  if [[ -n ${QUINT_REPORT-} ]]; then
+    mkdir -p "$QUINT_REPORT"
+    cat >"$QUINT_REPORT/$1"
+  else
+    cat >/dev/null
   fi
+}
+
+if [[ -n ${QUINT_REPORT-} ]]; then rm -f "$QUINT_REPORT"/{test,simulate,counterexample}.*.txt; fi
+
+specs=()
+tests=()
+for f in *.qnt; do
+  case $f in
+  *_test.qnt) tests+=("$f") ;;
+  *) specs+=("$f") ;;
+  esac
 done
 
-echo "== scenario tests"
-for f in *_test.qnt; do
-  for m in $(grep -E '^module ' "$f" | awk '{print $2}'); do
-    out=$(quint test "$f" --main="$m" 2>&1) || { echo "$out" >&2; fail "quint test $f --main=$m"; }
-    echo "  $m: $(echo "$out" | grep -E '[0-9]+ passing' | sed 's/^ *//')"
+for f in ${specs[@]+"${specs[@]}"} ${tests[@]+"${tests[@]}"}; do
+  echo "== typecheck $f"
+  quint typecheck "$f"
+done
+
+for f in ${specs[@]+"${specs[@]}"}; do
+  found=false
+  for i in ${INSTANCES[@]+"${INSTANCES[@]}"}; do
+    if [[ ${i%%:*} == "$f" ]]; then found=true; fi
+  done
+  if ! $found; then fail "$f has no entry in INSTANCES"; fi
+done
+
+for f in ${tests[@]+"${tests[@]}"}; do
+  # shellcheck disable=SC2013 # a module name is one word
+  for m in $(sed -n 's/^[[:space:]]*module[[:space:]]\{1,\}\([A-Za-z0-9_]\{1,\}\).*/\1/p' "$f"); do
+    echo "== test $f $m"
+    if ! output=$(quint test "$f" --main="$m" --seed="$SEED" --max-samples="$SIMULATION_SAMPLES" 2>&1); then
+      echo "$output"
+      fail "$f: quint test of $m failed"
+    fi
+    echo "$output"
+    printf '# test %s %s\n%s\n' "$f" "$m" "$output" | keep "test.$m.txt"
   done
 done
 
-echo "== simulation (STEPS=$STEPS SAMPLES=$SAMPLES SEED=$SEED)"
-for entry in "${SIMULATE[@]}"; do
-  read -r file module <<<"$entry"
-  out=$(quint run "$file" --main="$module" --max-steps="$STEPS" --max-samples="$SAMPLES" "${seed_args[@]}" 2>&1) || {
-    echo "$out" >&2
-    fail "$module: an invariant failed, or quint stopped with an error"
-  }
-  # A line reads: "Checked invariants: <name>, <name>, ..."
-  checked=$(echo "$out" | sed -n 's/^Checked invariants: //p')
-  [ -n "$checked" ] || { echo "$out" >&2; fail "$module: no invariant was checked"; }
-  # A line reads: "<name> was observed in <count> trace(s) out of <total> explored (<percent>)"
-  counts=$(echo "$out" | grep -E '^[A-Za-z_][A-Za-z0-9_]* was observed in [0-9]+ trace' || true)
-  [ -n "$counts" ] || { echo "$out" >&2; fail "$module: no observation was counted"; }
-  unreached=$(echo "$counts" | awk '$5 == 0 { printf " %s", $1 }')
-  [ -z "$unreached" ] || fail "$module: observations reached in 0 runs:$unreached"
-  min=$(sed -n 's/^Trace length statistics:.*min=\([0-9][0-9]*\).*/\1/p' <<<"$out")
-  [[ $min == "$((STEPS + 1))" ]] || fail "$module: shortest run has ${min:-an unknown number of} states, expected $((STEPS + 1))"
-  initial=$(quint run "$file" --main="$module" --max-steps=0 --max-samples=100 "${seed_args[@]}" 2>&1) || {
-    echo "$initial" >&2
-    fail "$module: initial state check failed"
-  }
-  observedAtInit=$(awk '$2 == "was" && $3 == "observed" && $4 == "in" && $5 > 0 { printf " %s", $1 }' <<<"$initial")
-  [[ -z $observedAtInit ]] || fail "$module: observations true in state 0:$observedAtInit"
-  if [ "$VERBOSE" = 1 ]; then echo "$counts" | sed 's/^/    /'; fi
-  n_invariants=$(echo "$checked" | tr ',' '\n' | wc -l | tr -d ' ')
-  n_observations=$(echo "$counts" | wc -l | tr -d ' ')
-  echo "  $module: $n_invariants invariants hold, $n_observations observations reached"
-done
-
-echo "== counterexample instances"
-for entry in "${VIOLATE[@]}"; do
-  entry=$(echo "$entry" | tr '\n' ' ' | tr -s ' ')
-  IFS='|' read -r head invariants <<<"$entry"
-  read -r file module <<<"$head"
-  read -r -a invariants <<<"$invariants"
-  if out=$(quint run "$file" --main="$module" --max-steps="$STEPS" --max-samples="$SAMPLES" "${seed_args[@]}" \
-    --invariants "${invariants[@]}" 2>&1); then
-    fail "$module: expected a violation, found none"
+# simulate FILE MODULE
+simulate() {
+  local file=$1 main=$2 output min counts line
+  echo "== simulate $main"
+  if ! output=$(quint run "$file" --main="$main" --seed="$SEED" --max-steps="$SIMULATION_STEPS" --max-samples="$SIMULATION_SAMPLES" 2>&1); then
+    echo "$output"
+    fail "$main: quint run failed"
   fi
-  grep -q '^\[violation\]' <<<"$out" || { echo "$out" >&2; fail "$module: quint stopped with an error, not a violation"; }
-  echo "  $module: violation found, as expected"
+  grep -E '^\[ok\]|^Checked invariants|^Trace length|observed in' <<<"$output" || true
+  if ! grep -q '^Checked invariants:' <<<"$output"; then fail "$main: no invariant was checked"; fi
+  if ! grep -q 'was observed in' <<<"$output"; then fail "$main: no observation was counted"; fi
+  if grep -q 'observed in 0 trace' <<<"$output"; then fail "$main: an observation was not reached"; fi
+  counts=$(awk '$2 == "was" && $3 == "observed" && $4 == "in" && $5 ~ /^[0-9]+$/ { print $1, $5 }' <<<"$output")
+  if ! line=$(bash miss-chance.sh "$SIMULATION_SAMPLES" "$SIMULATION_SAMPLES" <<<"$counts"); then
+    fail "$main: an observation is too rare for the miss chance: $line. Raise SIMULATION_SAMPLES, or the weight of its branch."
+  fi
+  echo "$line"
+  printf '# simulate %s %s %s %s %s\n%s\n' "$file" "$main" "$SIMULATION_SAMPLES" "$SIMULATION_STEPS" "$SEED" "$output" | keep "simulate.$main.txt"
+  min=$(sed -n 's/^Trace length statistics:.*min=\([0-9]\{1,\}\).*/\1/p' <<<"$output")
+  if [[ -z $min || $min -ne $((SIMULATION_STEPS + 1)) ]]; then
+    fail "$main: a trace has ${min:-an unknown number of} states, not $((SIMULATION_STEPS + 1)). A step is disabled (a deadlock)."
+  fi
+  if ! output=$(quint run "$file" --main="$main" --seed="$SEED" --max-steps=0 --max-samples=100 2>&1); then
+    echo "$output"
+    fail "$main: quint run of state 0 failed"
+  fi
+  if grep -E 'was observed in [1-9]' <<<"$output"; then
+    fail "$main: an observation holds in state 0. Make it false in state 0."
+  fi
+}
+
+# counterexample FILE MODULE INVARIANTS (comma-separated)
+counterexample() {
+  local file=$1 main=$2 invariants=$3 output
+  echo "== simulate $main (expect a violation of $invariants)"
+  # shellcheck disable=SC2086 # split the invariant names into arguments
+  output=$(quint run "$file" --main="$main" --seed="$SEED" --max-steps="$SIMULATION_STEPS" --max-samples="$SIMULATION_SAMPLES" \
+    --invariants ${invariants//,/ } 2>&1) || true
+  if ! grep -q '^\[violation\]' <<<"$output"; then
+    echo "$output"
+    fail "$main: expected a violation of $invariants, but found none"
+  fi
+  echo "[ok] Violation found, as expected."
+  printf '# counterexample %s %s %s\n%s\n' "$file" "$main" "$invariants" "$output" | keep "counterexample.$main.${invariants//,/-}.txt"
+}
+
+for i in ${INSTANCES[@]+"${INSTANCES[@]}"}; do
+  simulate "${i%%:*}" "${i#*:}"
 done
 
-echo "OK: every Quint check passed"
+for c in ${COUNTEREXAMPLES[@]+"${COUNTEREXAMPLES[@]}"}; do
+  IFS=: read -r file main invariants <<<"$c"
+  counterexample "$file" "$main" "$invariants"
+done
+
+echo "All Quint checks passed."

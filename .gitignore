@@ -20,3 +20,6 @@ docs/demo/out/
 # before the tests (quint/README.md)
 sidecar/test/traces/
 App/Tests/Traces/
+
+# Quint report: mise run quint-report writes it (quint/README.md)
+build/

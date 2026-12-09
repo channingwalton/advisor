@@ -40,8 +40,19 @@
  * for a card). The recorder's own lifecycle is RecorderLifecycle.qnt; here a
  * start runs at once, a stop is a request, and the stop completes in its own
  * action when the finals that wait have landed. A wedged speech engine is a
- * stop that never completes. A deadline can fire at any time while its wait
- * runs.
+ * stop that never completes.
+ *
+ * The clock (`t`, issue #171) counts ticks of 0.5 s. A final that an engine
+ * emits lands at most ECHO_DELAY ticks later (the mic delay of 1.5 s, or
+ * none), at any time up to then: time cannot pass a final that waits for its
+ * due time. The drain and ⌘Q each start `Deadline.wait` with
+ * `Deadline.recordingTeardown` (5 s, DEADLINE ticks), so a deadline fires only
+ * when its time is due, and the work can still win the race at that time.
+ * Before the quiet point, `timePasses` moves the clock by up to DEADLINE
+ * ticks; after it, `tick` moves it to the next deadline (see below). The
+ * other waits of the app are not timed: a debounced write, a stop of the
+ * engine, and the backstop of the "Wait" close (`maxPolls`) can come at any
+ * time.
  *
  * The abstract model (`a`) is what the user keeps: the lines that each
  * session heard (the lines that reached the store under its generation), the
@@ -62,21 +73,33 @@
  * the agents stop. After it there is no new action of the user, no new
  * final, and the agent work in flight never ends. With `wedged`, no speech
  * engine stops again. Only the app's tasks and timers run, and `tick` (time
- * passes) fires only when none of them can run. Each liveness invariant says
- * that a state is reached within SETTLE_STEPS steps after the quiet point:
+ * passes, to the next deadline that is due) fires only when none of them can
+ * run. Each liveness invariant says that a state is reached within
+ * SETTLE_STEPS steps after the quiet point:
  * every close is done and its note is released (`#close-deadline`,
  * `#close-wait-deadline`, `#folder-owned-released`), a reopened window is set
  * up and does not wait for the old recorder, and a ⌘Q has exited
  * (`#quit-deadline`). A hang makes `tick` fire until the count passes the
  * bound. Only the instances with QUIET_ODDS > 0 go quiet. The bound is
  * measured, not derived: in 60,000 runs of 60 steps (seeds 1, 7 and 11) of
- * `RecordingCloseLive`, the longest settle took 11 steps, and a bound of 10
- * fails. SETTLE_STEPS = 12 keeps one step of margin. If a run with a new seed
- * needs more, read its trace before you raise the bound.
+ * `RecordingCloseLive`, the longest settle took 18 steps, and a bound of 17
+ * fails. That run is a "Wait" close and a ⌘Q: three finals land, each with
+ * a debounced write, the stop completes, and the two closes and the quit
+ * run one after the other. With the clock (issue #171) a deadline is due
+ * only DEADLINE ticks after its start, so it no longer cuts such a healthy
+ * drain short; without the clock, the longest settle was 11 steps. Only one
+ * run in 60,000 took 18 steps, so SETTLE_STEPS = 20 keeps two steps of
+ * margin. If a run with a new seed needs more, read its trace before you
+ * raise the bound.
  *
- * The spec has no clock, so a deadline can fire before a final in the echo
- * delay lands. It cannot show that the echo delay (1.5 s) ends before the
- * deadline (5 s), which `#close-mic-delay` needs when the engine hangs.
+ * `#close-mic-delay` (issue #171): each final of the session that waits in
+ * the echo delay when a drain starts lands before the drain's deadline can
+ * fire (`echoLandsBeforeDeadline`), so the note that the close releases
+ * holds it (`closeKeepsEchoFinals`). This needs ECHO_DELAY < DEADLINE:
+ * 1.5 s against 5 s. A final does not wait for the engine's stop, so this
+ * holds also with a wedged engine. A final that the engines emit after the
+ * drain starts (the flush of their teardown) can still miss the deadline,
+ * when the engine is slow to stop.
  *
  * Each guard of the code is a constant; each instance without one is a
  * counterexample demo:
@@ -97,8 +120,12 @@
  * - USE_QUIT_DEADLINE = false removes the deadline of ⌘Q (`QuitSequence`).
  *   The drain's deadline also bounds the close that the quit waits for, so
  *   only an instance without both deadlines shows a quit that never exits.
- * - USE_BACKSTOP = false removes `maxPolls` from the "Wait" close. Agent work
- *   that never ends then holds the window for ever.
+ * - USE_BACKSTOP = false removes `maxPolls` from the "Wait" close
+ *   (`#close-wait-backstop`). Agent work that never ends then holds the
+ *   window for ever.
+ * - ECHO_DELAY > DEADLINE (an echo delay longer than the deadline): the
+ *   deadline fires while a final waits in the echo delay, and the close
+ *   releases the note without it (`#close-mic-delay`).
  *
  * Left out: the sidecar (SidecarSupervisor.qnt), the card states and the
  * cancel frames (CardFrames.qnt), the notes, the name, the context and the
@@ -123,6 +150,12 @@ module RecordingClose {
   const USE_QUIT_DEADLINE: bool
   /// true models the backstop of the "Wait" close (`maxPolls`).
   const USE_BACKSTOP: bool
+  /// The most time that a final waits in the echo delay, in ticks of 0.5 s:
+  /// the mic delay of `acceptAsync` (1.5 s) is 3.
+  const ECHO_DELAY: int
+  /// `Deadline.recordingTeardown` (5 s), in ticks of 0.5 s: 10. The drain and
+  /// ⌘Q both wait at most this long.
+  const DEADLINE: int
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
   /// The bound of the liveness invariants: the steps after the quiet point.
@@ -219,6 +252,8 @@ module RecordingClose {
     | EndRan | EndSkipped | ForeignEnd | Drained | DeadlineHit | CloseDone
     | SavedFinal | RecoveryKept | LostAll | Reported | DebouncedWrite
     | QuitAsked | QuitJoined | QuitNothing | QuitCloseReturned | QuitCutOff | Exited | LateStop
+    // A drain's deadline fired after the finals in the echo delay at its start had landed.
+    | EchoBeforeDeadline
     // The quiet part of a run: what was under way at the quiet point, and a tick.
     | QuietClose | QuietReopen | QuietQuit | Ticked
 
@@ -253,6 +288,12 @@ module RecordingClose {
     foreignEnds: int,
     // The closes of the window with agent work in flight, other than the backstop.
     closedWithAgents: int,
+    // The finals of the session that waited in the echo delay when each
+    // drain started, by the drain's task id.
+    echoAtDrain: int -> Set[Line],
+    // The finals of `echoAtDrain` that still waited when their drain's
+    // deadline fired.
+    echoLate: Set[Line],
     // The user and the agents stopped (`goQuiet`).
     quiet: bool,
     // After the quiet point, no speech engine stops.
@@ -262,11 +303,18 @@ module RecordingClose {
     seen: Set[Event],
   }
 
-  type World = { c: Code, e: Env, a: Abstract }
+  /// The clock, in ticks of 0.5 s: the time now; the time by which each final
+  /// in the echo delay lands, by line id; the time at which each drain's
+  /// deadline fires, by task id; and the time at which the quit's deadline
+  /// fires (-1: no deadline runs).
+  type Clock = { now: int, due: int -> int, drainDue: int -> int, quitDue: int }
+
+  type World = { c: Code, e: Env, a: Abstract, t: Clock }
 
   var c: Code
   var e: Env
   var a: Abstract
+  var t: Clock
 
   // ---------------------------------------------------------------- functional layer
 
@@ -355,7 +403,17 @@ module RecordingClose {
         e: { ...y.e, nextTask: id + 1 } }
     }
 
-  /// `drainRecording()`: join the drain, or start one on the end task.
+  /// The finals that wait in the echo delay, in every recorder.
+  pure def pendingLines(x: World): Set[Line] =
+    x.e.recs.keys().fold(Set(), (s, r) => s.union(x.e.recs.get(r).pending))
+
+  /// The finals of the store's session that wait in the echo delay.
+  pure def sessionEchoFinals(x: World): Set[Line] =
+    pendingLines(x).filter(l => l.gen == x.c.st.gen and x.a.genSession.keys().contains(l.gen))
+
+  /// `drainRecording()`: join the drain, or start one on the end task. Its
+  /// deadline fires DEADLINE ticks later. The abstract model records the
+  /// finals of the session that wait in the echo delay now.
   pure def drainRecording(x: World): World =
     if (USE_SHARED_TASKS and x.c.svc.drainTask != 0) x
     else {
@@ -365,7 +423,9 @@ module RecordingClose {
         c: { ...y.c,
           svc: { ...y.c.svc, drainTask: id },
           drains: y.c.drains.put(id, { end: y.c.svc.endTask, result: DWaiting }) },
-        e: { ...y.e, nextTask: id + 1 } }
+        e: { ...y.e, nextTask: id + 1 },
+        a: { ...y.a, echoAtDrain: y.a.echoAtDrain.put(id, sessionEchoFinals(y)) },
+        t: { ...y.t, drainDue: y.t.drainDue.put(id, y.t.now + DEADLINE) } }
     }
 
   /// `releaseRecording()`: join the close, or start one. The close task keeps
@@ -490,11 +550,12 @@ module RecordingClose {
     x.c.ends.get(x.c.drains.get(id).end).done,
   }
 
-  /// Drain `id` waits, and has a deadline.
+  /// Drain `id` waits, and its deadline is due.
   pure def canDrainDeadline(x: World, id: int): bool = and {
     USE_DEADLINE,
     x.c.drains.keys().contains(id),
     x.c.drains.get(id).result == DWaiting,
+    x.t.now >= x.t.drainDue.get(id),
   }
 
   /// Close task `id` can resume: its drain has a result.
@@ -523,9 +584,29 @@ module RecordingClose {
     | _ => false
   }
 
-  pure def canQuitDeadline(x: World): bool = USE_QUIT_DEADLINE and match x.c.quit {
+  /// The quit awaits its close, and its deadline is due.
+  pure def canQuitDeadline(x: World): bool = USE_QUIT_DEADLINE and x.t.now >= x.t.quitDue and match x.c.quit {
     | QAwaitClose(_) => true
     | _ => false
+  }
+
+  /// The time to which time can pass: no further than the due time of a
+  /// final that waits in the echo delay, and at most `dt` ticks.
+  pure def timeLimit(x: World, dt: int): int =
+    pendingLines(x).fold(x.t.now + dt, (m, l) => if (x.t.due.get(l.id) < m) x.t.due.get(l.id) else m)
+
+  /// The next deadline that is not due yet, of a drain that waits or of the
+  /// quit; with none, the next tick.
+  pure def nextDeadline(x: World): int = {
+    val drainTimes =
+      if (USE_DEADLINE) waitingDrains(x.c.drains).map(id => x.t.drainDue.get(id)) else Set()
+    val quitTimes = if (USE_QUIT_DEADLINE) match x.c.quit {
+      | QAwaitClose(_) => Set(x.t.quitDue)
+      | _ => Set()
+    } else Set()
+    val later = drainTimes.union(quitTimes).filter(time => time > x.t.now)
+    if (later == Set()) x.t.now + 1
+    else later.fold(x.t.now + DEADLINE + 1, (m, time) => if (time < m) time else m)
   }
 
   pure def canQuitFinish(x: World): bool = x.c.quit == QShutdownDone or x.c.quit == QCutOff
@@ -589,20 +670,24 @@ module RecordingClose {
       endMarks: sessionIds(MAX_SESSIONS).mapBy(_ => 0),
       foreignEnds: 0,
       closedWithAgents: 0,
+      echoAtDrain: Map(),
+      echoLate: Set(),
       quiet: false,
       wedged: false,
       quietSteps: 0,
       seen: Set(),
     },
+    t' = { now: 0, due: Map(), drainDue: Map(), quitDue: -1 },
   }
 
-  def world: World = { c: c, e: e, a: a }
+  def world: World = { c: c, e: e, a: a, t: t }
 
   /// Take the next state. A step after the quiet point counts.
   action become(x: World): bool = all {
     c' = x.c,
     e' = x.e,
     a' = if (a.quiet) { ...x.a, quietSteps: x.a.quietSteps + 1 } else x.a,
+    t' = x.t,
   }
 
   /// The user opens the recording window (⌘N, a record button).
@@ -684,7 +769,8 @@ module RecordingClose {
   }
 
   /// A speech engine of recorder `r` emits a final: while it captures, or
-  /// while it stops (the finals of the engines' teardown).
+  /// while it stops (the finals of the engines' teardown). It lands within
+  /// the echo delay.
   action emitFinal(r: int): bool = {
     val id = e.nextLine
     all {
@@ -692,9 +778,11 @@ module RecordingClose {
       e.recs.keys().contains(r),
       e.recs.get(r).phase != Stopped,
       id <= MAX_LINES,
-      become({ ...world, e: { ...e,
-        recs: e.recs.setBy(r, rec => { ...rec, pending: rec.pending.union(Set({ id: id, gen: rec.gen })) }),
-        nextLine: id + 1 } }),
+      become({ ...world,
+        e: { ...e,
+          recs: e.recs.setBy(r, rec => { ...rec, pending: rec.pending.union(Set({ id: id, gen: rec.gen })) }),
+          nextLine: id + 1 },
+        t: { ...t, due: t.due.put(id, t.now + ECHO_DELAY) } }),
     }
   }
 
@@ -806,12 +894,19 @@ module RecordingClose {
     }
   }
 
-  /// `Deadline.wait` in a drain: the deadline fired first.
+  /// `Deadline.wait` in a drain: the deadline fired first. The abstract
+  /// model records the finals that waited in the echo delay at the drain's
+  /// start and wait still.
   action drainDeadline(id: int): bool = {
     val d = c.drains.get(id)
+    val echo = a.echoAtDrain.get(id)
+    val late = echo.intersect(pendingLines(world))
+    val x = saw({ ...world,
+      c: { ...c, drains: c.drains.set(id, { ...d, result: DTimedOut }) },
+      a: { ...a, echoLate: a.echoLate.union(late) } }, DeadlineHit)
     all {
       canDrainDeadline(world, id),
-      become(saw({ ...world, c: { ...c, drains: c.drains.set(id, { ...d, result: DTimedOut }) } }, DeadlineHit)),
+      become(if (echo != Set() and late == Set()) saw(x, EchoBeforeDeadline) else x),
     }
   }
 
@@ -846,19 +941,24 @@ module RecordingClose {
     all {
       canQuitShutdown(world),
       become(
-        if (hasRecording) saw({ ...y, c: { ...y.c, quit: QAwaitClose(y.c.svc.closeTask) } }, QuitJoined)
+        if (hasRecording)
+          saw({ ...y,
+            c: { ...y.c, quit: QAwaitClose(y.c.svc.closeTask) },
+            t: { ...y.t, quitDue: y.t.now + DEADLINE } }, QuitJoined)
         else saw({ ...x, c: { ...x.c, quit: QShutdownDone } }, QuitNothing)),
     }
   }
 
-  /// `shutdown` returns: the close that it awaits is done.
+  /// `shutdown` returns: the close that it awaits is done, before or at its
+  /// deadline.
   action quitCloseDone: bool = all {
     canQuitCloseDone(world),
     become(saw({ ...world, c: { ...c, quit: QShutdownDone } }, QuitCloseReturned)),
   }
 
   /// The quit's deadline fires before the close that `shutdown` started is
-  /// done. The deadline starts after `shutdown`, so it cannot come first.
+  /// done. The deadline starts after `shutdown`, so it cannot come first,
+  /// and it fires DEADLINE ticks after it.
   action quitDeadline: bool = all {
     canQuitDeadline(world),
     become(saw({ ...world, c: { ...c, quit: QCutOff } }, QuitCutOff)),
@@ -890,17 +990,29 @@ module RecordingClose {
     }
   }
 
+  /// Time passes before the quiet point: by up to `dt` ticks, but not past
+  /// the due time of a final that waits in the echo delay.
+  action timePasses(dt: int): bool = {
+    val limit = timeLimit(world, dt)
+    all {
+      not(a.quiet),
+      limit > t.now,
+      become({ ...world, t: { ...t, now: limit } }),
+    }
+  }
+
   /// Time passes, after the quiet point, when no task and no timer of the
-  /// app can run. A hang makes this the only step.
+  /// app can run: to the next deadline, or by one tick when none waits. A
+  /// hang makes this the only step.
   action tick: bool = all {
     a.quiet,
     not(anyTaskCanRun(world)),
-    become(saw(world, Ticked)),
+    become(saw({ ...world, t: { ...t, now: nextDeadline(world) } }, Ticked)),
   }
 
   /// The process has exited. No work can run, but a simulation can still
   /// take an idle step so a premature deadlock is distinguishable from exit.
-  action afterExit = all { c.quit == QExited, c' = c, e' = e, a' = a }
+  action afterExit = all { c.quit == QExited, c' = c, e' = e, a' = a, t' = t }
 
   // `any` records afterExit as the chosen action in replay traces.
   action step = if (c.quit == QExited) any { afterExit } else {
@@ -922,6 +1034,11 @@ module RecordingClose {
     nondet closePick = 1.to(CLOSE_ODDS).oneOf()
     nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet wedged = Set(true, false).oneOf()
+    // Time passes on one pick in three, by one tick or by a whole deadline,
+    // so that a run reaches a deadline in a few steps and keeps most of its
+    // steps for the app.
+    nondet dt = Set(1, DEADLINE).oneOf()
+    nondet timePick = 1.to(3).oneOf()
     all {
       c.quit != QExited,
       any {
@@ -947,6 +1064,7 @@ module RecordingClose {
         quitCloseDone,
         quitDeadline,
         quitFinish(ok, copyOk),
+        all { timePick == 1, timePasses(dt) },
         all { quietPick == 1, goQuiet(wedged) },
         tick,
       },
@@ -1020,6 +1138,26 @@ module RecordingClose {
   invariant releasedAfterFinalSave: bool =
     a.released.forall(k => a.savedFinal.contains(k) or a.unsaved.contains(k))
 
+  /// `#close-mic-delay`: each final of the session that waited in the echo
+  /// delay when a drain started has landed when the drain's deadline fires.
+  invariant echoLandsBeforeDeadline: bool = a.echoLate == Set()
+
+  /// The finals of session `k` that waited in the echo delay when a drain
+  /// started.
+  def echoFinalsOf(k: int): Set[Line] =
+    a.echoAtDrain.keys()
+      .fold(Set(), (s, d) => s.union(a.echoAtDrain.get(d)))
+      .filter(l => a.genSession.get(l.gen) == k)
+
+  /// `#close-mic-delay`: each final of a session that waited in the echo
+  /// delay when its close started a drain reached the store before the
+  /// close released the note. With `noSilentLoss`, the released note or its
+  /// recovery copy holds it. (A ⌘Q whose `shutdown` returned before a new
+  /// session started exits without a drain of that session, so this is
+  /// about the released notes, not the note that the exit keeps.)
+  invariant closeKeepsEchoFinals: bool =
+    a.released.forall(k => echoFinalsOf(k).subseteq(a.heard.get(k)))
+
   /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
   def settleDue: bool = a.quiet and a.quietSteps >= SETTLE_STEPS
 
@@ -1068,10 +1206,22 @@ module RecordingClose {
   observation lateStop: bool = a.seen.contains(LateStop)
   /// A second session's note, after the first one was released.
   observation secondSession: bool = a.sessions >= 2 and a.released.contains(1)
-  /// A late end task, cancelled by the close, did nothing while the next session ran.
-  observation lateEndSkipped: bool = a.seen.contains(EndSkipped) and c.w.active and c.w.file >= 2
+  /// A late end task, cancelled by the close, did nothing while the next
+  /// session ran. Only the instances that do not go quiet declare it as an
+  /// observation: RecordingCloseLive goes quiet before most of its runs reach
+  /// a second session.
+  def lateEndSkippedNow: bool = a.seen.contains(EndSkipped) and c.w.active and c.w.file >= 2
   /// The quit exited with a session that still recorded.
   observation quitEndedSession: bool = c.quit == QExited and c.w.file != 0 and a.diskEnded.get(c.w.file)
+  /// Time passed.
+  observation timePassed: bool = t.now > 0
+  /// A drain's deadline fired after the finals that waited in the echo delay
+  /// at its start had landed.
+  observation echoBeforeDeadline: bool = a.seen.contains(EchoBeforeDeadline)
+  /// A released note holds a final that waited in the echo delay when its
+  /// close started.
+  observation echoFinalKept: bool =
+    a.released.exists(k => echoFinalsOf(k) != Set() and echoFinalsOf(k).subseteq(a.disk.get(k)))
 }
 
 /// The instance that `quint run` uses for the safety invariants. It never
@@ -1080,8 +1230,12 @@ module RecordingCloseGuarded {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+
+  /// A late end task, cancelled by the close, did nothing while the next session ran.
+  observation lateEndSkipped: bool = lateEndSkippedNow
 }
 
 /// The instance of the liveness invariants: runs go quiet, often early, so
@@ -1090,8 +1244,9 @@ module RecordingCloseLive {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 2, SETTLE_STEPS = 20).*
 
   /// A close was under way at the quiet point, the engine was wedged, and the
   /// close is done within the bound.
@@ -1112,8 +1267,9 @@ module RecordingCloseUncancelled {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: no generation check at the store write.
@@ -1121,8 +1277,9 @@ module RecordingCloseNoGeneration {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = false, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: `releaseNote` keeps the note.
@@ -1130,8 +1287,9 @@ module RecordingCloseUnreleased {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = false,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: each call of `endRecording`, `drainRecording` and
@@ -1140,8 +1298,9 @@ module RecordingCloseUnshared {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = false, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: the drain has no deadline. A wedged engine holds the
@@ -1151,8 +1310,9 @@ module RecordingCloseNoDeadline {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 2, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: neither the drain nor ⌘Q has a deadline. A wedged
@@ -1161,8 +1321,9 @@ module RecordingCloseNoDeadlines {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = false, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 2, SETTLE_STEPS = 20).*
 }
 
 /// Counterexample demo: the "Wait" close has no backstop. Agent work that
@@ -1171,8 +1332,21 @@ module RecordingCloseNoBackstop {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = false,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 2, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 2, SETTLE_STEPS = 20).*
+}
+
+/// Counterexample demo: an echo delay (6 s) longer than the deadline (5 s).
+/// The deadline fires while a final waits in the echo delay, and the close
+/// releases the note without it (`#close-mic-delay`).
+module RecordingCloseLongEcho {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 12, DEADLINE = 10,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// The instance that the replay test reads: a close and ⌘Q are rare, so the
@@ -1182,6 +1356,10 @@ module RecordingCloseReplay {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 6, QUIT_ODDS = 40,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).*
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+
+  /// A late end task, cancelled by the close, did nothing while the next session ran.
+  observation lateEndSkipped: bool = lateEndSkippedNow
 }

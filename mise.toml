@@ -26,6 +26,9 @@ run = [
 description = "Typecheck, test and simulate the Quint specs"
 run = "bash quint/check.sh"
 
+# About 5 minutes (2026-12-08, Apple M4 Max): most of it is the rate run of
+# each replayed instance, which sets the number of traces for the miss
+# chance (quint/README.md, "The miss chance"). The commit check pays it.
 [tasks.quint-traces]
 description = "Write the replay traces from the Quint specs"
 run = "bash quint/generate-traces.sh"
@@ -44,19 +47,32 @@ run = [
 cd sidecar
 trace_root=test/traces
 if [ -n "${QUINT_TRACES:-}" ]; then trace_root="$QUINT_TRACES/sidecar"; fi
-bash ../quint/verify-replay.sh "$trace_root/manifest.txt" node --test dist/*.trace.test.js
+QUINT_REPORT_SIDE=sidecar bash ../quint/verify-replay.sh "$trace_root/manifest.txt" node --test dist/*.trace.test.js
 ''',
     '''
 cd App
 trace_root=Tests/Traces
 if [ -n "${QUINT_TRACES:-}" ]; then trace_root="$QUINT_TRACES/app"; fi
-bash ../quint/verify-replay.sh "$trace_root/manifest.txt" sh xcode.sh swift test -Xswiftc -warnings-as-errors --filter TraceTests
+QUINT_REPORT_SIDE=app bash ../quint/verify-replay.sh "$trace_root/manifest.txt" sh xcode.sh swift test -Xswiftc -warnings-as-errors --filter TraceTests
 '''
 ]
 
 [tasks.quint-live-test]
 description = "Replay a fresh Quint corpus with a printed seed"
 run = "bash quint/live-replay.sh"
+
+# Runs the checks again, so it is not part of the commit check. The scripts
+# keep the output of each Quint run in QUINT_REPORT, and report.mjs makes the
+# page from it, from the specs and from quint/README.md.
+[tasks.quint-report]
+description = "Run the Quint checks and the replay, and write build/quint-report/index.html"
+env = { QUINT_REPORT = "{{config_root}}/build/quint-report" }
+run = [
+    "bash quint/check.sh",
+    "bash quint/generate-traces.sh",
+    "mise run quint-replay",
+    "node quint/report.mjs",
+]
 
 [tasks.dmg]
 description = "Build the signed and notarised DMG"

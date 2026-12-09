@@ -80,6 +80,9 @@ mise (`mise run <task>`), or run the commands that the task lists in
   Use `QUINT_SEED=<printed seed>` to repeat a run.
 - `quint-trace-test`: write the replay traces, then replay them on the code
   ([quint/README.md](../quint/README.md)).
+- `quint-report`: run the Quint checks and the replay again, and write a
+  report page of the specs and their results to
+  `build/quint-report/index.html`. It needs Node.js.
 - `run`: run the debug build.
 - `dmg`: create `App/dist/Advisor-<version>.dmg`.
 - `release`: the DMG, the `vVERSION` tag, a push and a GitHub release.

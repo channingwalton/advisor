@@ -7,8 +7,9 @@ module RecordingClose_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   /// A window with a session that records: recorder 1, session 1, generation 1.
   action recording = init.then(openWindow).then(setUp).then(listen)
@@ -63,6 +64,8 @@ module RecordingClose_test {
       .then(emitFinal(1))
       .then(finalLands(1, line1))
       .then(closeClicked(Wait))
+      .expect(not(canDrainDeadline(world, 2)))
+      .then(timePasses(DEADLINE))
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .expect(and {
@@ -79,6 +82,7 @@ module RecordingClose_test {
   run aLateStopDoesNotEndTheNextSessionTest =
     recording
       .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .then(openWindow)
@@ -101,11 +105,14 @@ module RecordingClose_test {
       .then(setUp.fail())
 
   /// req_close_generation_isolation: a late final of the old session is
-  /// dropped in the next one.
+  /// dropped in the next one. The engine emits it while it stops, just
+  /// before the deadline, so it is still in the echo delay at the deadline.
   run aStaleFinalDoesNotCrossTheBoundaryTest =
     recording
       .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE - 1))
       .then(emitFinal(1))
+      .then(timePasses(1))
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .then(openWindow)
@@ -116,6 +123,40 @@ module RecordingClose_test {
         c.st.lines == Set(),
         a.seen.contains(StaleDropped),
         a.heard.get(2) == Set(),
+      })
+
+  /// req_close_mic_delay (#171): time cannot pass a final that waits in the
+  /// echo delay, so the drain's deadline is not due before it lands.
+  run timeWaitsForTheEchoDelayTest =
+    recording
+      .then(emitFinal(1))
+      .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
+      .expect(and {
+        t.now == ECHO_DELAY,
+        not(canDrainDeadline(world, 2)),
+        a.echoAtDrain.get(2) == Set(line1),
+      })
+      .then(timePasses(1).fail())
+
+  /// req_close_mic_delay (#171): with an engine that does not stop, the
+  /// final in the echo delay lands before the deadline, and the close keeps
+  /// it.
+  run theCloseKeepsTheEchoFinalAtTheDeadlineTest =
+    recording
+      .then(emitFinal(1))
+      .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
+      .then(finalLands(1, line1))
+      .then(timePasses(DEADLINE))
+      .then(drainDeadline(2))
+      .expect(a.seen.contains(EchoBeforeDeadline) and echoLandsBeforeDeadline)
+      .then(closeResumes(3, true, true))
+      .expect(and {
+        a.disk.get(1) == Set(line1),
+        a.released.contains(1),
+        closeKeepsEchoFinals,
+        echoFinalKept,
       })
 
   /// UnsavedNoteTests: a final save that fails keeps a recovery copy, and
@@ -181,6 +222,7 @@ module RecordingClose_test {
       .then(emitFinal(1))
       .then(finalLands(1, line1))
       .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
       .then(drainDeadline(2))
       .then(closeResumes(3, false, true))
       .expect(and {
@@ -206,6 +248,8 @@ module RecordingClose_test {
       .then(finalLands(1, line1))
       .then(cmdQ)
       .then(quitShutdown)
+      .expect(not(canQuitDeadline(world)))
+      .then(timePasses(DEADLINE))
       .then(quitDeadline)
       .then(quitFinish(true, true))
       .expect(and {
@@ -256,8 +300,9 @@ module RecordingClose_test {
       .expect(a.quietSteps == 1 and closeSettled(world))
 
   /// req_close_deadline, req_folder_owned_released: with a wedged engine,
-  /// the deadline fires, and the close saves and releases the note. Time
-  /// passes only after that.
+  /// the final lands, time passes to the deadline, the deadline fires, and
+  /// the close saves and releases the note. Time passes only when no task
+  /// can run.
   run aWedgedCloseSettlesAfterTheQuietPointTest =
     recording
       .then(emitFinal(1))
@@ -267,6 +312,10 @@ module RecordingClose_test {
       .expect(anyTaskCanRun(world))
       .then(finalLands(1, line1))
       .expect(not(canStopDone(world, 1)))
+      .then(debouncedWrite)
+      .expect(not(anyTaskCanRun(world)))
+      .then(tick)
+      .expect(t.now == DEADLINE)
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .then(debouncedWrite)
@@ -276,7 +325,7 @@ module RecordingClose_test {
         c.w.file == 0,
         a.disk.get(1) == Set(line1),
         a.diskEnded.get(1),
-        a.quietSteps == 5,
+        a.quietSteps == 7,
       })
 
   /// A reopened window does not wait for the old recorder: it is set up
@@ -287,6 +336,7 @@ module RecordingClose_test {
       .then(openWindow)
       .then(goQuiet(true))
       .expect(a.seen.contains(QuietReopen) and not(canSetUp(world)))
+      .then(tick)
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .then(setUp)
@@ -299,6 +349,7 @@ module RecordingClose_test {
       .then(goQuiet(true))
       .expect(a.seen.contains(QuietQuit))
       .then(quitShutdown)
+      .then(tick)
       .then(quitDeadline)
       .then(quitFinish(true, true))
       .expect(c.quit == QExited and not(quitUnderWay(world)) and a.diskEnded.get(1))
@@ -310,6 +361,7 @@ module RecordingClose_test {
       .then(agentStarts)
       .then(closeClicked(Wait))
       .then(goQuiet(true))
+      .then(tick)
       .then(drainDeadline(2))
       .expect(not(canWaitPoll(world, false)))
       .then(waitPoll(true))
@@ -322,8 +374,9 @@ module RecordingCloseNoDeadline_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   run aWedgedEngineHoldsTheCloseTest =
     init
@@ -346,6 +399,7 @@ module RecordingCloseNoDeadline_test {
       .then(cmdQ)
       .then(goQuiet(true))
       .then(quitShutdown)
+      .then(tick)
       .then(quitDeadline)
       .then(quitFinish(true, true))
       .expect(c.quit == QExited and a.diskEnded.get(1))
@@ -356,8 +410,9 @@ module RecordingCloseNoDeadlines_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = false, USE_QUIT_DEADLINE = false, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   run aWedgedEngineHoldsTheQuitTest =
     init
@@ -377,8 +432,9 @@ module RecordingCloseNoBackstop_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = false,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   run anAgentThatNeverEndsHoldsTheWaitTest =
     init
@@ -402,8 +458,9 @@ module RecordingCloseUnshared_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = false, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   run aWaitCloseEndsTheNoteTwiceTest =
     init
@@ -424,8 +481,9 @@ module RecordingCloseUncancelled_test {
   import RecordingClose(
     USE_CANCEL_CHECK = false, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   run aLateStopEndsTheNextSessionTest =
     init
@@ -433,6 +491,7 @@ module RecordingCloseUncancelled_test {
       .then(setUp)
       .then(listen)
       .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
       .then(drainDeadline(2))
       .then(closeResumes(3, true, true))
       .then(openWindow)
@@ -450,8 +509,9 @@ module RecordingCloseScenario_test {
   import RecordingClose(
     USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
     USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 3, DEADLINE = 10,
     MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
-    QUIET_ODDS = 0, SETTLE_STEPS = 12).* from "./RecordingClose"
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
 
   type Call = NoCall | OpenWindowCall | SetUpCall | ListenCall | EmitFinalCall({ r: int })
     | CmdQCall | QuitShutdownCall | FinalLandsCall({ r: int, l: Line }) | StopDoneCall({ r: int })
@@ -484,4 +544,28 @@ module RecordingCloseScenario_test {
         a.disk.get(1) == Set(line1),
         a.diskEnded.get(1),
       })
+}
+
+/// With an echo delay (6 s) longer than the deadline (5 s), the deadline
+/// fires while the final waits, and the close releases the note without it.
+module RecordingCloseLongEcho_test {
+  import RecordingClose(
+    USE_CANCEL_CHECK = true, USE_GENERATION = true, USE_RELEASE = true,
+    USE_SHARED_TASKS = true, USE_DEADLINE = true, USE_QUIT_DEADLINE = true, USE_BACKSTOP = true,
+    ECHO_DELAY = 12, DEADLINE = 10,
+    MAX_WINDOWS = 3, MAX_SESSIONS = 2, MAX_LINES = 4, MAX_AGENTS = 2, CLOSE_ODDS = 1, QUIT_ODDS = 8,
+    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./RecordingClose"
+
+  run theDeadlineCutsTheEchoDelayTest =
+    init
+      .then(openWindow)
+      .then(setUp)
+      .then(listen)
+      .then(emitFinal(1))
+      .then(closeClicked(Wait))
+      .then(timePasses(DEADLINE))
+      .then(drainDeadline(2))
+      .expect(not(echoLandsBeforeDeadline))
+      .then(closeResumes(3, true, true))
+      .expect(and { not(closeKeepsEchoFinals), a.disk.get(1) == Set(), a.released.contains(1) })
 }

@@ -70,7 +70,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
-**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone), and after `session_start` the notes that the session shows (see *A restarted sidecar gets the session's notes*). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
+**SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget; a session start that replaces the process, because none runs or the authentication changed, resets it too), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone), and after `session_start` the notes that the session shows (see *A restarted sidecar gets the session's notes*). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
@@ -1095,6 +1095,11 @@ finds Node through a login shell, which can export keys, so the app applies the
 selection again after the shell profile. Keys never go into arguments, config
 or NDJSON. Each spawn has a generation, and callbacks from a retired generation
 cannot affect its replacement.
+
+A restart after a crash spawns with the setting that it reads then
+(`apiKeyEnv` in `spawn`), so a change can apply before the next session, and
+that session start then keeps the process (2026-12-08, #171). The guide says
+so; the SidecarSupervisor spec states it as `liveSidecarUsesItsAuth`.
 
 ## Listening view redesign (2026-06-14)
 
@@ -4868,6 +4873,33 @@ request, and the card sent its own request after the cancel. With the
 change, the card ran on research1, and the cancel interrupted the card's own
 request. With one lane and a warm-up that timed out, the waiting card
 recycled the session, as *Cost* says.
+
+## A stream frame does not reopen a card that Stop and Close cancelled (2026-12-08, issue #171)
+
+Decision: `Card.cancel()` sets `cancelledLocally`. Until a terminal frame
+(`done`, `failed` or `cancelled`) clears it, `Card.apply` ignores a `pending`
+or `streaming` frame. An answer that arrives after the cancel is kept, as
+before.
+
+Reason: Stop and Close (`stopAgents`) marks each card that researches as
+cancelled at once, and sends a cancel. A `pending` or `streaming` frame that
+the sidecar sent before the cancel arrived went through the default case of
+`Card.apply`, so the card showed as researching again until the sidecar's
+`cancelled` frame came. A blind review of the Quint specs found it (#171).
+`handleCancel` always sends a `cancelled` frame, and only Stop and Close calls
+`cancel()`, at the close, so no follow-up or re-summarise starts on the card
+before the mark clears.
+
+Rejected: ignore every non-terminal frame for a card that does not research.
+That would also hide a sidecar that streams after its terminal frame
+(`CardFramesNoThrottleCancel`), and Skip, which only sends the cancel, has no
+local state to protect.
+
+Verified: `localCancelStands` in `quint/CardFrames.qnt` failed on the old
+`applyFrame`, and the counterexample instance `CardFramesStreamAfterCancel`
+keeps that failure. `req_close_cancel_stands` and
+`aStreamFrameAfterStopAndCloseKeepsTheAnswer` (`CardSettledTests.swift`)
+failed on the old `Card.apply`.
 
 ## Revisit as it grows
 
