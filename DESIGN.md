@@ -5018,8 +5018,8 @@ spec did not change. Its replay compares the new framing.
 
 Verified: `StandardQuestionsTests`, the `#ask-times` tests, the model runs above
 through the built sidecar, and a probe that opened the menu of `ComposerForm`
-and chose a question. The probe was removed before the commit. Not seen in the
-running app.
+and chose a question. The probe was removed before the commit. Channing checked
+it in the running app.
 
 ## Revisit as it grows
 
