@@ -63,8 +63,9 @@ struct AdvisorConfig: Codable, Equatable {
     /// = the provider's own default. Mirrors sidecar/src/config.ts.
     var provider = "claude"
     var model = ""
-    /// How much the card lanes think (an Agent SDK effort level), or "" = the
-    /// user's own Claude Code setting. Claude only; the classifier ignores it.
+    /// How much the card lanes think (an effort level that both providers
+    /// take), or "" = the user's own setting for the provider's CLI. The
+    /// classifier ignores it.
     /// Mirrors sidecar/src/config.ts, which drops an unknown level to "".
     var effort = ""
     /// App-side only: STT locale identifier (e.g. en_GB). "" = follow the
@@ -450,6 +451,19 @@ struct AgentProvider: Identifiable {
     let label: String
     /// (tag, label) model options; tag "" = the provider's default.
     let models: [(String, String)]
+    /// The label of the "" effort: the setting of the user's that it inherits.
+    let defaultEffort: String
+    /// The caption under the effort picker.
+    let effortNote: String
+
+    /// (tag, label) effort options; tag "" = the user's own setting.
+    var efforts: [(String, String)] { [("", defaultEffort)] + AgentEffort.levels }
+
+    /// The provider that runs for an id: Claude for an unknown one, as in the
+    /// sidecar (`createAgent`).
+    static func named(_ id: String) -> AgentProvider {
+        all.first { $0.id == id } ?? all[0]
+    }
 
     static let all: [AgentProvider] = [
         AgentProvider(
@@ -457,22 +471,26 @@ struct AgentProvider: Identifiable {
             models: [
                 ("", "Default (Sonnet)"), ("haiku", "Haiku — fast/cheap"),
                 ("sonnet", "Sonnet — sharper"), ("opus", "Opus — deepest"),
-            ]),
+            ],
+            defaultEffort: "Default (your Claude Code setting)",
+            effortNote: "How much Claude thinks before answering a card. Lower is faster; a level the model can't use is lowered to one it can."),
         // Codex's model is account/subscription-driven and set in
         // ~/.codex/config.toml; an explicit slug the ChatGPT plan doesn't
         // support is rejected (HTTP 400), so offer only the configured default.
         AgentProvider(
             id: "codex", label: "Codex",
-            models: [("", "Default (from ~/.codex/config.toml)")]),
+            models: [("", "Default (from ~/.codex/config.toml)")],
+            defaultEffort: "Default (from ~/.codex/config.toml)",
+            effortNote: "How much Codex thinks before answering a card. Lower is faster; a card can fail at a level the model doesn't support."),
     ]
 }
 
-/// Effort levels offered in Preferences: (tag, label), tag "" = the user's own
-/// Claude Code setting. The CLI lowers a level the model can't use (xhigh →
-/// high on Sonnet; Haiku ignores effort), so every level is safe to offer.
+/// Effort levels offered in Preferences for every provider: (tag, label). The
+/// Claude CLI lowers a level the model can't use (xhigh → high on Sonnet; Haiku
+/// ignores effort). Codex sends the level as it is: each current Codex model
+/// has these five, but not "ultra" or "persistent", so those are not offered.
 enum AgentEffort {
     static let levels: [(String, String)] = [
-        ("", "Default (your Claude Code setting)"),
         ("low", "Low — fastest"), ("medium", "Medium"), ("high", "High"),
         ("xhigh", "Extra high"), ("max", "Max — slowest"),
     ]
@@ -1220,10 +1238,10 @@ private struct AgentSettingsView: View {
                 AgentBackendView(provider: $provider, model: $model)
                     .disabled(locked)
                 Picker("Effort", selection: $effort) {
-                    ForEach(AgentEffort.levels, id: \.0) { Text($0.1).tag($0.0) }
+                    ForEach(AgentProvider.named(provider).efforts, id: \.0) { Text($0.1).tag($0.0) }
                 }
                 .disabled(locked)
-                Text("How much Claude thinks before answering a card. Lower is faster; a level the model can't use is lowered to one it can. Claude only.")
+                Text(AgentProvider.named(provider).effortNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 AuthModeView(provider: provider, authMode: $authMode, modeLocked: locked)

@@ -56,6 +56,7 @@ export function codexThreadOptions(opts: AgentSessionOptions): ThreadOptions {
   const web = opts.allowedTools.some((t) => t.startsWith("Web"));
   return {
     model: opts.model,
+    modelReasoningEffort: opts.effort,
     sandboxMode: "read-only",
     approvalPolicy: "never",
     skipGitRepoCheck: true,

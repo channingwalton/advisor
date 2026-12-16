@@ -2448,7 +2448,7 @@ scroll away. Commit: `2b3996e`.
 Decision: Preferences ▸ Agent has an **Effort** picker (`effort` in
 `config.json`): Default (inherit) or low, medium, high, xhigh, max. It applies
 to every card lane through `cardLaneOptions` in `lanes.ts`, not to the
-classifier. Claude only.
+classifier. Claude only until 2026-12-16 (see *Effort applies to Codex*).
 
 Reason: card latency is the main complaint. Over 184 research cards since
 2026-09-01, the time from trigger to first card text had a median of 30.5 s
@@ -5020,6 +5020,29 @@ Verified: `StandardQuestionsTests`, the `#ask-times` tests, the model runs above
 through the built sidecar, and a probe that opened the menu of `ComposerForm`
 and chose a question. The probe was removed before the commit. Channing checked
 it in the running app.
+
+## Effort applies to Codex (2026-12-16)
+
+Decision: the Effort picker works for Codex. `codexThreadOptions` passes the
+level as `modelReasoningEffort`, and the label of Default and the caption come
+from the chosen provider (`AgentProvider` in `Preferences.swift`). This
+replaces "Claude only" in *Effort preference*.
+
+Reason: with Codex selected, the picker showed "Default (your Claude Code
+setting)", and no level had an effect: each card ran at the
+`model_reasoning_effort` of `~/.codex/config.toml`.
+
+Both providers offer low, medium, high, xhigh and max, so `effort` in
+`config.json` keeps one list, and a change of provider keeps the level. Codex
+also has `ultra` and `persistent`, which only some models support, so the
+picker leaves them out.
+
+The Claude CLI lowers a level that the model lacks, but the Codex CLI sends it
+unchanged. In the catalogue of CLI 0.166.0, only `gpt-5.5` lacks a level that
+the picker offers (max). `codex.sdk.test.ts` checks against the real CLI that
+Default inherits the config, that each level replaces it, and that an
+unsupported level is not lowered. How the service answers such a level is not
+verified: a ChatGPT login refuses `gpt-5.5` at every level.
 
 ## Revisit as it grows
 

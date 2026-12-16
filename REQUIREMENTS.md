@@ -63,8 +63,8 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 - F12a. Choose the agent backend in Preferences — Claude (Agent SDK) or Codex — with a model; one choice serves every agent lane (classifier, research, query).
   - A turn that fails shows as a failed card, never as an answer, also when the CLI reports the failure as a success (as a logged-out CLI does) or echoes it as text. The card gives the CLI's own reason on one short line, and keeps the text written before the failure. A failure that the CLI survives keeps its warm session. `#result-error`
 - F12b. Authentication defaults to the chosen provider's CLI subscription login; an API key is never required. An opt-in API-key mode takes an Anthropic or OpenAI key, kept in the macOS Keychain (never in the config file) and checked with the provider when entered.
-- F12c. Effort (Claude only): a preference sets how much Claude thinks before answering — Default (the user's own Claude Code setting) or Low through Max — trading card speed for depth. It applies to every card, follow-up, Ask and Summarise, not to the trigger classifier.
-  - Default sends the effort from the user's own Claude Code settings, and a chosen level replaces it. A level that the model does not support is lowered to one that it supports, so the card does not fail. `#effort-pref`
+- F12c. Effort: a preference sets how much the agent thinks before answering — Default (the user's own Claude Code or Codex setting, named for the chosen provider) or Low through Max — trading card speed for depth. It applies to every card, follow-up, Ask and Summarise, not to the trigger classifier.
+  - Default sends the effort from the user's own Claude Code settings or Codex config, and a chosen level replaces it. With Claude, a level that the model does not support is lowered to one that it supports, so the card does not fail. Codex gets the level as it is. `#effort-pref`
 
 ### Interface
 - F13. Live recording window: compact; updates as the conversation flows without stealing focus; can be kept on top of other windows on request (Float).

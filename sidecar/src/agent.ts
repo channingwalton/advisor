@@ -112,7 +112,8 @@ export interface AgentSessionOptions {
   systemPrompt: string;
   model?: string;
   /// How much the model thinks (SDK effort level). Unset = the CLI's own
-  /// choice, which includes the user's `effortLevel` from their settings.
+  /// choice, which includes the user's `effortLevel` from their Claude
+  /// settings, or `model_reasoning_effort` from their Codex config.
   effort?: EffortLevel;
   allowedTools: string[];
   /// Offer the model no built-in tools and no MCP servers — the user's own or

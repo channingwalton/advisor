@@ -733,6 +733,11 @@ test("codexThreadOptions passes the model through and defaults cwd to the agent 
   assert.equal(codexThreadOptions(base).workingDirectory, agentCwd(os.homedir()));
 });
 
+test("#effort-pref codexThreadOptions passes the effort, and leaves it out when none is set", () => {
+  assert.equal(codexThreadOptions({ ...base, effort: "low" }).modelReasoningEffort, "low");
+  assert.equal(codexThreadOptions(base).modelReasoningEffort, undefined);
+});
+
 // Each turn starts a new CLI, which reads the Seatbelt profile then. Writing
 // it before each turn makes the turn use the folders that the user lists now.
 // A profile that cannot be written fails the turn, and the CLI does not start.

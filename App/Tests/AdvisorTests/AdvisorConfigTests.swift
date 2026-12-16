@@ -85,6 +85,24 @@ import Testing
     #expect(known.effort == "max")
 }
 
+// Default names the setting that the chosen provider inherits: the Codex picker
+// must not name the Claude Code one. Each level decodes, so a saved choice stays.
+@Test func effortOptionsNameTheDefaultOfTheirProvider() throws {
+    let claude = AgentProvider.named("claude").efforts
+    let codex = AgentProvider.named("codex").efforts
+    #expect(claude.first?.1 == "Default (your Claude Code setting)")
+    #expect(codex.first?.1 == "Default (from ~/.codex/config.toml)")
+    for efforts in [claude, codex] {
+        #expect(efforts.map(\.0) == ["", "low", "medium", "high", "xhigh", "max"])
+    }
+    for (level, _) in codex {
+        let c = try JSONDecoder().decode(AdvisorConfig.self, from: Data(#"{"provider":"codex","effort":"\#(level)"}"#.utf8))
+        #expect(c.effort == level)
+    }
+    // The sidecar runs Claude for a provider that it does not know.
+    #expect(AgentProvider.named("other").id == "claude")
+}
+
 // A readableFolders value of the wrong shape must not fail the whole decode:
 // load() would fall back to the defaults and the next save() would wipe every
 // setting (issue #65). It gives no readable folder, which fails closed.

@@ -345,11 +345,14 @@ otherwise at the next launch of Advisor. **Capture system audio** applies at the
 next Listen or Resume.
 
 **Effort** is the main control for card speed. **Default** uses the effort in
-your own Claude Code settings (`effortLevel` in `~/.claude/settings.json`),
-which can be high for coding. **Low** is the fastest and **Max** the slowest.
+your own settings for the provider, which can be high for coding: `effortLevel`
+in `~/.claude/settings.json` for Claude, or `model_reasoning_effort` in
+`~/.codex/config.toml` for Codex. **Low** is the fastest and **Max** the slowest.
 It applies to every card, follow-up, Ask and Summarise, but not to the trigger
-classifier. A level that the model cannot use is lowered to one that it can
-(Extra high becomes High on Sonnet; Haiku ignores effort). Claude only.
+classifier. With Claude, a level that the model cannot use is lowered to one
+that it can (Extra high becomes High on Sonnet; Haiku ignores effort). Codex
+does not lower a level, so a card can fail if the model does not support it.
+The current Codex models support every level in the list.
 
 ## Providers and authentication
 

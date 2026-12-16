@@ -68,6 +68,8 @@ interface Offered {
   shell?: string;
   /// What Advisor's Read returned for each of `FILE_TARGETS`, for a `files` prompt.
   files?: string[];
+  /// The `reasoning.effort` of the prompt's first request.
+  effort?: string;
 }
 const offered = new Map<string, Offered>();
 
@@ -144,7 +146,9 @@ const message = (text: string) => ({
 /// `read_mcp_resource` reads from the stub. A shell prompt runs the shell
 /// command instead. The probe's output arrives in the next request, and the
 /// turn then ends.
-function answer(res: http.ServerResponse, body: { input?: InputItem[]; tools?: Tool[] }): void {
+function answer(
+  res: http.ServerResponse, body: { input?: InputItem[]; tools?: Tool[]; reasoning?: { effort?: string } | null }
+): void {
   // The last prompt: a resumed thread sends its earlier turns too. A spawner's
   // later requests carry its call, which names the child's prompt.
   const prompts = [...JSON.stringify(body.input).matchAll(/PROMPT:(\w+)/g)].map((m) => m[1]);
@@ -175,7 +179,7 @@ function answer(res: http.ServerResponse, body: { input?: InputItem[]; tools?: T
   }
   if (entry) return respond(res, done);
   const tools = requestTools(body);
-  const fresh: Offered = { tools };
+  const fresh: Offered = { tools, effort: body.reasoning?.effort };
   offered.set(prompt, fresh);
   if (prompt.startsWith("files")) return answerFiles(res, body, fresh);
   if (prompt.startsWith("shell")) {
@@ -255,6 +259,9 @@ function answerFiles(res: http.ServerResponse, body: { input?: InputItem[] }, en
   });
 }
 
+/// The effort in the synthetic user's config.toml.
+const USER_EFFORT = "high";
+
 before(async () => {
   if (darwin.skip) return;
   home = realpathOrSelf(fs.mkdtempSync(path.join(SYNTHETIC_HOME_ROOT, "advisor-sdk-codex-")));
@@ -295,6 +302,7 @@ before(async () => {
   // ends the turn.
   fs.writeFileSync(path.join(codexHome, "config.toml"), [
     'model_provider = "fake"',
+    `model_reasoning_effort = "${USER_EFFORT}"`,
     "",
     "[model_providers.fake]",
     'name = "fake"',
@@ -620,4 +628,24 @@ test("#classifier-no-tools the Codex classifier is offered no shell, connectors,
     assert.deepEqual(o.tools.filter((t) => !INERT.includes(t)), [], `${model}: ${show(o)}`);
     assert.deepEqual(connectors(o), [], `${model}: ${show(o)}`);
   }
+});
+
+/// The options of a card lane with `effort` as the preference.
+const withEffort = (effort: string, model: string): AgentSessionOptions =>
+  cardLaneOptions(mergeConfig({ provider: "codex", model, effort }), "sdk-codex-effort");
+
+test("#effort-pref unset, a Codex card lane inherits the effort in config.toml", darwin, async () => {
+  assert.equal((await offeredTools("effortDefault", withEffort("", CODE_MODE_MODEL))).effort, USER_EFFORT);
+});
+
+test("#effort-pref each level overrides the effort in config.toml", darwin, async () => {
+  for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+    assert.equal((await offeredTools(`effort_${level}`, withEffort(level, CODE_MODE_MODEL))).effort, level);
+  }
+});
+
+// The classic model's catalogue entry stops at xhigh. Claude's CLI lowers such
+// a level; Codex does not, and the Preferences caption and the guide say so.
+test("#effort-pref Codex sends a level that the model lacks as it is", darwin, async () => {
+  assert.equal((await offeredTools("effortLacks", withEffort("max", CLASSIC_MODEL))).effort, "max");
 });

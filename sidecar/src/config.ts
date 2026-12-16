@@ -22,8 +22,9 @@ export interface AdvisorConfig {
   provider: Provider;
   /// Model id for the provider, or "" = the provider's own default.
   model: string;
-  /// How much the card lanes think (an SDK effort level), or "" = inherit the
-  /// user's own Claude setting. Not applied to the classifier. Claude only.
+  /// How much the card lanes think (a level that both SDKs take), or "" =
+  /// inherit the user's own Claude Code or Codex setting. Not applied to the
+  /// classifier.
   effort: EffortLevel | "";
   /// Write utterance text to the log, not only its length (the app's
   /// "Include transcript text in the log" preference).
