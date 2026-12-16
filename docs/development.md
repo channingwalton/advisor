@@ -72,7 +72,7 @@ mise (`mise run <task>`), or run the commands that the task lists in
 
 - `commit-check` (alias `cc`): a clean build and test of both sides, and the
   Quint checks. Swift warnings fail it. It needs `quint` 0.35.0, the version
-  that CI pins, and `jq`.
+  that CI pins (`npm install -g @informalsystems/quint@0.35.0`), and `jq`.
 - `quint-check`: typecheck, test and simulate the Quint specs in `quint/`.
 - `quint-traces`: write the replay traces from the specs. Git ignores the
   traces, so run it before a plain `npm test` or `swift test`.

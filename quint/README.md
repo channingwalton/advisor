@@ -9,7 +9,9 @@ code, so that a test fails when the code and its spec disagree.
 ## Run the checks
 
 Tools: Quint 0.35.0 (`quint`), `jq` for the traces, and Node.js for the
-report. Run the scripts with bash. CI pins this version of Quint in
+report. Install Quint with `npm install -g @informalsystems/quint@0.35.0`; its
+first run downloads its Rust evaluator to `~/.quint`. Run the scripts with
+bash. CI pins this version of Quint in
 `.github/actions/quint-traces/action.yml`; another version may write other
 traces from the same seed.
 
@@ -405,6 +407,37 @@ flowchart LR
   red --> code["5. Change the code<br/>until it passes"]
   code --> commit["6. Commit together"]
 ```
+
+### Quint skills for coding agents
+
+The repository holds the official Quint skills in `.agents/skills/`. Codex
+reads that folder, and Claude Code reads the links in `.claude/skills/`.
+
+| Skill | Use it to |
+| --- | --- |
+| `quint-lang` | Look up the syntax, an operator or a CLI flag, fix a typecheck error, or read a counterexample trace |
+| `quint-modeling` | Write a new spec, or review one |
+| `quint-verification` | Plan a check that goes further than simulation: model checking, induction or a Lean proof |
+
+The skills are general. Where they differ from this README, follow this README:
+
+- Declare properties with `invariant` and `observation`, not with `val` and the
+  `--invariants` and `--witnesses` flags. An observation here is a witness in
+  the skills. `check.sh` uses `--invariants` only for a counterexample
+  instance.
+- Run `bash quint/check.sh` for the result that counts. Use `quint run` on one
+  instance while you work on it, for example `quint run LanePool.qnt
+  --main=LanePoolLive --seed=1 --max-steps=30 --max-samples=10000` in `quint/`.
+- The checks here are simulations (`quint run`). Do not add `quint verify` or a
+  proof to them unless you are asked to.
+- For liveness, use a quiet point (see *Bounded liveness*), not a `temporal`
+  property.
+
+The skills are unchanged copies from
+[quint-co/quint](https://github.com/quint-co/quint) at commit `42c827c`, under
+the Apache License 2.0 (a `LICENSE` file is in each folder). Do not edit them.
+To update them, copy the folders `skills/quint-*` and `LICENSE` from a newer
+commit, and change the commit here.
 
 ### Update a spec
 
