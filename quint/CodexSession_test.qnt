@@ -1,7 +1,9 @@
 // -*- mode: Bluespec; -*-
 /// Scenario tests for CodexSession.qnt. They follow sidecar/src/codex.test.ts.
 module CodexSession_test {
-  import CodexSession(MAX_TASKS = 4, USE_LOCK = true).* from "./CodexSession"
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = true, USE_TIMEOUT = true, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 10).* from "./CodexSession"
 
   /// "#codex-session-fifo delayed warm-up retains instructions and real
   /// conversation context": later tasks wait for the warm-up, and only the
@@ -138,11 +140,28 @@ module CodexSession_test {
       .then(runTask)
       .expect(pending == List(2) and turn(2).phase == Queued)
       .then(turnEnds(2, true).fail())
+
+  /// A CLI that hangs: each timeout starts the next task, so the queue drains.
+  run aHungQueueDrainsTest =
+    init
+      .then(runTask)
+      .then(runTask)
+      .then(runTask)
+      .then(goQuiet(true))
+      .expect(quiet.queued == Set(2, 3) and not(setupCanEnd(1)) and not(timeoutCanFire(2)))
+      .then(timeout(1))
+      .expect(active == 2)
+      .then(timeout(2))
+      .then(timeout(3))
+      .expect(active == 0 and started == List(1, 2, 3) and not(anyTaskCanRun))
+      .then(tick)
 }
 
 /// The race that the lock prevents, as a fixed trace.
 module CodexSessionRace_test {
-  import CodexSession(MAX_TASKS = 4, USE_LOCK = false).* from "./CodexSession"
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = false, USE_TIMEOUT = true, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 10).* from "./CodexSession"
 
   /// Without the check, the second task starts on the thread of the first
   /// while the first still runs.

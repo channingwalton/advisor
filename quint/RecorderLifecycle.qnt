@@ -35,6 +35,30 @@
  * Listen (`wanted`), and whether the recorder gave up by itself since then
  * (`gaveUp`: permission denied, an engine or a source that failed to start).
  *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the user asks for nothing more, and no engine and no source
+ * stops by itself. With `broken`, no permission, engine or source start
+ * succeeds again. Each awaited call still returns (ENGINES_ANSWER). After it
+ * only the chain, the callbacks that wait and the retry timers run, and
+ * `tick` (time passes) fires only when none of them can. Then, within
+ * SETTLE_STEPS steps:
+ * - a stop that the user or the recorder asked for is complete: nothing runs
+ *   (`stopCompletesInTime`);
+ * - no lifecycle work is left, and the window shows Listening exactly when
+ *   the recorder wants to run (`lifecycleSettlesInTime`): a start ended as
+ *   running, or it failed and the recorder gave up.
+ * The restart budget counts after the quiet point: all its attempts fall in
+ * one window, because a retry comes after 0.5 s and the window is 60 s.
+ * Measured: in 60,000 runs of 70 steps (seeds 1, 2 and 3), the longest
+ * settle took 15 steps, and SETTLE_STEPS = 18 adds a margin.
+ * Each instance without one of these is a counterexample demo:
+ * - USE_BUDGET = false removes the restart budget: a source that cannot start
+ *   is tried again for ever.
+ * - ENGINES_ANSWER = false takes out the assumption that each awaited call
+ *   returns. The recorder has no timeout, so a wedged engine then holds the
+ *   chain, and the stop behind it, for ever (issue #140). RecordingClose.qnt
+ *   specifies the deadline that lets a close go on without it.
+ *
  * Left out: the transcript path (finals, the echo dedup, the session
  * generation, `drainTranscripts`), mute, the status texts, the device, and
  * the drain that a stop with no lifecycle work queues. The restart budget is
@@ -45,6 +69,16 @@ module RecorderLifecycle {
   const USE_EPOCH: bool
   /// The most lifecycle operations in the chain (keeps the runs small).
   const MAX_CHAIN: int
+  /// true models the restart budget after the quiet point.
+  const USE_BUDGET: bool
+  /// The attempts that the budget allows each source in one window.
+  const RESTART_LIMIT: int
+  /// The assumption that each awaited call of an operation returns.
+  const ENGINES_ANSWER: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type Source = Mic | Sys
 
@@ -100,10 +134,27 @@ module RecorderLifecycle {
 
   type World = { r: Recorder, chain: List[Op], env: Environment, abs: Abstract }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // After the quiet point, no permission, engine or source start succeeds.
+    broken: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // The restarts of each source that the budget allowed after it.
+    restarts: Source -> int,
+    // What held at the quiet point (for the observations): a stop waited or
+    // ran, a start waited or ran, and a source was lost.
+    stopping: bool,
+    starting: bool,
+    sourceLost: bool,
+  }
+
   var r: Recorder
   var chain: List[Op]
   var env: Environment
   var abs: Abstract
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -165,9 +216,9 @@ module RecorderLifecycle {
         r: { ...rec, desiredRunning: false, recoveryInFlight: false, lifecycleEpoch: rec.lifecycleEpoch + 1,
              speechRunToken: rec.speechRunToken + 1, samplesEnabled: false },
         abs: a })
-      val quiet = { ...stopped, r: { ...stopped.r, listening: false } }
-      if (rec.stopQueued) quiet
-      else enqueue({ ...quiet, r: { ...quiet.r, stopQueued: true } }, op(OpStop, 0, 0, false, Mic))
+      val silenced = { ...stopped, r: { ...stopped.r, listening: false } }
+      if (rec.stopQueued) silenced
+      else enqueue({ ...silenced, r: { ...silenced.r, stopQueued: true } }, op(OpStop, 0, 0, false, Mic))
     }
   }
 
@@ -338,7 +389,38 @@ module RecorderLifecycle {
       captureRun: 0, speechEnds: Set(), micLosses: Set(), sysLoss: false, retries: Set(),
     },
     abs' = { wanted: false, gaveUp: false, seen: Set() },
+    quiet' = {
+      on: false, broken: false, steps: 0, restarts: Map(Mic -> 0, Sys -> 0),
+      stopping: false, starting: false, sourceLost: false,
+    },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // fires only when none of them holds.
+
+  def canRunSegment: bool = chain.length() > 0 and (quiet.on implies ENGINES_ANSWER)
+
+  def callbackWaits: bool = or {
+    env.speechEnds != Set(),
+    env.micLosses != Set(),
+    env.sysLoss,
+    env.retries != Set(),
+  }
+
+  def anyTaskCanRun: bool = canRunSegment or (callbackWaits and chain.length() < MAX_CHAIN)
+
+  /// The budget allows a restart of `s`. Before the quiet point, `roll` is
+  /// its answer; after it, the limit counts too.
+  def budgetAllows(s: Source, roll: bool): bool =
+    if (not(quiet.on)) roll
+    else if (not(USE_BUDGET)) true
+    else roll and quiet.restarts.get(s) < RESTART_LIMIT
 
   def world: World = { r: r, chain: chain, env: env, abs: abs }
 
@@ -351,6 +433,7 @@ module RecorderLifecycle {
 
   /// Listen or Resume: `start(device:captureSystem:)`.
   action start(withSystem: bool): bool = all {
+    outside,
     chain.length() < MAX_CHAIN,
     become(requestStart(world, withSystem)),
   }
@@ -359,23 +442,34 @@ module RecorderLifecycle {
   action stop: bool = {
     val startRuns = chain.length() > 0 and chain[0].kind == OpStart
     all {
+      outside,
       chain.length() < MAX_CHAIN,
       become(if (startRuns) note(requestStop(world, true), StopDuringStart) else requestStop(world, true)),
     }
   }
 
   /// The head of the lifecycle chain runs its next segment.
-  action runSegment(allowed: bool, ok: bool): bool = all {
-    chain.length() > 0,
-    become(
-      if (chain[0].kind == OpStart) startSegment(USE_EPOCH, world, ok)
-      else if (chain[0].kind == OpStop) stopSegment(world)
-      else if (chain[0].kind == OpRecover) recoverySegment(USE_EPOCH, world, ok)
-      else restartSegment(USE_EPOCH, world, allowed, ok)),
+  action runSegment(allowedRoll: bool, okRoll: bool): bool = {
+    val ok = okRoll and not(quiet.on and quiet.broken)
+    val restarts = chain.length() > 0 and chain[0].kind == OpRestart and chain[0].pc == 0
+    val allowed = if (restarts) budgetAllows(chain[0].source, allowedRoll) else allowedRoll
+    all {
+      canRunSegment,
+      quiet' =
+        if (not(quiet.on)) quiet
+        else { ...quiet, steps: quiet.steps + 1,
+               restarts: if (restarts and allowed) quiet.restarts.setBy(chain[0].source, n => n + 1) else quiet.restarts },
+      become(
+        if (chain[0].kind == OpStart) startSegment(USE_EPOCH, world, ok)
+        else if (chain[0].kind == OpStop) stopSegment(world)
+        else if (chain[0].kind == OpRecover) recoverySegment(USE_EPOCH, world, ok)
+        else restartSegment(USE_EPOCH, world, allowed, ok)),
+    }
   }
 
   /// A speech engine ends by itself; its `onUnexpectedEnd` task waits.
   action engineEnds(micSide: bool): bool = all {
+    outside,
     if (micSide) env.micEngine else env.sysEngine,
     become({ ...world, env: { ...env,
       micEngine: if (micSide) false else env.micEngine,
@@ -386,12 +480,14 @@ module RecorderLifecycle {
   /// The `onUnexpectedEnd` task runs `recoverFromSpeechEnd`.
   action onSpeechEnd(ended: SpeechEnd): bool = all {
     env.speechEnds.contains(ended),
+    countStep,
     chain.length() < MAX_CHAIN,
     become(recoverFromSpeechEnd({ ...world, env: { ...env, speechEnds: env.speechEnds.exclude(Set(ended)) } }, ended.token)),
   }
 
   /// The microphone capture stops by itself (a headset is connected).
   action micLost: bool = all {
+    outside,
     env.micRunning,
     become({ ...world, env: { ...env, micRunning: false, micLosses: env.micLosses.union(Set(env.captureRun)) } }),
   }
@@ -401,6 +497,7 @@ module RecorderLifecycle {
     val w = { ...world, env: { ...env, micLosses: env.micLosses.exclude(Set(lostRun)) } }
     all {
       env.micLosses.contains(lostRun),
+      countStep,
       chain.length() < MAX_CHAIN,
       become(
         if (r.desiredRunning and r.listening and r.micCaptureActive and lostRun == r.micRun)
@@ -411,6 +508,7 @@ module RecorderLifecycle {
 
   /// The system-audio stream stops by itself; `onStopped` clears `systemActive` at once.
   action sysLost: bool = all {
+    outside,
     env.sysRunning,
     r.systemActive,
     become({ ...world, r: { ...r, systemActive: false }, env: { ...env, sysRunning: false, sysLoss: true } }),
@@ -421,6 +519,7 @@ module RecorderLifecycle {
     val w = { ...world, env: { ...env, sysLoss: false } }
     all {
       env.sysLoss,
+      countStep,
       chain.length() < MAX_CHAIN,
       become(
         if (r.desiredRunning and r.listening) enqueue(w, op(OpRestart, r.lifecycleEpoch, 0, false, Sys))
@@ -433,6 +532,7 @@ module RecorderLifecycle {
     val w = { ...world, env: { ...env, retries: env.retries.exclude(Set(t)) } }
     all {
       env.retries.contains(t),
+      countStep,
       chain.length() < MAX_CHAIN,
       become(
         if (isCurrent(USE_EPOCH, r, t.epoch)) enqueue(w, op(OpRestart, t.epoch, 0, false, t.source))
@@ -440,7 +540,32 @@ module RecorderLifecycle {
     }
   }
 
+  /// The quiet point: from here on the user asks for nothing, and nothing
+  /// stops by itself. With `broken`, nothing starts again.
+  action goQuiet(broken: bool): bool = all {
+    not(quiet.on),
+    quiet' = {
+      ...quiet, on: true, broken: broken,
+      stopping: chain.select(o => o.kind == OpStop).length() > 0,
+      starting: chain.length() > 0 and chain[chain.length() - 1].kind == OpStart,
+      sourceLost: env.micLosses != Set() or env.sysLoss or env.retries != Set()
+        or chain.select(o => o.kind == OpRestart).length() > 0,
+    },
+    become(world),
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A hang
+  /// makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    become(world),
+  }
+
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet broken = Set(true, false).oneOf()
     nondet withSystem = Set(true, false).oneOf()
     nondet okRoll = 1.to(8).oneOf()
     val ok = okRoll > 1
@@ -465,6 +590,8 @@ module RecorderLifecycle {
       all { hardwareActs == 3, sysLost },
       onSysStopped,
       onRetry(retry),
+      all { quietPick == 1, goQuiet(broken) },
+      tick,
     }
   }
 
@@ -525,6 +652,18 @@ module RecorderLifecycle {
       env.sysEngine,
     }
 
+  /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// A requested stop completes: nothing runs, and the window does not show
+  /// Listening. `stoppedIsSilent` says which parts are off.
+  invariant stopCompletesInTime: bool =
+    (settleDue and not(r.desiredRunning)) implies (idle and not(r.stopQueued) and not(r.listening))
+
+  /// No lifecycle work is left, and a recorder that wants to run listens.
+  invariant lifecycleSettlesInTime: bool =
+    settleDue implies (idle and r.listening == r.desiredRunning and not(r.recoveryInFlight))
+
   // ---------------------------------------------------------------- observations
 
   def saw(n: Note): bool = abs.seen.contains(n)
@@ -550,10 +689,48 @@ module RecorderLifecycle {
 
 /// The real code: every `guard isCurrent(epoch)` is there.
 module RecorderLifecycleGuarded {
-  import RecorderLifecycle(USE_EPOCH = true, MAX_CHAIN = 4).*
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 18).*
 }
 
 /// Counterexample demo: the same code without the epoch checks.
 module RecorderLifecycleUnguarded {
-  import RecorderLifecycle(USE_EPOCH = false, MAX_CHAIN = 4).*
+  import RecorderLifecycle(
+    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 18).*
+}
+
+/// The instance of the liveness invariants: runs go quiet, and most of them
+/// reach the bound.
+module RecorderLifecycleLive {
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
+
+  /// A stop waited or ran at the quiet point, and completed.
+  observation quietStopCompleted: bool = quiet.stopping and settleDue and not(r.desiredRunning)
+  /// The last request at the quiet point was a start, and the recorder listens.
+  observation quietStartListens: bool = quiet.starting and settleDue and r.listening
+  /// A start could not succeed, and the recorder gave up.
+  observation quietStartGaveUp: bool = quiet.starting and quiet.broken and settleDue and abs.gaveUp
+  /// A source was lost at the quiet point, and a restart of it was tried.
+  observation quietSourceRestarted: bool =
+    quiet.sourceLost and settleDue and quiet.restarts.get(Mic) + quiet.restarts.get(Sys) > 0
+}
+
+/// Counterexample demo: no restart budget. A source that cannot start is tried
+/// again for ever.
+module RecorderLifecycleNoBudget {
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = false, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
+}
+
+/// Counterexample demo: an awaited call of an engine never returns. The stop
+/// behind it never runs.
+module RecorderLifecycleWedged {
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = false,
+    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
 }

@@ -38,13 +38,18 @@ INSTANCES=(
   AsyncQueue.qnt:AsyncQueueSmall
   Transcript.qnt:TranscriptSmall
   LanePool.qnt:LanePoolSmall
+  LanePool.qnt:LanePoolLive
   QueryLanes.qnt:QueryLanesSmall
+  QueryLanes.qnt:QueryLanesLive
   ClassifierSession.qnt:ClassifierSessionSmall
   AutoPipeline.qnt:AutoPipelineLocked
   AutoPipeline.qnt:AutoPipelineReplay
+  AutoPipeline.qnt:AutoPipelineLive
   AgentSession.qnt:AgentSessionSmall
   AgentSession.qnt:AgentSessionWarmUpCli
+  AgentSession.qnt:AgentSessionLive
   CodexSession.qnt:CodexSessionLocked
+  CodexSession.qnt:CodexSessionLive
   CardFrames.qnt:CardFramesSmall
   CardFrames.qnt:CardFramesLive
   WriteDebounce.qnt:WriteDebounceSmall
@@ -52,17 +57,22 @@ INSTANCES=(
   StallDetector.qnt:StallDetectorSmall
   StallDetector.qnt:StallDetectorReplay
   MainThreadWatchdog.qnt:MainThreadWatchdogLocked
+  MainThreadWatchdog.qnt:MainThreadWatchdogLive
   DocumentRequestHandlers.qnt:DocumentRequestHandlersSmall
+  DocumentRequestHandlers.qnt:DocumentRequestHandlersLive
   SidecarSupervisor.qnt:SidecarSupervisorSmall
   SidecarSupervisor.qnt:SidecarSupervisorLive
   RecorderLifecycle.qnt:RecorderLifecycleGuarded
+  RecorderLifecycle.qnt:RecorderLifecycleLive
   RecordingClose.qnt:RecordingCloseGuarded
   RecordingClose.qnt:RecordingCloseReplay
   RecordingClose.qnt:RecordingCloseLive
   RecordingControl.qnt:RecordingControlGuarded
+  RecordingControl.qnt:RecordingControlLive
   SessionWriter.qnt:SessionWriterGuarded
   TranscriptAutoScroll.qnt:TranscriptAutoScrollSmall
   SessionFolderWatch.qnt:SessionFolderWatchGuarded
+  SessionFolderWatch.qnt:SessionFolderWatchLive
   OneShotLanes.qnt:OneShotLanesSmall
   OneShotLanes.qnt:OneShotLanesLive
 )
@@ -114,6 +124,26 @@ COUNTEREXAMPLES=(
   OneShotLanes.qnt:OneShotLanesUnguardedLane:everyRequestAnswered,fieldsAgree
   OneShotLanes.qnt:OneShotLanesNoTimeout:requestsSettleInTime
   OneShotLanes.qnt:OneShotLanesNoSlotRelease:requestsSettleInTime
+  AutoPipeline.qnt:AutoPipelineNoRerun:linesSettleInTime
+  AutoPipeline.qnt:AutoPipelineNoCardDrain:researchSettlesInTime
+  AutoPipeline.qnt:AutoPipelineNoWarmUpDrain:researchSettlesInTime
+  AgentSession.qnt:AgentSessionNoTimeout:tasksResolveInTime
+  CodexSession.qnt:CodexSessionNoTimeout:tasksResolveInTime
+  CodexSession.qnt:CodexSessionNoTimeout:queuedTasksStartInTime
+  CodexSession.qnt:CodexSessionNoFinishDrain:queuedTasksStartInTime
+  LanePool.qnt:LanePoolNoReleaseTrim:poolSettlesInTime
+  LanePool.qnt:LanePoolNoReleaseDrain:waitersServedInTime
+  QueryLanes.qnt:QueryLanesNoReleaseDrop:lanesSettleInTime
+  DocumentRequestHandlers.qnt:DocumentRequestHandlersNoFailAll:requestsSettleInTime
+  DocumentRequestHandlers.qnt:DocumentRequestHandlersSilent:requestsSettleInTime
+  RecorderLifecycle.qnt:RecorderLifecycleNoBudget:lifecycleSettlesInTime
+  RecorderLifecycle.qnt:RecorderLifecycleWedged:stopCompletesInTime
+  RecorderLifecycle.qnt:RecorderLifecycleWedged:lifecycleSettlesInTime
+  RecordingControl.qnt:RecordingControlNoStopMark:startsEndInTime
+  RecordingControl.qnt:RecordingControlWedged:startsEndInTime
+  SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:browserSettlesInTime
+  SessionFolderWatch.qnt:SessionFolderWatchNoConfigReload:browserSettlesInTime
+  MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:stallReportedInTime
 )
 
 fail() {

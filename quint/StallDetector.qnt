@@ -20,6 +20,12 @@
  * without a ping. MainThreadWatchdog.qnt models the class that calls it from
  * two threads.
  *
+ * The struct starts nothing: it answers calls, so it has no liveness of its
+ * own (issue #170). What it must do is report on the first check that finds
+ * the ping THRESHOLD or more old (`stallReportedAtCheck`, with the time of
+ * the last check in `lastCheck`). MainThreadWatchdog.qnt says that the checks
+ * come, so a stall is reported in time (`stallReportedInTime` there).
+ *
  * Left out: `HangSamples` and the stack sample, which are file I/O.
  */
 module StallDetector {
@@ -48,6 +54,8 @@ module StallDetector {
   var lastPinged: bool
   var lastStall: OptInt
   var lastReplied: OptInt
+  /// The time of the last `check` call (abstract model).
+  var lastCheck: OptInt
 
   // ---------------------------------------------------------------- functional layer
 
@@ -112,6 +120,7 @@ module StallDetector {
     lastPinged' = false,
     lastStall' = None,
     lastReplied' = None,
+    lastCheck' = None,
   }
 
   /// The clock moves on by `dt` units.
@@ -124,6 +133,7 @@ module StallDetector {
     lastPinged' = lastPinged,
     lastStall' = lastStall,
     lastReplied' = lastReplied,
+    lastCheck' = lastCheck,
   }
 
   /// `ping(at: now)`.
@@ -135,6 +145,7 @@ module StallDetector {
       now' = now,
       history' = if (sent) history.append(Pinged(now)) else history,
       lastPinged' = sent,
+      lastCheck' = lastCheck,
       lastStall' = lastStall,
       lastReplied' = lastReplied,
     }
@@ -153,6 +164,7 @@ module StallDetector {
       },
       lastPinged' = lastPinged,
       lastStall' = stall,
+      lastCheck' = Some(now),
       lastReplied' = lastReplied,
     }
   }
@@ -166,6 +178,7 @@ module StallDetector {
     lastPinged' = lastPinged,
     lastStall' = lastStall,
     lastReplied' = repliedResult(pending, reported, now),
+    lastCheck' = lastCheck,
   }
 
   action step = {
@@ -203,6 +216,17 @@ module StallDetector {
 
   /// A report is at least THRESHOLD long.
   invariant reportsPassThreshold: bool = reportsOf(history).foldl(true, (ok, len) => ok and len >= THRESHOLD)
+
+  /// A stall is reported at the first check that finds the ping THRESHOLD or
+  /// more old: once such a check came, `reported` is true until the answer.
+  invariant stallReportedAtCheck: bool =
+    match pending {
+      | Some(t) => match lastCheck {
+        | Some(at) => at - t >= THRESHOLD implies reported
+        | None => true
+      }
+      | None => true
+    }
 
   /// The result of the last `replied` call, while it is the last event: the
   /// length of the stall from its ping if one was reported, else nothing.

@@ -20,6 +20,24 @@
  * of an id that is open, which would drop the first handler without a frame.
  * `receive`, `remove` and `failAll` can name any id, also an unknown one.
  *
+ * Bounded liveness (issue #170; see README.md). The registry itself starts
+ * nothing: a request ends when its terminal frame comes, or when `failAll`
+ * runs. At the quiet point (`goQuiet`), the user sends and discards no
+ * request, and no streamed text comes. With `down`, the sidecar's process
+ * ended: no frame comes again, and SidecarManager calls `failAll` (at a
+ * crash, a failed spawn, a stop and a replacement). Without it, the sidecar
+ * sends the last frame of each request that it got (OneShotLanes.qnt,
+ * `requestsSettleInTime`). `tick` (time passes) fires only when none of these
+ * can come. Then within SETTLE_STEPS steps each request has a terminal status
+ * (`requestsSettleInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 4 steps, and SETTLE_STEPS = 6 adds a margin.
+ * Each instance without one of these is a counterexample demo:
+ * - USE_FAIL_ALL = false removes the calls of `failAll`: the requests of a
+ *   sidecar that ended wait for ever.
+ * - SIDECAR_ANSWERS = false takes out the assumption on the sidecar. The app
+ *   has no timeout of its own for a document request.
+ *
  * Left out: the bodies of the frames, other than which value they carry, and
  * the effect of a handler on the Sessions view.
  */
@@ -30,10 +48,29 @@ module DocumentRequestHandlers {
   const REASONS: Set[str]
   /// The highest request id (keeps the runs small).
   const MAX_ID: int
+  /// true models the calls of `failAll` when the sidecar's process ends.
+  const USE_FAIL_ALL: bool
+  /// The assumption that a running sidecar answers each request.
+  const SIDECAR_ANSWERS: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariant: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type Status = Open | Answered | Removed | FailedAll
 
   type Frame = { body: str, state: str }
+
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // The sidecar's process ended at the quiet point.
+    down: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // How many requests were open at the quiet point.
+    open: int,
+  }
 
   /// The keys of `handlers`.
   var handlers: Set[int]
@@ -45,6 +82,7 @@ module DocumentRequestHandlers {
   var delivered: int -> List[Frame]
   /// The ids of the `receive` calls that found no handler (for the observations).
   var ignored: Set[int]
+  var quiet: Quiet
 
   pure val STATES: Set[str] = Set("streaming", "done", "failed", "cancelled")
 
@@ -79,9 +117,35 @@ module DocumentRequestHandlers {
     status' = Map(),
     delivered' = Map(),
     ignored' = Set(),
+    quiet' = { on: false, down: false, steps: 0, open: 0 },
   }
 
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // fires only when none of them holds.
+
+  /// A frame can come for `id`. After the quiet point, only the terminal
+  /// frame of an open request, from a running sidecar.
+  def canReceive(id: int, state: str): bool =
+    quiet.on implies and {
+      SIDECAR_ANSWERS,
+      not(quiet.down),
+      handlers.contains(id),
+      isTerminal(state),
+    }
+
+  /// `failAll` can run. After the quiet point, once, when the process ended.
+  def canFailAll: bool = quiet.on implies (USE_FAIL_ALL and quiet.down and handlers != Set())
+
+  def anyTaskCanRun: bool = canFailAll or handlers.exists(id => canReceive(id, "done"))
+
   action register: bool = all {
+    outside,
     canRegister(nextId, MAX_ID),
     handlers' = applyRegister(handlers, nextId),
     nextId' = nextId + 1,
@@ -91,6 +155,7 @@ module DocumentRequestHandlers {
   }
 
   action remove(id: int): bool = all {
+    outside,
     handlers' = applyRemove(handlers, id),
     nextId' = nextId,
     status' = if (handlers.contains(id)) status.put(id, Removed) else status,
@@ -99,6 +164,8 @@ module DocumentRequestHandlers {
   }
 
   action receive(id: int, body: str, state: str): bool = all {
+    canReceive(id, state),
+    countStep,
     handlers' = applyReceive(handlers, id, state),
     nextId' = nextId,
     status' = if (handlers.contains(id) and isTerminal(state)) status.put(id, Answered) else status,
@@ -109,6 +176,8 @@ module DocumentRequestHandlers {
   }
 
   action failAll(reason: str): bool = all {
+    canFailAll,
+    countStep,
     handlers' = Set(),
     nextId' = nextId,
     status' = status.keys().mapBy(id => if (handlers.contains(id)) FailedAll else status.get(id)),
@@ -118,16 +187,47 @@ module DocumentRequestHandlers {
     ignored' = ignored,
   }
 
+  action sameRegistry: bool = all {
+    handlers' = handlers,
+    nextId' = nextId,
+    status' = status,
+    delivered' = delivered,
+    ignored' = ignored,
+  }
+
+  /// The quiet point: from here on the user does nothing new, and no
+  /// streamed text comes. With `down`, the sidecar's process ended.
+  action goQuiet(down: bool): bool = all {
+    not(quiet.on),
+    quiet' = { on: true, down: down, steps: 0, open: handlers.size() },
+    sameRegistry,
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A hang
+  /// makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    sameRegistry,
+  }
+
   action step = {
-    nondet id = 0.to(nextId).oneOf()
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet down = Set(true, false).oneOf()
     nondet body = BODIES.oneOf()
-    nondet state = STATES.oneOf()
     nondet reason = REASONS.oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet state = STATES.oneOf()
+    nondet id = 0.to(nextId).oneOf()
     any {
       register,
       remove(id),
       receive(id, body, state),
       failAll(reason),
+      all { quietPick == 1, goQuiet(down) },
+      tick,
     }
   }
 
@@ -162,6 +262,13 @@ module DocumentRequestHandlers {
       }
     })
 
+  /// The liveness invariant holds from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// Each request reaches a terminal status: its handler gets a last frame,
+  /// or the user discarded it.
+  invariant requestsSettleInTime: bool = settleDue implies openRequests(status) == Set()
+
   // ---------------------------------------------------------------- observations
 
   observation registered: bool = nextId > 0
@@ -182,5 +289,43 @@ module DocumentRequestHandlersSmall {
     BODIES = Set("partial", "answer"),
     REASONS = Set("sidecar crashed", "sidecar stopped"),
     MAX_ID = 4,
+    USE_FAIL_ALL = true, SIDECAR_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 6,
+  ).*
+}
+
+/// The instance of the liveness invariant: runs go quiet, and most of them
+/// reach the bound.
+module DocumentRequestHandlersLive {
+  import DocumentRequestHandlers(
+    BODIES = Set("partial", "answer"),
+    REASONS = Set("sidecar crashed", "sidecar stopped"),
+    MAX_ID = 4,
+    USE_FAIL_ALL = true, SIDECAR_ANSWERS = true, QUIET_ODDS = 10, SETTLE_STEPS = 6,
+  ).*
+
+  /// Requests were open when the sidecar's process ended, and each one failed.
+  observation openRequestsFailed: bool = quiet.down and quiet.open > 0 and settleDue
+  /// Two requests were open at the quiet point, and the sidecar ended both.
+  observation openRequestsAnswered: bool = not(quiet.down) and quiet.open >= 2 and settleDue
+}
+
+/// Counterexample demo: nothing fails the open requests when the sidecar ends.
+module DocumentRequestHandlersNoFailAll {
+  import DocumentRequestHandlers(
+    BODIES = Set("partial", "answer"),
+    REASONS = Set("sidecar crashed", "sidecar stopped"),
+    MAX_ID = 4,
+    USE_FAIL_ALL = false, SIDECAR_ANSWERS = true, QUIET_ODDS = 10, SETTLE_STEPS = 6,
+  ).*
+}
+
+/// Counterexample demo: a running sidecar that does not answer. The request
+/// waits for ever.
+module DocumentRequestHandlersSilent {
+  import DocumentRequestHandlers(
+    BODIES = Set("partial", "answer"),
+    REASONS = Set("sidecar crashed", "sidecar stopped"),
+    MAX_ID = 4,
+    USE_FAIL_ALL = true, SIDECAR_ANSWERS = false, QUIET_ODDS = 10, SETTLE_STEPS = 6,
   ).*
 }

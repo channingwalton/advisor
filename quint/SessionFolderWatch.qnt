@@ -41,6 +41,24 @@
  * work: a reload moves the watch and then scans the folder, so a new stream
  * loses no change. A run with no check breaks no invariant here.
  *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the user, Preferences and the other apps stop. After it only
+ * the stream's latency, the reports on the main queue and the handler of
+ * `advisorConfigChanged` run, and `tick` (time passes) fires only when none
+ * of them can. Then, within SETTLE_STEPS steps, the browser owes the user no
+ * change, no change and no report waits, and the browser lists the folder in
+ * config.json (`browserSettlesInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 4 steps, and SETTLE_STEPS = 6 adds a margin.
+ * Two constants take out a guard that this invariant depends on:
+ * - USE_REPORT_RELOAD = false removes the `reload()` of the view's
+ *   `advisorSessionsChanged` handler for a report of the watch.
+ * - USE_CONFIG_RELOAD = false removes the reload for a new session folder
+ *   (#159): the browser keeps the old folder.
+ * A stream that does not start (a failed `FSEventStreamStart`) is tried again
+ * only at the next reload. A change by another app until then is not owed
+ * here, and the browser shows it only at that reload.
+ *
  * Left out: the paths and the flags (the unit tests check `reports`), the
  * order of the changes, a folder that moves (`RootChanged`), and the
  * latency itself: the stream can deliver at any time.
@@ -52,6 +70,14 @@ module SessionFolderWatch {
   const FOLDERS: Set[int]
   /// The most changes in one run.
   const MAX_CHANGES: int
+  /// true models the reload of the `advisorSessionsChanged` handler.
+  const USE_REPORT_RELOAD: bool
+  /// true models the reload of the `advisorConfigChanged` handler.
+  const USE_CONFIG_RELOAD: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariant: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type Change = { id: int, folder: int, item: int, visible: bool }
 
@@ -86,9 +112,20 @@ module SessionFolderWatch {
 
   type World = { c: Code, e: Env, a: Abstract }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // What waited at the quiet point (for the observations).
+    owed: bool,
+    oldFolder: bool,
+  }
+
   var c: Code
   var e: Env
   var a: Abstract
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -132,7 +169,8 @@ module SessionFolderWatch {
   }
 
   /// `onChange`: the view posts `advisorSessionsChanged`, and reloads.
-  pure def onChange(x: World, ok: bool): World = saw(reload(x, ok), Reported)
+  pure def onChange(x: World, ok: bool): World =
+    saw(if (USE_REPORT_RELOAD) reload(x, ok) else x, Reported)
 
   /// `receive`: the changes that the watch reports, with the live note now.
   pure def reported(x: World, batch: Set[Change]): Set[int] =
@@ -145,7 +183,23 @@ module SessionFolderWatch {
     c' = { obj: 0, stream: 0, folder: 0, listed: 0 },
     e' = { config: 1, shown: false, streams: Map(), jobs: Map(), live: 0, changes: 0, nextId: 1, inCallback: false },
     a' = { owed: Set(), stoppedInCallback: false, seen: Set() },
+    quiet' = { on: false, steps: 0, owed: false, oldFolder: false },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // fires only when none of them holds.
+
+  def canDeliver: bool = c.stream != 0 and e.streams.get(c.stream).pending != Set()
+
+  def canNotifyConfig: bool = USE_CONFIG_RELOAD and e.shown and e.config != c.listed
+
+  def anyTaskCanRun: bool = canDeliver or canNotifyConfig or e.jobs.keys() != Set()
 
   def world: World = { c: c, e: e, a: a }
 
@@ -159,6 +213,7 @@ module SessionFolderWatch {
   action appear(ok: bool): bool = {
     val n = newId(world)
     all {
+      outside,
       not(e.shown),
       become(saw(reload({ ...n.x, c: { ...n.x.c, obj: n.id }, e: { ...n.x.e, shown: true } }, ok), Appeared)),
     }
@@ -169,6 +224,7 @@ module SessionFolderWatch {
   action disappear: bool = {
     val x = stop(world)
     all {
+      outside,
       e.shown,
       become(saw({ ...x,
         c: { ...x.c, obj: 0 },
@@ -179,20 +235,22 @@ module SessionFolderWatch {
 
   /// An in-app action posts `advisorSessionsChanged`, and the view reloads.
   action appPost(ok: bool): bool = all {
+    outside,
     e.shown,
     become(reload(world, ok)),
   }
 
   /// Preferences writes a new session folder to config.json.
   action configWritten(f: int): bool = all {
+    outside,
     f != e.config,
     become(saw({ ...world, e: { ...e, config: f } }, ConfigWritten)),
   }
 
   /// `advisorConfigChanged`: a folder other than the listed one reloads.
   action configNotified(ok: bool): bool = all {
-    e.shown,
-    e.config != c.listed,
+    canNotifyConfig,
+    countStep,
     become(reload(world, ok)),
   }
 
@@ -206,6 +264,7 @@ module SessionFolderWatch {
         pending: e.streams.get(c.stream).pending.union(Set(ch)) }) else n.x.e.streams
     val owes = held and e.shown and visible and note != e.live
     all {
+      outside,
       e.changes < MAX_CHANGES,
       note == 1 or (note == e.live and note != 0),
       become({ ...n.x,
@@ -217,9 +276,12 @@ module SessionFolderWatch {
   /// A recording starts a new live note, or ends.
   action sessionToggles: bool = {
     val n = newId(world)
-    become(
-      if (e.live == 0) saw({ ...n.x, e: { ...n.x.e, live: n.id } }, SessionStarted)
-      else saw({ ...world, e: { ...e, live: 0 } }, SessionEnded))
+    all {
+      outside,
+      become(
+        if (e.live == 0) saw({ ...n.x, e: { ...n.x.e, live: n.id } }, SessionStarted)
+        else saw({ ...world, e: { ...e, live: 0 } }, SessionEnded)),
+    }
   }
 
   /// The stream gives the changes that it holds (`receive`). A batch with a
@@ -233,8 +295,8 @@ module SessionFolderWatch {
     val y = if (ignoredLive) saw(x, LiveIgnored) else x
     val n = newId(y)
     all {
-      c.stream != 0,
-      s.pending != Set(),
+      canDeliver,
+      countStep,
       become(saw(
         if (ids == Set()) saw(y, OnlyIgnored)
         else if (USE_DEFER) { ...n.x, e: { ...n.x.e, jobs: n.x.e.jobs.put(n.id, { obj: c.obj, changes: ids }) } }
@@ -252,6 +314,7 @@ module SessionFolderWatch {
     val x = { ...world, e: { ...e, jobs: e.jobs.keys().exclude(Set(j)).mapBy(k => e.jobs.get(k)) } }
     all {
       e.jobs.keys().contains(j),
+      countStep,
       become(
         if (job.obj != 0 and job.obj == c.obj) {
           val r = onChange(x, ok)
@@ -262,17 +325,37 @@ module SessionFolderWatch {
     }
   }
 
+  /// The quiet point: from here on the user, Preferences and the other apps
+  /// do nothing new.
+  action goQuiet: bool = all {
+    not(quiet.on),
+    quiet' = { on: true, steps: 0, owed: a.owed != Set(), oldFolder: e.shown and e.config != c.listed },
+    become(world),
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A lost
+  /// change makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    become(world),
+  }
+
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet okRoll = 1.to(4).oneOf()
     val ok = okRoll > 1
     nondet f = FOLDERS.oneOf()
     nondet visibleRoll = 1.to(3).oneOf()
     val visible = visibleRoll > 1
     nondet note = Set(1, e.live).oneOf()
-    nondet j = e.jobs.keys().union(Set(0)).oneOf()
     // The view and Preferences change on one pick in four, so that the runs
     // reach the stream's own actions more often.
     nondet rarePick = 1.to(4).oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet j = e.jobs.keys().union(Set(0)).oneOf()
     any {
       all { rarePick == 1, appear(ok) },
       all { rarePick == 1, disappear },
@@ -283,6 +366,8 @@ module SessionFolderWatch {
       all { rarePick == 1, sessionToggles },
       deliver(ok),
       runJob(j, ok),
+      all { quietPick == 1, goQuiet },
+      tick,
     }
   }
 
@@ -312,6 +397,18 @@ module SessionFolderWatch {
   /// The stream is never stopped inside its own callback.
   invariant noStopInsideCallback: bool = not(a.stoppedInCallback)
 
+  /// The liveness invariant holds from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// A change by another app reaches the browser, and the browser lists the
+  /// session folder of config.json.
+  invariant browserSettlesInTime: bool = settleDue implies and {
+    a.owed == Set(),
+    not(canDeliver),
+    e.jobs.keys() == Set(),
+    e.shown implies c.listed == e.config,
+  }
+
   // ---------------------------------------------------------------- observations
 
   observation appeared: bool = a.seen.contains(Appeared)
@@ -334,10 +431,41 @@ module SessionFolderWatch {
 
 /// The instance that `quint run` uses.
 module SessionFolderWatchGuarded {
-  import SessionFolderWatch(USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6).*
+  import SessionFolderWatch(
+    USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
 
 /// Counterexample demo: the report runs inside the stream's callback.
 module SessionFolderWatchUndeferred {
-  import SessionFolderWatch(USE_DEFER = false, FOLDERS = Set(1, 2), MAX_CHANGES = 6).*
+  import SessionFolderWatch(
+    USE_DEFER = false, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
+}
+
+/// The instance of the liveness invariant: runs go quiet, and most of them
+/// reach the bound.
+module SessionFolderWatchLive {
+  import SessionFolderWatch(
+    USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = true, QUIET_ODDS = 10, SETTLE_STEPS = 6).*
+
+  /// A change was owed at the quiet point, and reached the browser.
+  observation quietChangeShown: bool = quiet.owed and settleDue
+  /// The browser listed an old folder at the quiet point, and lists the new one.
+  observation quietFolderMoved: bool = quiet.oldFolder and settleDue
+}
+
+/// Counterexample demo: a report of the watch does not reload the browser.
+module SessionFolderWatchNoReportReload {
+  import SessionFolderWatch(
+    USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = false, USE_CONFIG_RELOAD = true, QUIET_ODDS = 10, SETTLE_STEPS = 6).*
+}
+
+/// Counterexample demo: a new session folder does not reload the browser.
+module SessionFolderWatchNoConfigReload {
+  import SessionFolderWatch(
+    USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = false, QUIET_ODDS = 10, SETTLE_STEPS = 6).*
 }

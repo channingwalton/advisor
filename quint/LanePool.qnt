@@ -21,6 +21,29 @@
  * (in `all`) until its release; each lane that leaves is reset and shed
  * exactly once; `free()` returns only an idle lane within the size.
  *
+ * Bounded liveness (issue #170; see README.md). The pool itself starts
+ * nothing: it answers the calls of AutoPipeline. So the check also models the
+ * caller's part: a card that gets no lane waits (`waiting`), and the caller
+ * asks again (`claimWaiting`, its `drain()`) after each release and each
+ * resize (`drainDue`); a session start empties its queue. The safety and
+ * replay instances have MAX_WAITING = 0, so no card waits in them.
+ * At the quiet point (`goQuiet`), no new card, resize or session start comes,
+ * and each card that holds a lane still ends (CardFrames.qnt). After it only
+ * releases and the caller's drains run, and `tick` (time passes) fires only
+ * when none of them can. Then, within SETTLE_STEPS steps plus two steps for
+ * each card that held a lane or waited at the quiet point (`backlog`: its
+ * release, and the drain after it, which can find no lane):
+ * - each card that waited got a lane (`waitersServedInTime`);
+ * - every lane is idle, the pool is within its size, and no retired lane is
+ *   listed (`poolSettlesInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 1 step beyond the backlog, and SETTLE_STEPS = 2 adds a margin.
+ * Two constants take out a guard that these invariants depend on:
+ * - USE_RELEASE_TRIM = false removes the `trim()` of `release`: an excess lane
+ *   stays, with its CLI, until the next dispatch.
+ * - USE_RELEASE_DRAIN = false removes the caller's `drain()` after a release:
+ *   a card waits for ever on a free lane.
+ *
  * Left out: a session reset that throws (the unit test "a drop that throws
  * at reset still retires that lane once" covers it), and the sessions
  * themselves (a reset is a count).
@@ -30,6 +53,17 @@ module LanePool {
   const SIZES: Set[int]
   /// The size at construction.
   const INITIAL_SIZE: int
+  /// The most cards that wait for a lane (0: no card waits).
+  const MAX_WAITING: int
+  /// true models `trim()` in `release`.
+  const USE_RELEASE_TRIM: bool
+  /// true models the caller's `drain()` after a release.
+  const USE_RELEASE_DRAIN: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet
+  /// point, on top of the backlog.
+  const SETTLE_STEPS: int
 
   type LaneId = int
   /// `name` is n in `research<n>`.
@@ -46,6 +80,20 @@ module LanePool {
     nextId: LaneId,
   }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // Two steps for each card that held a lane or waited for one at the
+    // quiet point: its release, and the drain after it.
+    backlog: int,
+    // What went on at the quiet point (for the observations).
+    waited: bool,
+    excess: bool,
+    retired: bool,
+  }
+
   var pool: Pool
   /// The lanes that the caller holds (the abstract model).
   var claimed: Set[LaneId]
@@ -55,6 +103,11 @@ module LanePool {
   var lastFree: LaneId
   /// The last `free()` result agreed with the abstract rule (`freeRule`).
   var lastFreeValid: bool
+  /// The cards that wait for a lane, in the caller's queue.
+  var waiting: int
+  /// The caller drains its queue next.
+  var drainDue: bool
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -126,7 +179,7 @@ module LanePool {
 
   pure def applyRelease(p: Pool, id: LaneId): Pool = {
     val q = setBusy(p, id, false)
-    if (listHas(q.lanes, id)) trim(q) else { ...q, retired: q.retired.select(x => x != id) }
+    if (listHas(q.lanes, id)) (if (USE_RELEASE_TRIM) trim(q) else q) else { ...q, retired: q.retired.select(x => x != id) }
   }
 
   pure def applyResize(p: Pool, n: int): Pool = trim({ ...p, max: n })
@@ -152,12 +205,32 @@ module LanePool {
     everClaimed' = Set(),
     lastFree' = -1,
     lastFreeValid' = true,
+    waiting' = 0,
+    drainDue' = false,
+    quiet' = { on: false, steps: 0, backlog: 0, waited: false, excess: false, retired: false },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point: a card
+  // ends (`canRelease`), and the caller drains. `tick` fires only when none
+  // of them holds.
+
+  def canDrain: bool = drainDue and waiting > 0
+
+  def anyTaskCanRun: bool = canDrain or pool.info.keys().exists(id => canRelease(pool, id))
 
   /// `free()` without a claim (a caller that only looks).
   action free: bool = {
     val q = applyFree(pool)
     all {
+      outside,
+      waiting' = waiting,
+      drainDue' = drainDue,
       pool' = q,
       claimed' = claimed,
       everClaimed' = everClaimed,
@@ -167,7 +240,7 @@ module LanePool {
   }
 
   /// `free()`, then `lane.busy = true` on the result (AutoPipeline.drain).
-  action claim: bool = {
+  action claimLane: bool = {
     val q = applyFree(pool)
     val id = firstIdle(q)
     all {
@@ -179,8 +252,32 @@ module LanePool {
     }
   }
 
+  /// A new card asks for a lane. With no lane, it waits.
+  action claim: bool = all {
+    outside,
+    claimLane,
+    waiting' = if (firstIdle(applyFree(pool)) < 0 and waiting < MAX_WAITING) waiting + 1 else waiting,
+    drainDue' = drainDue,
+  }
+
+  /// The caller's `drain()`: a card that waits asks again. With no lane, the
+  /// caller waits for the next release.
+  action claimWaiting: bool = {
+    val served = firstIdle(applyFree(pool)) >= 0
+    all {
+      canDrain,
+      countStep,
+      claimLane,
+      waiting' = if (served) waiting - 1 else waiting,
+      drainDue' = served,
+    }
+  }
+
   action release(id: LaneId): bool = all {
     canRelease(pool, id),
+    countStep,
+    waiting' = waiting,
+    drainDue' = (drainDue or (USE_RELEASE_DRAIN and waiting > 0)),
     pool' = applyRelease(pool, id),
     claimed' = claimed.exclude(Set(id)),
     everClaimed' = everClaimed,
@@ -188,7 +285,11 @@ module LanePool {
     lastFreeValid' = lastFreeValid,
   }
 
+  /// A change of the size; main.ts then calls `pipeline.drain()`.
   action resize(n: int): bool = all {
+    outside,
+    waiting' = waiting,
+    drainDue' = (drainDue or waiting > 0),
     pool' = applyResize(pool, n),
     claimed' = claimed,
     everClaimed' = everClaimed,
@@ -196,8 +297,11 @@ module LanePool {
     lastFreeValid' = lastFreeValid,
   }
 
-  /// A session start.
+  /// A session start. The caller's `start()` empties its queue.
   action reset: bool = all {
+    outside,
+    waiting' = 0,
+    drainDue' = false,
     pool' = applyReset(pool),
     claimed' = claimed,
     everClaimed' = everClaimed,
@@ -205,15 +309,50 @@ module LanePool {
     lastFreeValid' = lastFreeValid,
   }
 
+  action samePool: bool = all {
+    pool' = pool,
+    claimed' = claimed,
+    everClaimed' = everClaimed,
+    lastFree' = lastFree,
+    lastFreeValid' = lastFreeValid,
+    waiting' = waiting,
+    drainDue' = drainDue,
+  }
+
+  /// The quiet point: from here on no new card, resize or session start comes.
+  action goQuiet: bool = all {
+    not(quiet.on),
+    samePool,
+    quiet' = {
+      on: true, steps: 0, backlog: 2 * (claimed.size() + waiting), waited: waiting > 0,
+      excess: pool.lanes.length() > pool.max, retired: pool.retired.length() > 0,
+    },
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A hang
+  /// makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    samePool,
+  }
+
   action step = {
-    nondet id = 0.to(pool.nextId).oneOf()
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet n = SIZES.oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet id = 0.to(pool.nextId).oneOf()
     any {
       free,
       claim,
       release(id),
+      claimWaiting,
       resize(n),
       reset,
+      all { quietPick == 1, goQuiet },
+      tick,
     }
   }
 
@@ -263,6 +402,22 @@ module LanePool {
     pool.made.length() == pool.nextId
       and pool.info.keys().forall(id => pool.made[id] == pool.info.get(id).name)
 
+  /// The liveness invariants hold from SETTLE_STEPS steps after the
+  /// quiet point, plus the backlog.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS + quiet.backlog
+
+  /// Each card that waits for a lane gets one.
+  invariant waitersServedInTime: bool = settleDue implies waiting == 0
+
+  /// Every lane is idle, the pool is within its size, and no retired lane is
+  /// listed: each excess and retired lane left, with its CLI.
+  invariant poolSettlesInTime: bool = settleDue implies and {
+    claimed == Set(),
+    listed.foldl(true, (ok, id) => ok and not(pool.info.get(id).busy)),
+    pool.lanes.length() <= pool.max,
+    pool.retired == List(),
+  }
+
   // ---------------------------------------------------------------- observations
 
   observation poolFull: bool = pool.lanes.length() == pool.max and pool.lanes.foldl(true, (ok, id) => ok and pool.info.get(id).busy)
@@ -278,5 +433,37 @@ module LanePool {
 
 /// The instance that `quint run` uses.
 module LanePoolSmall {
-  import LanePool(SIZES = Set(1, 2, 3), INITIAL_SIZE = 2).*
+  import LanePool(
+    SIZES = Set(1, 2, 3), INITIAL_SIZE = 2, MAX_WAITING = 0,
+    USE_RELEASE_TRIM = true, USE_RELEASE_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 2).*
+}
+
+/// The instance of the liveness invariants: cards can wait for a lane, runs go
+/// quiet, and most of them reach the bound.
+module LanePoolLive {
+  import LanePool(
+    SIZES = Set(1, 2, 3), INITIAL_SIZE = 2, MAX_WAITING = 2,
+    USE_RELEASE_TRIM = true, USE_RELEASE_DRAIN = true, QUIET_ODDS = 10, SETTLE_STEPS = 2).*
+
+  /// Cards waited at the quiet point, and each one got a lane.
+  observation quietWaitersServed: bool = quiet.waited and settleDue
+  /// An excess lane still had its card at the quiet point, and left.
+  observation quietExcessLeft: bool = quiet.excess and settleDue
+  /// A retired lane still had its card at the quiet point, and left.
+  observation quietRetiredLeft: bool = quiet.retired and settleDue
+}
+
+/// Counterexample demo: a release does not trim the pool. An excess lane stays.
+module LanePoolNoReleaseTrim {
+  import LanePool(
+    SIZES = Set(1, 2, 3), INITIAL_SIZE = 2, MAX_WAITING = 2,
+    USE_RELEASE_TRIM = false, USE_RELEASE_DRAIN = true, QUIET_ODDS = 10, SETTLE_STEPS = 2).*
+}
+
+/// Counterexample demo: the caller does not drain after a release. A card that
+/// waits never gets the lane that came free.
+module LanePoolNoReleaseDrain {
+  import LanePool(
+    SIZES = Set(1, 2, 3), INITIAL_SIZE = 2, MAX_WAITING = 2,
+    USE_RELEASE_TRIM = true, USE_RELEASE_DRAIN = false, QUIET_ODDS = 10, SETTLE_STEPS = 2).*
 }

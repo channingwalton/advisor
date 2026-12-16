@@ -26,6 +26,20 @@
  * of the turns on each thread: the first turn of each thread carries the system
  * prompt and the recap.
  *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the callers stop: no task, no cancel and no reset. With `hung`,
+ * no setup and no turn ends again. After it only the ends of the setups and
+ * the turns, and the timeouts, come, and `tick` (time passes) fires only when
+ * none of them can. Then within SETTLE_STEPS steps each task resolves
+ * (`tasksResolveInTime`). No step after the quiet point takes a task out of
+ * the queue, so each queued task also started (`queuedTasksStartInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 8 steps, and SETTLE_STEPS = 10 adds a margin.
+ * Two constants take out a guard that these invariants depend on:
+ * - USE_TIMEOUT = false removes the timeout that `drain` sets.
+ * - USE_FINISH_DRAIN = false removes the `drain()` of `finish`: the tasks
+ *   behind the one that ended never start.
+ *
  * Left out: the message text and `onText` (each drain closure owns its task, so
  * text cannot reach another task), the abort signal, the readable-folders note,
  * the profile write (`prepareTurn`, whose failure takes the same `catch` path as
@@ -38,6 +52,14 @@ module CodexSession {
   const MAX_TASKS: int
   /// true models the `if (this.active) return` check of `drain`. false removes it.
   const USE_LOCK: bool
+  /// true models the timeout that `drain` sets for its task.
+  const USE_TIMEOUT: bool
+  /// true models `drain()` at the end of `finish`.
+  const USE_FINISH_DRAIN: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type Phase =
     | Queued     // in `pending`
@@ -64,6 +86,17 @@ module CodexSession {
     carriedPrompt: bool, // its input started with the system prompt and the recap
   }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // After the quiet point, no setup and no turn ends.
+    hung: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // The tasks in the queue at the quiet point.
+    queued: Set[int],
+  }
+
   var pending: List[int]
   /// The task of `this.active`, 0 when undefined.
   var active: int
@@ -83,6 +116,7 @@ module CodexSession {
   var threadTurns: int -> List[int]
   /// Observation counters.
   var staleSetups: int
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -137,7 +171,10 @@ module CodexSession {
   /// `finish(error)` for task `id`: once, then `drain()`.
   pure def finish(s: State, id: int, o: Outcome, useLock: bool): State =
     if (s.turns.get(id).settled) s
-    else drain({ ...s, active: 0, turns: s.turns.set(id, resolveWith(s.turns.get(id), o)) }, useLock)
+    else {
+      val s1 = { ...s, active: 0, turns: s.turns.set(id, resolveWith(s.turns.get(id), o)) }
+      if (USE_FINISH_DRAIN) drain(s1, useLock) else s1
+    }
 
   pure def dropThread(s: State): State = { ...s, thread: 0, firstTurn: true }
 
@@ -245,56 +282,110 @@ module CodexSession {
     started' = List(),
     threadTurns' = Map(),
     staleSetups' = 0,
+    quiet' = { on: false, hung: false, steps: 0, queued: Set() },
+  }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // fires only when none of them holds.
+
+  /// The CLI can still end a setup or a turn.
+  def cliAnswers: bool = not(quiet.on and quiet.hung)
+
+  def setupCanEnd(id: int): bool = cliAnswers and canSetupEnd(state, id)
+
+  def turnCanEnd(id: int): bool = cliAnswers and canTurnEnd(state, id)
+
+  def timeoutCanFire(id: int): bool = USE_TIMEOUT and canTimeout(state, id)
+
+  def anyTaskCanRun: bool = {
+    val s = state
+    turns.keys().exists(id =>
+      (cliAnswers and (canSetupEnd(s, id) or canTurnEnd(s, id))) or (USE_TIMEOUT and canTimeout(s, id)))
   }
 
   action runTask: bool = {
     val id = runOrder.length() + 1
     all {
+      outside,
       runOrder.length() < MAX_TASKS,
       update(applyRun(state, id, USE_LOCK), runOrder.append(id), staleSetups),
     }
   }
 
   action setupEnds(id: int, ok: bool): bool = all {
-    canSetupEnd(state, id),
+    setupCanEnd(id),
+    countStep,
     update(applySetupEnd(state, id, ok, USE_LOCK), runOrder,
            staleSetups + (if (turns.get(id).settled) 1 else 0)),
   }
 
   action turnEnds(id: int, ok: bool): bool = all {
-    canTurnEnd(state, id),
+    turnCanEnd(id),
+    countStep,
     update(applyTurnEnd(state, id, ok, USE_LOCK), runOrder, staleSetups),
   }
 
   action timeout(id: int): bool = all {
-    canTimeout(state, id),
+    timeoutCanFire(id),
+    countStep,
     update(stopActive(state, TimedOut, USE_LOCK), runOrder, staleSetups),
   }
 
   /// `interrupt()`, as `handleCancel` calls it.
   action interruptTurn: bool = all {
+    outside,
     active != 0 or pending.length() > 0,
     update(applyInterrupt(state, USE_LOCK), runOrder, staleSetups),
   }
 
   action resetSession: bool = all {
+    outside,
     update(applyReset(state, USE_LOCK), runOrder, staleSetups),
   }
 
+  /// The quiet point: from here on the callers do nothing new. With `hung`,
+  /// no setup and no turn ends again.
+  action goQuiet(hung: bool): bool = all {
+    not(quiet.on),
+    quiet' = { on: true, hung: hung, steps: 0, queued: pending.foldl(Set(), (s, id) => s.union(Set(id))) },
+    update(state, runOrder, staleSetups),
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A hang
+  /// makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    update(state, runOrder, staleSetups),
+  }
+
   action step = {
-    nondet id = 1.to(MAX_TASKS).oneOf()
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet hung = Set(true, false).oneOf()
     nondet okPick = 0.to(3).oneOf()
     // Failures, timeouts, cancels and resets are rarer than progress: one pick in four.
     nondet rarePick = 0.to(3).oneOf()
     val ok = okPick != 0
     val rare = rarePick == 0
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet id = 1.to(MAX_TASKS).oneOf()
     any {
       runTask,
       setupEnds(id, ok),
       turnEnds(id, ok),
-      all { rare, timeout(id) },
+      all { rare or quiet.on, timeout(id) },
       all { rare, interruptTurn },
       all { rare, resetSession },
+      all { quietPick == 1, goQuiet(hung) },
+      tick,
     }
   }
 
@@ -344,6 +435,18 @@ module CodexSession {
     thread != 0 implies threadTurns.get(thread).foldl(true, (ok, id) =>
       ok and (turn(id).outcome == Done or (id == active and not(turn(id).settled))))
 
+  /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// Each task resolves, also when the CLI hangs, and the session is idle.
+  invariant tasksResolveInTime: bool =
+    settleDue implies (turns.keys().forall(id => turn(id).settled) and active == 0)
+
+  /// Each task that waited in the queue at the quiet point started.
+  invariant queuedTasksStartInTime: bool =
+    settleDue implies (pending == List() and
+      quiet.queued.forall(id => started.indices().exists(i => started[i] == id)))
+
   // ---------------------------------------------------------------- observations
 
   def outcomeSeen(o: Outcome): bool = turns.keys().exists(id => turn(id).outcome == o)
@@ -369,10 +472,44 @@ module CodexSession {
 
 /// The real code.
 module CodexSessionLocked {
-  import CodexSession(MAX_TASKS = 4, USE_LOCK = true).*
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = true, USE_TIMEOUT = true, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 10).*
 }
 
 /// Counterexample demo: `drain` without the `if (this.active) return` check.
 module CodexSessionUnlocked {
-  import CodexSession(MAX_TASKS = 4, USE_LOCK = false).*
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = false, USE_TIMEOUT = true, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 10).*
+}
+
+/// The instance of the liveness invariants: runs go quiet, and most of them
+/// reach the bound.
+module CodexSessionLive {
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = true, USE_TIMEOUT = true, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 10, SETTLE_STEPS = 10).*
+
+  /// Tasks waited in the queue while the CLI hung, and each one started and timed out.
+  observation hungQueueDrained: bool = quiet.hung and quiet.queued != Set() and settleDue
+  /// Two tasks waited in the queue at the quiet point, and both started.
+  observation twoQueuedStarted: bool = quiet.queued.size() >= 2 and settleDue
+  /// The CLI still answered after the quiet point.
+  observation answeredQueueDrained: bool = not(quiet.hung) and quiet.queued != Set() and settleDue
+}
+
+/// Counterexample demo: no task timeout. A hung turn holds the session and
+/// the queue behind it.
+module CodexSessionNoTimeout {
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = true, USE_TIMEOUT = false, USE_FINISH_DRAIN = true,
+    QUIET_ODDS = 10, SETTLE_STEPS = 10).*
+}
+
+/// Counterexample demo: the end of a task does not start the next one.
+module CodexSessionNoFinishDrain {
+  import CodexSession(
+    MAX_TASKS = 4, USE_LOCK = true, USE_TIMEOUT = true, USE_FINISH_DRAIN = false,
+    QUIET_ODDS = 10, SETTLE_STEPS = 10).*
 }

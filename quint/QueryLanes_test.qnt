@@ -2,7 +2,7 @@
 /// Scenario tests for QueryLanes.qnt. They follow the #query-lane and
 /// #query-busy tests in sidecar/src/lanes.test.ts (with MAX = 3, as there).
 module QueryLanes_test {
-  import QueryLanes(MAX = 3).* from "./QueryLanes"
+  import QueryLanes(MAX = 3, USE_RELEASE_DROP = true, QUIET_ODDS = 0, SETTLE_STEPS = 1).* from "./QueryLanes"
 
   /// A session start retires a query lane mid-answer, which is dropped after its card.
   run resetRetiresBusyLaneTest =
@@ -85,4 +85,19 @@ module QueryLanes_test {
       .then(take(true))
       .then(take(false))
       .expect(lastTake == Threw and lanes.transient == List() and lanes.made == List(0))
+
+  /// The cards end in silence: only the current lane is left, and it is idle.
+  run theLanesComeBackTest =
+    init
+      .then(take(true))
+      .then(reset(true))
+      .then(take(true))
+      .then(take(true))
+      .then(goQuiet)
+      .expect(quiet.backlog == 3 and lanes.transient == List(0, 2))
+      .then(release(0))
+      .then(release(1))
+      .then(release(2))
+      .expect(lanes.transient == List() and not(needsExtra(lanes)) and not(anyTaskCanRun))
+      .then(tick)
 }

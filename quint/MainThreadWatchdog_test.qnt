@@ -2,7 +2,9 @@
 /// Scenario tests for MainThreadWatchdog.qnt. The class has no unit tests of
 /// its own; these follow StallDetectorTests.swift through the two threads.
 module MainThreadWatchdog_test {
-  import MainThreadWatchdog(THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true).* from "./MainThreadWatchdog"
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true, USE_PING_GUARD = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 14).* from "./MainThreadWatchdog"
 
   run thresholdAssumptionTest = assert(THRESHOLD > 0)
 
@@ -38,11 +40,38 @@ module MainThreadWatchdog_test {
       .then(tickRead)
       .expect(lock == HeldBy(Watchdog))
       .then(answerRead.fail())
+
+  /// One fire of the timer, after the quiet point.
+  action quietTick(dt: int): bool = advance(dt).then(tickRead).then(tickWrite)
+
+  /// The main thread gets stuck with an empty queue: the next tick sends a
+  /// ping, and the stall is reported THRESHOLD later.
+  run aStuckMainThreadIsReportedTest =
+    init
+      .then(goQuiet(true))
+      .then(tickRead).then(tickWrite)
+      .expect(mainQueue == 1 and not(canAnswerRead) and not(canTickRead))
+      .then(quietTick(1))
+      .then(quietTick(1))
+      .expect(not(blockReported))
+      .then(quietTick(1))
+      .expect(blockReported and reports == List(3))
+
+  /// A main thread that answers: no time passes until it did.
+  run anAnsweringMainThreadIsNotReportedTest =
+    init
+      .then(goQuiet(false))
+      .then(tickRead).then(tickWrite)
+      .expect(anyTaskCanRun)
+      .then(answerRead).then(answerWrite)
+      .expect(not(anyTaskCanRun) and detector.pending == None)
 }
 
 /// The race that the lock prevents, as a fixed trace.
 module MainThreadWatchdogRace_test {
-  import MainThreadWatchdog(THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = false).* from "./MainThreadWatchdog"
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = false, USE_PING_GUARD = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 14).* from "./MainThreadWatchdog"
 
   /// The main thread clears the ping while a tick holds a copy of the struct;
   /// the tick writes the old ping back. No new ping goes out, and a stall is

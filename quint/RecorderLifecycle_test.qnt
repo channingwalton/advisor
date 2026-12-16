@@ -2,7 +2,9 @@
 /// Scenario tests for RecorderLifecycle.qnt. They follow the lifecycle tests
 /// in App/Tests/AdvisorTests/RecorderSTTRecoveryTests.swift.
 module RecorderLifecycle_test {
-  import RecorderLifecycle(USE_EPOCH = true, MAX_CHAIN = 4).* from "./RecorderLifecycle"
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
 
   /// One segment of the head operation; every awaited call succeeds.
   action seg: bool = runSegment(true, true)
@@ -186,11 +188,42 @@ module RecorderLifecycle_test {
       .then(stopAll)
       .then(onSysStopped)
       .expect(idle and stoppedIsSilent)
+
+  /// A source that cannot start again: the budget ends the retries, and the
+  /// recorder goes on without it.
+  run theBudgetEndsTheRetriesTest =
+    init
+      .then(listenWithSystem)
+      .then(sysLost)
+      .then(goQuiet(true))
+      .then(onSysStopped)
+      .then(seg).then(seg)
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(seg).then(seg)
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(seg).then(seg)
+      .expect(quiet.restarts.get(Sys) == 3)
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(seg)
+      .expect(idle and r.listening and saw(RestartRefused) and not(anyTaskCanRun))
+
+  /// A stop behind a start completes with no more requests.
+  run aStopBehindAStartCompletesTest =
+    init
+      .then(start(false))
+      .then(seg)
+      .then(stop)
+      .then(goQuiet(false))
+      .then(seg)
+      .then(seg).then(seg).then(seg)
+      .expect(idle and not(r.stopQueued) and not(r.listening) and not(anyTaskCanRun))
 }
 
 /// The race that the epoch checks prevent, as a fixed trace.
 module RecorderLifecycleRace_test {
-  import RecorderLifecycle(USE_EPOCH = false, MAX_CHAIN = 4).* from "./RecorderLifecycle"
+  import RecorderLifecycle(
+    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
 
   action seg: bool = runSegment(true, true)
 

@@ -27,12 +27,32 @@
  * current lane and gives the session a fresh one, which `take()` grants
  * without the cap (#104). The observation `busyPastCap` shows it.
  *
+ * Bounded liveness (issue #170; see README.md). No query waits for a lane:
+ * `take()` grants one or refuses at once. What must come back is the room
+ * under the cap. At the quiet point (`goQuiet`), no new query and no session
+ * start comes, and each card that holds a lane still ends (CardFrames.qnt).
+ * After it only releases run, and `tick` (time passes) fires only when no
+ * lane is held. Then, within SETTLE_STEPS steps plus one step for each query
+ * in flight at the quiet point (`backlog`), only the current lane is left,
+ * and it is idle, so the next `take()` is granted (`lanesSettleInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took no step beyond the backlog, and SETTLE_STEPS = 1 adds a margin.
+ * USE_RELEASE_DROP = false removes the drop of an extra or retired lane from
+ * `release`: the lane stays listed, with its CLI, for ever.
+ *
  * Left out: a session reset that throws (the lane is shed all the same, so
  * the state is the same), and the sessions themselves (a reset is a count).
  */
 module QueryLanes {
   /// The cap on busy query lanes (`max`).
   const MAX: int
+  /// true: `release` drops an extra or retired lane.
+  const USE_RELEASE_DROP: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariant: the steps after the quiet
+  /// point, on top of the backlog.
+  const SETTLE_STEPS: int
 
   type LaneId = int
   /// `name` is n in `query<n>`.
@@ -55,12 +75,24 @@ module QueryLanes {
     | Refused                // undefined: past the cap
     | Threw                  // `make` threw
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // The queries in flight at the quiet point.
+    backlog: int,
+    // An extra or retired lane still answered at the quiet point.
+    hadExtra: bool,
+  }
+
   var lanes: Lanes
   /// The queries in flight (the abstract model): the lanes that `take()` gave out.
   var claimed: Set[LaneId]
   var lastTake: TakeResult
   /// The last `take()` followed the abstract rule (`takeRule`).
   var lastTakeValid: bool
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -117,7 +149,7 @@ module QueryLanes {
 
   pure def applyRelease(q: Lanes, id: LaneId): Lanes = {
     val q1 = setBusy(q, id, false)
-    if (not(listHas(q1.transient, id))) q1
+    if (not(listHas(q1.transient, id)) or not(USE_RELEASE_DROP)) q1
     else dropLane({ ...q1, transient: q1.transient.select(x => x != id) }, id)
   }
 
@@ -149,7 +181,17 @@ module QueryLanes {
     claimed' = Set(),
     lastTake' = NoTake,
     lastTakeValid' = true,
+    quiet' = { on: false, steps: 0, backlog: 0, hadExtra: false },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  /// A reaction can run after the quiet point: a card that holds a lane ends.
+  def anyTaskCanRun: bool = lanes.info.keys().exists(id => canRelease(lanes, id))
 
   /// `take()`. `makeOk` is false when `make` throws.
   action take(makeOk: bool): bool = {
@@ -164,6 +206,7 @@ module QueryLanes {
       else if (atCap(lanes, MAX) or not(makeOk)) lanes
       else applyTakeExtra(lanes)
     all {
+      outside,
       lanes' = after,
       claimed' = match result { | Granted(id) => claimed.union(Set(id)) | _ => claimed },
       lastTake' = result,
@@ -173,6 +216,7 @@ module QueryLanes {
 
   action release(id: LaneId): bool = all {
     canRelease(lanes, id),
+    countStep,
     lanes' = applyRelease(lanes, id),
     claimed' = claimed.exclude(Set(id)),
     lastTake' = lastTake,
@@ -182,19 +226,47 @@ module QueryLanes {
   /// A session start (or end). `makeOk` is false when `make` throws: then
   /// nothing changes.
   action reset(makeOk: bool): bool = all {
+    outside,
     lanes' = if (makeOk) applyReset(lanes) else lanes,
     claimed' = claimed,
     lastTake' = lastTake,
     lastTakeValid' = lastTakeValid,
   }
 
+  action sameLanes: bool = all {
+    lanes' = lanes,
+    claimed' = claimed,
+    lastTake' = lastTake,
+    lastTakeValid' = lastTakeValid,
+  }
+
+  /// The quiet point: from here on no query and no session start comes.
+  action goQuiet: bool = all {
+    not(quiet.on),
+    sameLanes,
+    quiet' = { on: true, steps: 0, backlog: claimed.size(), hadExtra: lanes.transient != List() },
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    sameLanes,
+  }
+
   action step = {
-    nondet id = 0.to(lanes.nextId).oneOf()
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet makeOk = Set(true, false).oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet id = 0.to(lanes.nextId).oneOf()
     any {
       take(makeOk),
       release(id),
       reset(makeOk),
+      all { quietPick == 1, goQuiet },
+      tick,
     }
   }
 
@@ -238,6 +310,18 @@ module QueryLanes {
     lanes.made.length() == lanes.nextId
       and lanes.info.keys().forall(id => lanes.made[id] == lanes.info.get(id).name)
 
+  /// The liveness invariant holds from SETTLE_STEPS steps after the
+  /// quiet point, plus the backlog.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS + quiet.backlog
+
+  /// Only the current lane is left, and it is idle: each extra and retired
+  /// lane left, with its CLI, and the next `take()` is granted.
+  invariant lanesSettleInTime: bool = settleDue implies and {
+    claimed == Set(),
+    listed == List(lanes.current),
+    not(needsExtra(lanes)),
+  }
+
   // ---------------------------------------------------------------- observations
 
   /// `take()` gave out an extra lane.
@@ -253,5 +337,21 @@ module QueryLanes {
 
 /// The instance that `quint run` uses.
 module QueryLanesSmall {
-  import QueryLanes(MAX = 2).*
+  import QueryLanes(MAX = 2, USE_RELEASE_DROP = true, QUIET_ODDS = 0, SETTLE_STEPS = 1).*
+}
+
+/// The instance of the liveness invariant: runs go quiet, and most of them
+/// reach the bound.
+module QueryLanesLive {
+  import QueryLanes(MAX = 2, USE_RELEASE_DROP = true, QUIET_ODDS = 10, SETTLE_STEPS = 1).*
+
+  /// Queries were in flight at the quiet point, and an extra or retired lane left.
+  observation quietExtraLeft: bool = quiet.hadExtra and settleDue
+  /// Two queries were in flight at the quiet point, and both lanes came back.
+  observation quietTwoReleased: bool = quiet.backlog >= 2 and settleDue
+}
+
+/// Counterexample demo: `release` keeps an extra or retired lane.
+module QueryLanesNoReleaseDrop {
+  import QueryLanes(MAX = 2, USE_RELEASE_DROP = false, QUIET_ODDS = 10, SETTLE_STEPS = 1).*
 }

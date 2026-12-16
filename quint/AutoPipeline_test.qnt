@@ -4,7 +4,8 @@
 module AutoPipeline_test {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
-    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).* from "./AutoPipeline"
 
   /// One classify pass that the classifier answers with `ts`.
@@ -204,13 +205,61 @@ module AutoPipeline_test {
       .then(pass(List("a")))
       .then(researchEnds(0))
       .expect(st.queue == List() and st.researching.get(0).subject == "a")
+
+  /// A line that comes during a classify is judged by the next pass, also
+  /// when nothing more is said.
+  run aLineDuringAClassifyIsJudgedInSilenceTest =
+    init
+      .then(freshSession)
+      .then(utterance)
+      .then(timerFires)
+      .then(utterance)
+      .then(timerFires)
+      .expect(st.rerunWanted)
+      .then(goQuiet(false))
+      .then(classifyEnds(0, Triggers(List())))
+      .expect(not(linesSettled) and st.timerArmed)
+      .then(timerFires)
+      .then(classifyEnds(1, Triggers(List())))
+      .expect(linesSettled and waitingLines == Set() and not(anyTaskCanRun))
+
+  /// In silence, the lines of a failed pass wait for the next line (issue #43).
+  run aFailedPassWaitsInSilenceTest =
+    init
+      .then(freshSession)
+      .then(utterance)
+      .then(timerFires)
+      .then(goQuiet(true))
+      .expect(not(canClassifyEnd(true)))
+      .then(classifyEnds(0, Failed))
+      .expect(linesSettled and waitingLines == Set(1) and not(anyTaskCanRun))
+      .then(tick)
+      .expect(waitingLines == Set(1))
+
+  /// The queue drains as the cards end, with no new line.
+  run theQueueDrainsInSilenceTest =
+    init
+      .then(freshSession)
+      .then(utterance)
+      .then(pass(List("b", "c")))
+      .then(utterance)
+      .then(pass(List("d", "e")))
+      .then(goQuiet(false))
+      .expect(st.queue.length() == 2 and not(researchSettled))
+      .then(researchEnds(0))
+      .then(researchEnds(1))
+      .expect(st.queue == List())
+      .then(researchEnds(0))
+      .then(researchEnds(1))
+      .expect(researchSettled and not(anyTaskCanRun))
 }
 
 /// The race that the lock prevents, as a fixed trace.
 module AutoPipelineRace_test {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a")),
-    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).* from "./AutoPipeline"
 
   /// A second pass starts while the first runs, from the same cursor, so the

@@ -32,6 +32,17 @@
  * in the order of the runs, because each caller of one session uses a timeout no
  * shorter than the one before it (warm-up 15 s, classify 30 s, card 180 s).
  *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the callers and the outside world stop: no task, no cancel, no
+ * reset, no CLI dies by itself, and no CLI sends text. With `hung`, no CLI
+ * ends a turn again. After it only the results of the CLIs and the timeouts
+ * come, and `tick` (time passes) fires only when none of them can. Then each
+ * task resolves within SETTLE_STEPS steps (`tasksResolveInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 5 steps, and SETTLE_STEPS = 6 adds a margin.
+ * USE_TIMEOUT = false removes the timeout of `run`: a hung CLI then holds its
+ * task for ever.
+ *
  * Left out: the message text (a task's buffer holds the turn ids of its text
  * chunks), the message replace and retry rules of `onStreamEvent`, the flagged
  * `assistant` and `result` errors (they only choose the text of the outcome),
@@ -45,6 +56,12 @@ module AgentSession {
   const WARM_UP_OVERLAP: bool
   /// See the header: does every interrupted turn end with a `result`?
   const INTERRUPT_ENDS_WITH_RESULT: bool
+  /// true models the timeout of `run`.
+  const USE_TIMEOUT: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariant: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   /// How a task was resolved.
   type Outcome =
@@ -88,6 +105,17 @@ module AgentSession {
     deaths: int,           // a stream loop ended
   }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // After the quiet point, no CLI ends a turn.
+    hung: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // How many tasks waited at the quiet point.
+    waited: int,
+  }
+
   var session: Session
   /// The abstract model: the tasks of each spawn, in run order.
   var spawnTasks: int -> List[int]
@@ -95,6 +123,7 @@ module AgentSession {
   /// but did not resolve them.
   var lost: Set[int]
   var stats: Stats
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -269,13 +298,37 @@ module AgentSession {
     spawnTasks' = Map(0 -> List()),
     lost' = Set(),
     stats' = noStats,
+    quiet' = { on: false, hung: false, steps: 0, waited: 0 },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // fires only when none of them holds.
+
+  def canResult(g: int): bool = canCliEvent(session, g) and not(quiet.on and quiet.hung)
+
+  def canDrop(g: int): bool = and {
+    not(INTERRUPT_ENDS_WITH_RESULT),
+    canCliDrop(session, g),
+    not(quiet.on and quiet.hung),
+  }
+
+  def timeoutCanFire: bool = USE_TIMEOUT and canTimeout(session)
+
+  def anyTaskCanRun: bool =
+    timeoutCanFire or session.alive.exists(g => canResult(g) or canDrop(g))
 
   action runTask(foldersChanged: bool, startFails: bool): bool = {
     val id = session.tasks.keys().size() + 1
     val after = applyRun(session, id, foldersChanged, startFails)
     val s1 = if (recyclesOnSettled(session)) applyReset(session) else session
     all {
+      outside,
       session.tasks.keys().size() < MAX_TASKS,
       canRun(session, spawnTasks, WARM_UP_OVERLAP),
       session' = after,
@@ -295,6 +348,7 @@ module AgentSession {
   }
 
   action cliText(g: int): bool = all {
+    outside,
     canCliEvent(session, g),
     session' = applyCliText(session, g),
     spawnTasks' = spawnTasks,
@@ -306,7 +360,8 @@ module AgentSession {
     val turn = session.cli.get(g)[0]
     val first = session.pendingOf.get(g)[0]
     all {
-      canCliEvent(session, g),
+      canResult(g),
+      countStep,
       session' = applyCliResult(session, g),
       spawnTasks' = spawnTasks,
       // The turn's own task waits, but the result went to another task.
@@ -316,8 +371,8 @@ module AgentSession {
   }
 
   action cliDrop(g: int): bool = all {
-    not(INTERRUPT_ENDS_WITH_RESULT),
-    canCliDrop(session, g),
+    canDrop(g),
+    countStep,
     session' = applyCliDrop(session, g),
     spawnTasks' = spawnTasks,
     lost' = lost,
@@ -325,7 +380,8 @@ module AgentSession {
   }
 
   action timeout: bool = all {
-    canTimeout(session),
+    timeoutCanFire,
+    countStep,
     session' = applyTimeout(session),
     spawnTasks' = spawnTasks,
     lost' = lost,
@@ -334,6 +390,7 @@ module AgentSession {
 
   /// `interrupt()`, as `handleCancel` calls it.
   action interruptTurn: bool = all {
+    outside,
     session.current != 0,
     session.cli.get(session.current).length() > 0,
     session' = applyInterrupt(session),
@@ -343,6 +400,7 @@ module AgentSession {
   }
 
   action resetSession: bool = all {
+    outside,
     session' = applyReset(session),
     spawnTasks' = spawnTasks,
     lost' = lost,
@@ -350,6 +408,7 @@ module AgentSession {
   }
 
   action loopEnds(g: int): bool = all {
+    outside,
     session.alive.contains(g),
     session' = applyLoopEnds(session, g),
     spawnTasks' = spawnTasks,
@@ -357,12 +416,39 @@ module AgentSession {
     stats' = { ...stats, deaths: stats.deaths + 1 },
   }
 
+  /// The quiet point: from here on the callers and the outside world do
+  /// nothing new. With `hung`, no CLI ends a turn again.
+  action goQuiet(hung: bool): bool = all {
+    not(quiet.on),
+    quiet' = { on: true, hung: hung, steps: 0, waited: unsettledIds(session).size() },
+    session' = session,
+    spawnTasks' = spawnTasks,
+    lost' = lost,
+    stats' = stats,
+  }
+
+  /// Time passes, after the quiet point, when no reaction can run. A hang
+  /// makes this the only step.
+  action tick: bool = all {
+    quiet.on,
+    not(anyTaskCanRun),
+    countStep,
+    session' = session,
+    spawnTasks' = spawnTasks,
+    lost' = lost,
+    stats' = stats,
+  }
+
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet hung = Set(true, false).oneOf()
     // A change of the folders and a failed start are rare: one pick in four.
     nondet folderPick = 0.to(3).oneOf()
     nondet startPick = 0.to(3).oneOf()
     val foldersChanged = folderPick == 0
     val startFails = startPick == 0
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
     nondet g = 1.to(MAX_TASKS + 1).oneOf()
     any {
       runTask(foldersChanged, startFails),
@@ -373,6 +459,8 @@ module AgentSession {
       interruptTurn,
       resetSession,
       loopEnds(g),
+      all { quietPick == 1, goQuiet(hung) },
+      tick,
     }
   }
 
@@ -433,6 +521,12 @@ module AgentSession {
   /// No task loses the result of its own turn while it waits for it (issue #46).
   invariant noLostResult: bool = lost == Set()
 
+  /// The liveness invariant holds from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// Each task resolves, also when its CLI hangs.
+  invariant tasksResolveInTime: bool = settleDue implies unsettledIds(session) == Set()
+
   // ---------------------------------------------------------------- observations
 
   def outcomeIs(p: Outcome => bool): bool = session.tasks.keys().exists(id => p(task(id).outcome))
@@ -455,7 +549,9 @@ module AgentSession {
 /// Callers run one task at a time, as the classifier and the card lanes do after their warm-up.
 /// An interrupted turn may end without a result: the code is safe without that CLI behaviour.
 module AgentSessionSmall {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = false, INTERRUPT_ENDS_WITH_RESULT = false).*
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = false, INTERRUPT_ENDS_WITH_RESULT = false,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 
   /// An interrupted turn ended without a result (only without INTERRUPT_ENDS_WITH_RESULT).
   observation droppedResult: bool = stats.drops > 0
@@ -468,7 +564,9 @@ module AgentSessionSmall {
 /// after a cancel of the real task while the warm-up's turn runs. The other
 /// invariants hold.
 module AgentSessionWarmUp {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = false).*
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = false,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
 
 /// A warm-up can overlap the first real task, and every interrupted turn ends
@@ -478,8 +576,33 @@ module AgentSessionWarmUp {
 /// to its end. No caller does this now: a classify pass has no cancel, and a
 /// card never waits behind a warm-up (#168).
 module AgentSessionWarmUpCli {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true).*
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 
   /// Two tasks wait at once (only with WARM_UP_OVERLAP).
   observation twoWaiting: bool = unsettledIds(session).size() >= 2
+}
+
+/// The instance of the liveness invariant: runs go quiet, and most of them
+/// reach the bound. A warm-up can overlap the first real task, as in
+/// AgentSessionWarmUpCli, so two tasks can wait at once.
+module AgentSessionLive {
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true,
+    USE_TIMEOUT = true, QUIET_ODDS = 10, SETTLE_STEPS = 6).*
+
+  /// A CLI hung with a task, and the timeout resolved it.
+  observation hungTaskResolved: bool = quiet.hung and quiet.waited > 0 and settleDue
+  /// Two tasks waited at the quiet point, and both resolved.
+  observation twoTasksResolved: bool = quiet.waited >= 2 and settleDue
+  /// A task waited for a CLI that still answers.
+  observation answeredAfterQuiet: bool = quiet.on and not(quiet.hung) and quiet.waited > 0 and settleDue
+}
+
+/// Counterexample demo: `run` has no timeout. A hung CLI holds its task.
+module AgentSessionNoTimeout {
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true,
+    USE_TIMEOUT = false, QUIET_ODDS = 10, SETTLE_STEPS = 6).*
 }

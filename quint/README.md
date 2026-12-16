@@ -191,7 +191,8 @@ The bound is measured: the smallest value that no run breaks in long runs
 with several seeds, plus a margin. Each spec's header gives its measurement.
 Where a channel has no bound, the bound also counts the messages that wait in
 it at the quiet point (`backlog` in CardFrames), so that it does not depend on
-the length of the run.
+the length of the run. LanePool and QueryLanes count the cards that hold a
+lane or wait for one in the same way.
 A run that needs more steps after a change is a finding: read its trace before
 you raise the bound.
 
@@ -200,6 +201,42 @@ and every replay instance, keep QUIET_ODDS = 0, so their runs and their traces
 do not depend on the quiet point. A guard that a liveness invariant depends on
 is a constant, and an instance without it must break the invariant (see
 *Counterexample instances*).
+
+Where a component relies on another one, its spec assumes what the other one
+proves: AutoPipeline, LanePool and QueryLanes assume that each card and each
+agent turn ends, which CardFrames, AgentSession and CodexSession check.
+RecordingControl assumes that each start operation ends, which
+RecorderLifecycle checks, and RecorderLifecycle assumes that each call of a
+speech engine returns. No timeout covers that last one
+(`RecorderLifecycleWedged`): only the deadline of the close does (see
+RecordingClose).
+
+Some things can wait for ever by design, and the invariants leave them out:
+after a failed classify, the lines wait for the next line (`refed` in
+AutoPipeline, issue #43); and when the stream of the session folder does not
+start, only the next reload tries again (SessionFolderWatch).
+
+These specs have no `<Spec>Live` instance, because nothing in them waits for a
+later step of the component:
+
+| Spec | Why |
+| --- | --- |
+| AsyncQueue | `push` gives its value to a waiting call in the same step, and `end` releases every waiting call (`noValueAndWaiterTogether`) |
+| WriteDebounce | It calculates a delay, and `writeByDeadline` bounds it in time |
+| StallDetector | It only answers calls. `stallReportedAtCheck` says that the first check past the threshold reports, and MainThreadWatchdog says that the checks come |
+| RestartBudget, Transcript | Each call returns its result at once, and nothing waits |
+| ClassifierSession | Each pass is one turn of the agent session, and AgentSession and CodexSession check that the turn ends |
+| TranscriptAutoScroll | Its invariants hold after each event, and nothing waits |
+
+SessionWriter has no such instance either, but a write and a refresh of the
+browser do wait in it (`pending`, `browserRefreshPending`). Its invariants say
+what holds when they are done, not that they come.
+
+In `step`, put the pick that selects a reaction (a lane, a task) last. When a
+pick disables every action, Quint tries each value of the picks after it
+before it changes the pick. After the quiet point few actions are enabled, so
+another order can make a run more than ten times slower. For the same reason,
+put the guard of an action first.
 
 A `.fail()` in a scenario test leaves the state unset, so it can only end a
 run. In the middle of a run, test a guard with `.expect(not(canX(...)))`.
@@ -212,26 +249,26 @@ The replayed specs are marked "yes" in the last column.
 | --- | --- | --- | --- | --- |
 | AsyncQueue | `sidecar/src/agent.ts` (`AsyncQueue`) | The values pushed and the result of each `next()` call | `fifo`, `noOvertake`, `noValueAndWaiterTogether`, `doneOnlyAfterEnd` | yes |
 | Transcript | `sidecar/src/lanes.ts` (`Transcript`) | The conversation, and the entries that each reader's session has had | `cursorsCountReceived`, `resultsAgree`, `recapAndDeltaCoverAll` | yes |
-| LanePool | `sidecar/src/lanes.ts` (`LanePool`) | The set of lanes that the caller holds | `namesUnique`, `busyIsClaimed`, `shedOnce`, `freeAgrees` | yes |
-| QueryLanes | `sidecar/src/lanes.ts` (`QueryLanes`) | The set of queries in flight | `namesUnique`, `busyIsClaimed`, `shedOnce`, `takeAgrees` | yes |
+| LanePool | `sidecar/src/lanes.ts` (`LanePool`) | The set of lanes that the caller holds | `namesUnique`, `busyIsClaimed`, `shedOnce`, `freeAgrees`; liveness: `waitersServedInTime`, `poolSettlesInTime` | yes |
+| QueryLanes | `sidecar/src/lanes.ts` (`QueryLanes`) | The set of queries in flight | `namesUnique`, `busyIsClaimed`, `shedOnce`, `takeAgrees`; liveness: `lanesSettleInTime` | yes |
 | ClassifierSession | `sidecar/src/trigger.ts` (`ClassifierSession`, `classifyOn`) | The session prompt that the agent's conversation holds | `knownContextIsHeld`, `okPassSawContext`, `newConversationHasNoUpdate` | yes |
-| AutoPipeline | `sidecar/src/autoPipeline.ts`, with `Transcript` and the session handlers of `main.ts` | The history of lines: judged, given up or skipped, and the research that started | `noDoubleJudge`, `linesAccounted`, `oneClassifyAtATime`, `queueBounded`, `lanesAgree`, `noCardBehindWarmUp` | yes |
-| AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult` | no |
-| CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive` | no |
+| AutoPipeline | `sidecar/src/autoPipeline.ts`, with `Transcript` and the session handlers of `main.ts` | The history of lines: judged, given up or skipped, and the research that started | `noDoubleJudge`, `linesAccounted`, `oneClassifyAtATime`, `queueBounded`, `lanesAgree`, `noCardBehindWarmUp`; liveness: `linesSettleInTime`, `researchSettlesInTime` | yes |
+| AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult`; liveness: `tasksResolveInTime` | no |
+| CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive`; liveness: `tasksResolveInTime`, `queuedTasksStartInTime` | no |
 | CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, `Card.apply` in `SidecarManager.swift`, `stopAgents` in `AppServices.swift`, and `onCancelCard` and `onDeleteCard` in `TranscriptView.swift` | The frames that each card sent, with their bodies, the cards that the user stopped, and what the app shows | `openFirst`, `terminalIsFinal`, `terminalHoldsWholeText`, `throttleSpacing`, `textFramedInTime`, `cancelWins`, `localCancelStands`, `activityOnlyWhileResearching`; liveness: `runsEndInTime`, `cardsSettleInTime`, `stoppedRunsEndInTime` | no |
 | OneShotLanes | `sidecar/src/main.ts` (`runCardReply`, `runDocumentTask`, `runSummariseLive`, the caps), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered`; liveness: `requestsSettleInTime` | no |
 | WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
 | RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
-| StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `repliedAgrees` | yes |
-| MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall` | no |
-| DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames` | yes |
+| StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `stallReportedAtCheck`, `repliedAgrees` | yes |
+| MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall`; liveness: `stallReportedInTime`, `stallEndsInTime` | no |
+| DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames`; liveness: `requestsSettleInTime` | yes |
 | SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`), and `stopAgents` and `releaseRecording` in `AppServices.swift` | The history of each request, the live session, the generation that runs each card, and why the restart budget was reset | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noSessionAfterItEnds`, `liveSidecarUsesItsAuth`, `staleCallbackChangesNothing`, `noSpawnAfterAStop`, `noCardOnAGoneSidecar`, `budgetResetsForAReason`, `crashStatusStays`, `noAutomaticCardOutsideASession`; liveness: `requestsSettleInTime`, `supervisorSettlesInTime`, `discardedLeaveInTime`, `cardsSettleInTime` | no |
-| RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive` | no |
+| RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive`; liveness: `stopCompletesInTime`, `lifecycleSettlesInTime` | no |
 | RecordingClose | `App/Sources/Advisor/AppServices.swift` (the close and ⌘Q), `QuitSequence.swift`, `TeardownWaits.swift`, `Deadline.swift`, `SessionClose.swift` (`WindowCloseGuard`), the close paths of `TranscriptView.swift`, the note lifecycle of `SessionWriter.swift`, and the generation check and the echo delay of `Recorder.swift` | The lines that each session heard, the saved notes and their recovery copies, the notes that a close released, the calls to `writer.end()`, and the finals that wait in the echo delay when a drain starts | `noSilentLoss`, `notesHoldOwnLines`, `endOnlyOwnNote`, `endedOnce`, `keptNoteIsEnded`, `ownedUntilReleased`, `echoLandsBeforeDeadline`, `closeKeepsEchoFinals`; liveness: `closeEndsInTime`, `windowSetsUpInTime`, `quitExitsInTime` | yes |
-| RecordingControl | `App/Sources/Advisor/RecordControl.swift` (`RecordingControl`), the timer of `ListeningToolbar.swift` | The time that the design counts as recording | `timerAgrees`, `startingAgrees`, `stoppedTimerStandsStill` | yes |
+| RecordingControl | `App/Sources/Advisor/RecordControl.swift` (`RecordingControl`), the timer of `ListeningToolbar.swift` | The time that the design counts as recording | `timerAgrees`, `startingAgrees`, `stoppedTimerStandsStill`; liveness: `startsEndInTime` | yes |
 | SessionWriter | `App/Sources/Advisor/SessionWriter.swift` (the title fields), the toolbar's handlers in `TranscriptView.swift`, `renameSession`, `applyTags` | The title that the user gave the session | `writerHoldsIntent`, `diskHasIntent`, `browserAgrees` | yes |
 | TranscriptAutoScroll | `App/Sources/Advisor/TranscriptAutoScroll.swift`, and its calls in `TranscriptView.swift` | The user's intent: follow the tail or not, from the cause of each change; whether the user reads a card that they opened or closed | `followAgrees`, `holdAgrees`, `holdIsAwayFromBottom`, `scrollUpStops`, `restAtBottomFollows`, `restAwayKeepsOff`, `fitFollows`, `layoutKeepsFollow`, `contentChangeEndsAtBottom`, `interimChangeEndsAtBottom`, `interimLeavesOpenedCard` | yes |
-| SessionFolderWatch | `App/Sources/Advisor/SessionFolderWatch.swift`, and its use in `SessionsView.swift` | The changes by another app that the browser owes the user | `noLostChange`, `noStopInsideCallback`, `watchesListed` | no |
+| SessionFolderWatch | `App/Sources/Advisor/SessionFolderWatch.swift`, and its use in `SessionsView.swift` | The changes by another app that the browser owes the user | `noLostChange`, `noStopInsideCallback`, `watchesListed`; liveness: `browserSettlesInTime` | no |
 
 Each spec's header gives its full scope. Each test file (`<Spec>_test.qnt`)
 follows the unit tests of its component.
@@ -285,6 +322,24 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `SessionWriterNoRefresh` | `browserRefreshPending` | A live rename never reaches the Sessions browser |
 | `SessionWriterRenameNoRefresh` | The refresh of `renameOwnedNote` (the code before 2026-12-04) | A rename from the Sessions browser whose write fails never reaches the browser |
 | `TranscriptAutoScrollNoClampCheck` | The check that a user scroll starts inside the content | The clamp after a card at the bottom gets shorter stops the follow (#109) |
+| `AutoPipelineNoRerun` | `rerunWanted` | A line that comes during a classify waits for ever when nothing more is said |
+| `AutoPipelineNoCardDrain` | The `drain()` at the end of a card | Queued research waits for ever on a free lane |
+| `AutoPipelineNoWarmUpDrain` | The `drain()` at the end of a warm-up (#168) | Research that waits for the lane of the warm-up waits for ever |
+| `AgentSessionNoTimeout` | The timeout of `run` | A hung CLI holds its task for ever |
+| `CodexSessionNoTimeout` | The timeout that `drain` sets | A hung turn holds its task, and the tasks in the queue behind it, for ever |
+| `CodexSessionNoFinishDrain` | The `drain()` of `finish` | The tasks behind the one that ended never start |
+| `LanePoolNoReleaseTrim` | The `trim()` of `release` | An excess lane keeps its CLI after its card |
+| `LanePoolNoReleaseDrain` | The caller's `drain()` after a release | A card waits for ever on the lane that came free |
+| `QueryLanesNoReleaseDrop` | The drop of an extra or retired lane in `release` | The lane stays listed, with its CLI, after its card |
+| `DocumentRequestHandlersNoFailAll` | `failAll` when the sidecar's process ends | The open requests of a sidecar that ended wait for ever |
+| `DocumentRequestHandlersSilent` | The assumption that a running sidecar answers each request that it got | A document request waits for ever: the app has no timeout of its own for it |
+| `RecorderLifecycleNoBudget` | The restart budget | A source that cannot start is tried again for ever |
+| `RecorderLifecycleWedged` | The assumption that each call of a speech engine returns | The operation holds the lifecycle chain, and a stop behind it never runs (#140) |
+| `RecordingControlNoStopMark` | The write of `stoppedAt` at the end of a start that captured nothing | The session shows as idle, and neither Listen nor Resume does anything |
+| `RecordingControlWedged` | The assumption that each start operation of the recorder ends | The control shows "starting" for ever |
+| `SessionFolderWatchNoReportReload` | The reload for a report of the watch | A change by another app never reaches the browser |
+| `SessionFolderWatchNoConfigReload` | The reload for a new session folder (#159) | The browser keeps the old folder |
+| `MainThreadWatchdogRepeatedPing` | `guard pending == nil` in `ping` | Each tick measures from a new ping, and no stall is reported |
 
 `ClassifierSessionLostColdTurn` and `AgentSessionWarmUp` show what goes wrong
 without a behaviour of the Claude CLI, not without a guard in the code.

@@ -2,7 +2,9 @@
 /// Scenario tests for LanePool.qnt. They follow the #lane-pool tests in
 /// sidecar/src/lanes.test.ts.
 module LanePool_test {
-  import LanePool(SIZES = Set(1, 2, 3), INITIAL_SIZE = 2).* from "./LanePool"
+  import LanePool(
+    SIZES = Set(1, 2, 3), INITIAL_SIZE = 2, MAX_WAITING = 2,
+    USE_RELEASE_TRIM = true, USE_RELEASE_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 2).* from "./LanePool"
 
   /// Grows lazily to its size and hands out idle lanes within it.
   run growsLazilyTest =
@@ -101,4 +103,39 @@ module LanePool_test {
       .then(free)
       .expect(pool.lanes == List(0, 1))
       .then(release(0).fail())
+
+  /// A card that waits gets the lane of the next card that ends.
+  run aFreedLaneGoesToTheWaiterTest =
+    init
+      .then(claim)
+      .then(claim)
+      .then(claim)
+      .expect(waiting == 1 and lastFree == -1)
+      .then(goQuiet)
+      .expect(not(canDrain))
+      .then(release(1))
+      .expect(canDrain)
+      .then(claimWaiting)
+      .expect(waiting == 0 and lastFree == 1 and claimed == Set(0, 1))
+      .then(release(0))
+      .then(release(1))
+      .expect(not(anyTaskCanRun) and claimed == Set())
+      .then(tick)
+
+  /// The lane that comes free is past the new size: the card waits for one
+  /// within it.
+  run aWaiterIsNotServedByAnExcessLaneTest =
+    init
+      .then(claim)
+      .then(claim)
+      .then(claim)
+      .then(resize(1))
+      .then(goQuiet)
+      .then(release(1))
+      .expect(pool.lanes == List(0))
+      .then(claimWaiting)
+      .expect(waiting == 1 and lastFree == -1 and not(canDrain))
+      .then(release(0))
+      .then(claimWaiting)
+      .expect(waiting == 0 and lastFree == 0)
 }

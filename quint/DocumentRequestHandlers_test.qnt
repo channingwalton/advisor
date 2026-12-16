@@ -7,6 +7,7 @@ module DocumentRequestHandlers_test {
     BODIES = Set("partial", "answer", "late", "the whole answer"),
     REASONS = Set("sidecar crashed", "sidecar stopped"),
     MAX_ID = 4,
+    USE_FAIL_ALL = true, SIDECAR_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 6,
   ).* from "./DocumentRequestHandlers"
 
   /// A sidecar failure fails and clears every document request; a late frame reaches nothing.
@@ -61,4 +62,16 @@ module DocumentRequestHandlers_test {
       .then(register).then(register).then(register).then(register).then(register)
       .expect(nextId == 5)
       .then(register.fail())
+
+  /// The sidecar's process ends: no frame can come, and `failAll` fails each
+  /// open request.
+  run theOpenRequestsFailTest =
+    init
+      .then(register)
+      .then(register)
+      .then(goQuiet(true))
+      .expect(not(canReceive(0, "done")) and canFailAll)
+      .then(failAll("sidecar crashed"))
+      .expect(openRequests(status) == Set() and not(anyTaskCanRun))
+      .then(tick)
 }

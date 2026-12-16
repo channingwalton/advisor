@@ -3,7 +3,9 @@
 /// App/Tests/AdvisorTests/SessionFolderWatchTests.swift. Ids are given in
 /// order: the first watch object is 1 and its stream 2.
 module SessionFolderWatch_test {
-  import SessionFolderWatch(USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6).* from "./SessionFolderWatch"
+  import SessionFolderWatch(
+    USE_DEFER = true, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./SessionFolderWatch"
 
   /// The Sessions view shows, and watches folder 1 with stream 2.
   action watching = init.then(appear(true))
@@ -84,12 +86,36 @@ module SessionFolderWatch_test {
       .then(disappear)
       .then(runJob(4, true))
       .expect(c.obj == 0 and c.stream == 0 and a.seen.contains(GoneJobDropped) and not(a.seen.contains(Reported)))
+
+  /// A change by another app reaches the browser with no other event.
+  run aChangeReachesTheBrowserTest =
+    init
+      .then(appear(true))
+      .then(externalChange(1, 1, true))
+      .then(goQuiet)
+      .expect(quiet.owed and canDeliver)
+      .then(deliver(true))
+      .expect(a.owed != Set() and e.jobs.keys().size() == 1)
+      .then(nondet j = e.jobs.keys().oneOf() runJob(j, true))
+      .expect(a.owed == Set() and not(anyTaskCanRun))
+
+  /// A new session folder reaches the browser.
+  run aNewFolderIsListedTest =
+    init
+      .then(appear(true))
+      .then(configWritten(2))
+      .then(goQuiet)
+      .expect(quiet.oldFolder and anyTaskCanRun)
+      .then(configNotified(true))
+      .expect(c.listed == 2 and c.folder == 2 and not(anyTaskCanRun))
 }
 
 /// The counterexample instance: a report inside the stream's callback stops
 /// the stream there when the list moves to a new folder.
 module SessionFolderWatchUndeferred_test {
-  import SessionFolderWatch(USE_DEFER = false, FOLDERS = Set(1, 2), MAX_CHANGES = 6).* from "./SessionFolderWatch"
+  import SessionFolderWatch(
+    USE_DEFER = false, FOLDERS = Set(1, 2), MAX_CHANGES = 6,
+    USE_REPORT_RELOAD = true, USE_CONFIG_RELOAD = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./SessionFolderWatch"
 
   run aMoveInsideTheCallbackStopsTheStreamThereTest =
     init

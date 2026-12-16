@@ -52,6 +52,22 @@
  *   (the button, Space or Esc) writes a new `stoppedAt` over the old one,
  *   which the task then keeps: the timer jumps on by the whole stopped span.
  *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the user does nothing more, and the recorder does not stop by
+ * itself. Each start operation that runs still ends (RecorderLifecycle.qnt,
+ * `lifecycleSettlesInTime`). After it only those ends and the tasks of
+ * `startAudio` run, and the clock moves only when none of them can. Then,
+ * within SETTLE_STEPS steps, no start runs, and a session records or is
+ * stopped (`startsEndInTime`): the user can press Stop or Resume.
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 8 steps, and SETTLE_STEPS = 10 adds a margin.
+ * Each instance without one of these is a counterexample demo:
+ * - USE_STOP_MARK = false removes the write of `stoppedAt` at the end of a
+ *   start that did not capture. The session then shows as idle, and neither
+ *   Listen nor Resume does anything.
+ * - RECORDER_ANSWERS = false takes out the assumption that a start operation
+ *   ends. A wedged speech engine then shows "starting" for ever.
+ *
  * Left out: the device and the system-audio setting, the status texts, the
  * second resolution of `Date`, and the `max(0, …)` of the timer text (the
  * timer here is never negative).
@@ -62,10 +78,18 @@ module RecordingControl {
   /// true: the `listening` subscription shifts the timer when the capture
   /// starts; false: `startAudio`'s task shifts it when it resumes.
   const USE_SHIFT_AT_CAPTURE: bool
+  /// true: `startAudio`'s task writes `stoppedAt` when its start captured nothing.
+  const USE_STOP_MARK: bool
+  /// The assumption that each start operation of the recorder ends.
+  const RECORDER_ANSWERS: bool
   /// The largest step of the clock.
   const MAX_TICK: int
   /// The most start operations in one run.
   const MAX_STARTS: int
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariant: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type OptInt = None | Some(int)
 
@@ -99,9 +123,21 @@ module RecordingControl {
 
   type World = { rc: Control, env: Env, a: Abstract }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // What ran at the quiet point (for the observations): the newest start,
+    // and how many start operations.
+    starting: bool,
+    running: int,
+  }
+
   var rc: Control
   var env: Env
   var a: Abstract
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -186,7 +222,14 @@ module RecordingControl {
     rc' = { sessionStart: None, stoppedAt: None, isStarting: false, startID: 0 },
     env' = { rec: { listening: false, current: 0, running: Set(), cancelled: Set() }, waiting: Set(), now: 0, nextId: 1 },
     a' = { counted: 0, counting: false, newest: 0, seen: Set() },
+    quiet' = { on: false, steps: 0, starting: false, running: 0 },
   }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
 
   def world: World = { rc: rc, env: env, a: a }
 
@@ -196,12 +239,25 @@ module RecordingControl {
     a' = x.a,
   }
 
+  // The guards of the reactions that can run after the quiet point. The clock
+  // then moves only when none of them holds.
+
+  def canOpEnd(id: int): bool =
+    env.rec.running.contains(id) and (quiet.on implies RECORDER_ANSWERS)
+
+  def canComplete(id: int): bool = env.waiting.contains(id) and not(env.rec.running.contains(id))
+
+  def anyTaskCanRun: bool =
+    env.rec.running.exists(id => canOpEnd(id)) or env.waiting.exists(id => canComplete(id))
+
   /// The clock moves on by `dt` seconds. Assumption: a `startAudio` task
   /// resumes in the next turn of the main actor after its operation ends, so
   /// the clock does not move while one waits to resume (see the header).
   action tick(dt: int): bool = all {
     dt > 0,
     env.waiting.forall(id => env.rec.running.contains(id)),
+    not(quiet.on and anyTaskCanRun),
+    countStep,
     become({ ...world,
       env: { ...env, now: env.now + dt },
       a: { ...a, counted: if (a.counting) a.counted + dt else a.counted } }),
@@ -209,6 +265,7 @@ module RecordingControl {
 
   /// `start(recorder:…)`, Listen from idle (`startSession`).
   action listen: bool = all {
+    outside,
     rc.sessionStart == None,
     env.nextId <= MAX_STARTS,
     become(saw(startAudio({ ...world,
@@ -218,6 +275,7 @@ module RecordingControl {
 
   /// `stop(recorder:)`: Stop, Esc or Space while recording.
   action stop: bool = all {
+    outside,
     env.rec.listening,
     become(saw(recorderStop({ ...world,
       rc: { ...rc, stoppedAt: Some(env.now) },
@@ -226,6 +284,7 @@ module RecordingControl {
 
   /// `resume(recorder:…)`: Resume, or Space while stopped.
   action resume: bool = all {
+    outside,
     rc.sessionStart != None,
     rc.stoppedAt != None,
     not(env.rec.listening),
@@ -241,7 +300,8 @@ module RecordingControl {
     val r = { ...env.rec, running: env.rec.running.exclude(Set(id)) }
     val live = id == env.rec.current and not(env.rec.cancelled.contains(id))
     all {
-      env.rec.running.contains(id),
+      canOpEnd(id),
+      countStep,
       become(
         if (not(live)) saw({ ...world, env: { ...env, rec: r } }, Superseded)
         else if (ok) saw(listeningOn({ ...world,
@@ -254,6 +314,7 @@ module RecordingControl {
   /// The recorder stops by itself: a recovery that failed, or a speech
   /// engine that ended during a start. A start that runs is superseded.
   action autoStop: bool = all {
+    outside,
     env.rec.listening or env.rec.current != 0,
     become(saw(recorderStop({ ...world,
       a: { ...a, counting: if (env.rec.listening) false else a.counting } }), AutoStopped)),
@@ -265,8 +326,8 @@ module RecordingControl {
     val stale = USE_START_ID and rc.startID != id
     val base = { ...x, rc: { ...x.rc, startID: 0, isStarting: false } }
     all {
-      env.waiting.contains(id),
-      not(env.rec.running.contains(id)),
+      canComplete(id),
+      countStep,
       become(
         if (stale) saw(x, StaleCompletion)
         else if (not(USE_SHIFT_AT_CAPTURE) and env.rec.listening and rc.sessionStart != None and rc.stoppedAt != None)
@@ -274,7 +335,7 @@ module RecordingControl {
             rc: { ...base.rc,
               sessionStart: Some(resumedStart(orElse(rc.sessionStart, 0), orElse(rc.stoppedAt, 0), env.now)),
               stoppedAt: None } }, TimerShifted), CompletedLive)
-        else if (not(env.rec.listening) and rc.sessionStart != None)
+        else if (USE_STOP_MARK and not(env.rec.listening) and rc.sessionStart != None)
           saw({ ...base,
             rc: { ...base.rc, stoppedAt: Some(orElse(rc.stoppedAt, env.now)) },
             a: { ...base.a, counting: false } }, CompletedStopped)
@@ -288,6 +349,7 @@ module RecordingControl {
     val x = recorderStop(cancelStart(world))
     val y = cancelStart(x)
     all {
+      outside,
       rc.sessionStart != None,
       become(saw({ ...y,
         rc: { ...y.rc, sessionStart: None, stoppedAt: None },
@@ -295,15 +357,26 @@ module RecordingControl {
     }
   }
 
+  /// The quiet point: from here on the user does nothing new, and the
+  /// recorder does not stop by itself.
+  action goQuiet: bool = all {
+    not(quiet.on),
+    quiet' = { on: true, steps: 0, starting: rc.isStarting, running: env.rec.running.size() },
+    become(world),
+  }
+
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
     nondet dt = 1.to(MAX_TICK).oneOf()
     nondet okRoll = 1.to(3).oneOf()
     val ok = okRoll > 1
-    nondet op = env.rec.running.union(Set(0)).oneOf()
-    nondet task = env.waiting.union(Set(0)).oneOf()
     // An automatic stop and a window close fire on one pick in six, so that
     // the runs reach Stop and Resume more often.
     nondet rarePick = 1.to(6).oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
+    nondet op = env.rec.running.union(Set(0)).oneOf()
+    nondet task = env.waiting.union(Set(0)).oneOf()
     any {
       tick(dt),
       listen,
@@ -313,6 +386,7 @@ module RecordingControl {
       all { rarePick == 1, autoStop },
       completes(task),
       all { rarePick == 1, endSession },
+      all { quietPick == 1, goQuiet },
     }
   }
 
@@ -339,6 +413,18 @@ module RecordingControl {
   /// A session time is never in the future.
   invariant startNotInFuture: bool = orElse(rc.sessionStart, 0) <= env.now
 
+  /// The liveness invariant holds from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// Each start ends: no operation and no task of a start is left, the
+  /// control does not show "starting", and a session records or is stopped.
+  invariant startsEndInTime: bool = settleDue implies and {
+    not(rc.isStarting),
+    env.rec.running == Set(),
+    env.waiting == Set(),
+    rc.sessionStart != None implies state(rc, env.rec.listening) != 0,
+  }
+
   // ---------------------------------------------------------------- observations
 
   observation listened: bool = a.seen.contains(Listened)
@@ -362,16 +448,51 @@ module RecordingControl {
 
 /// The instance that `quint run` uses.
 module RecordingControlGuarded {
-  import RecordingControl(USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6).*
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).*
 }
 
 /// Counterexample demo: no `startID == id` check.
 module RecordingControlNoStartId {
-  import RecordingControl(USE_START_ID = false, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6).*
+  import RecordingControl(
+    USE_START_ID = false, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).*
 }
 
 /// Counterexample demo: the timer shifts in `startAudio`'s task (the code
 /// before 2026-12-04).
 module RecordingControlLateShift {
-  import RecordingControl(USE_START_ID = true, USE_SHIFT_AT_CAPTURE = false, MAX_TICK = 3, MAX_STARTS = 6).*
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = false, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).*
+}
+
+/// The instance of the liveness invariant: runs go quiet, and most of them
+/// reach the bound.
+module RecordingControlLive {
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 15, SETTLE_STEPS = 10).*
+
+  /// A start ran at the quiet point, and the session records.
+  observation quietStartRecords: bool = quiet.starting and settleDue and env.rec.listening
+  /// A start ran at the quiet point and failed, and the session is stopped.
+  observation quietStartFailed: bool = quiet.starting and settleDue and rc.stoppedAt != None
+  /// A superseded start still ran behind another one at the quiet point.
+  observation quietTwoStarts: bool = quiet.running >= 2 and settleDue
+}
+
+/// Counterexample demo: a start that captures nothing leaves no `stoppedAt`.
+module RecordingControlNoStopMark {
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = false, RECORDER_ANSWERS = true, QUIET_ODDS = 15, SETTLE_STEPS = 10).*
+}
+
+/// Counterexample demo: a start operation of the recorder never ends.
+module RecordingControlWedged {
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = false, QUIET_ODDS = 15, SETTLE_STEPS = 10).*
 }

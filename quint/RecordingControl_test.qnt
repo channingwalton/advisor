@@ -2,7 +2,9 @@
 /// Scenario tests for RecordingControl.qnt. They follow
 /// App/Tests/AdvisorTests/RecordControlTests.swift.
 module RecordingControl_test {
-  import RecordingControl(USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6).* from "./RecordingControl"
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).* from "./RecordingControl"
 
   run listeningIsRecordingRegardlessOfStoppedFlagTest = all {
     assert(state({ sessionStart: Some(0), stoppedAt: None, isStarting: false, startID: 0 }, true) == 1),
@@ -108,12 +110,25 @@ module RecordingControl_test {
       .then(opEnds(1, true))
       .then(completes(1))
       .expect(rc.isStarting and rc.startID == 2 and startingAgrees)
+
+  /// A start that fails in silence ends as a stopped session, which Resume
+  /// can start again.
+  run aFailedStartEndsStoppedTest =
+    init
+      .then(listen)
+      .then(goQuiet)
+      .expect(rc.isStarting and not(canComplete(1)))
+      .then(opEnds(1, false))
+      .then(completes(1))
+      .expect(not(rc.isStarting) and state(rc, env.rec.listening) == 2 and not(anyTaskCanRun))
 }
 
 /// The counterexample instance: with no `startID` check, the end of a
 /// cancelled start clears `isStarting` while the newer start runs.
 module RecordingControlNoStartId_test {
-  import RecordingControl(USE_START_ID = false, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6).* from "./RecordingControl"
+  import RecordingControl(
+    USE_START_ID = false, USE_SHIFT_AT_CAPTURE = true, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).* from "./RecordingControl"
 
   run theEndOfACancelledStartClearsTheNewStartTest =
     init
@@ -128,7 +143,9 @@ module RecordingControlNoStartId_test {
 /// The counterexample instance: the timer shifts in `startAudio`'s task, and
 /// a Stop as soon as a Resume's capture starts makes the timer jump.
 module RecordingControlLateShift_test {
-  import RecordingControl(USE_START_ID = true, USE_SHIFT_AT_CAPTURE = false, MAX_TICK = 3, MAX_STARTS = 6).* from "./RecordingControl"
+  import RecordingControl(
+    USE_START_ID = true, USE_SHIFT_AT_CAPTURE = false, MAX_TICK = 3, MAX_STARTS = 6,
+    USE_STOP_MARK = true, RECORDER_ANSWERS = true, QUIET_ODDS = 0, SETTLE_STEPS = 10).* from "./RecordingControl"
 
   run aStopAtTheStartOfAResumeMakesTheTimerJumpTest =
     init

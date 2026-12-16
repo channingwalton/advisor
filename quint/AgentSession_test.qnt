@@ -1,7 +1,9 @@
 // -*- mode: Bluespec; -*-
 /// Scenario tests for AgentSession.qnt. They follow sidecar/src/agent.test.ts.
 module AgentSession_test {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = false, INTERRUPT_ENDS_WITH_RESULT = false).* from "./AgentSession"
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = false, INTERRUPT_ENDS_WITH_RESULT = false,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./AgentSession"
 
   action newTask: bool = runTask(false, false)
 
@@ -124,11 +126,24 @@ module AgentSession_test {
     init
       .then(newTask)
       .then(newTask.fail())
+
+  /// A CLI that hangs: only the timeout can come, and it resolves the task.
+  run aHungCliTimesOutTest =
+    init
+      .then(newTask)
+      .then(goQuiet(true))
+      .expect(not(canResult(1)) and not(canDrop(1)) and timeoutCanFire)
+      .then(timeout)
+      .expect(unsettledIds(session) == Set() and task(1).outcome == TimedOut and not(anyTaskCanRun))
+      .then(tick)
+      .expect(quiet.steps == 2)
 }
 
 /// The warm-up overlap of a session start.
 module AgentSessionWarmUp_test {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = false).* from "./AgentSession"
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = false,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./AgentSession"
 
   action newTask: bool = runTask(false, false)
 
@@ -182,7 +197,9 @@ module AgentSessionWarmUp_test {
 /// interrupted turn with a result. The two scenarios follow
 /// sidecar/src/agent.interrupt.sdk.test.ts and the cancel that it explored.
 module AgentSessionWarmUpCli_test {
-  import AgentSession(MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true).* from "./AgentSession"
+  import AgentSession(
+    MAX_TASKS = 4, WARM_UP_OVERLAP = true, INTERRUPT_ENDS_WITH_RESULT = true,
+    USE_TIMEOUT = true, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./AgentSession"
 
   action newTask: bool = runTask(false, false)
 

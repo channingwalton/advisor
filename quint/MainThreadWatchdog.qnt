@@ -25,7 +25,21 @@
  * The abstract model is the main queue: whether a ping block waits in it,
  * and since when. A report is false when no ping block waits.
  *
- * Left out: the 1 s timer period (a tick can come at any time), the sample
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the main thread is stuck for ever (`blocked`), or it answers
+ * each ping at once. A step that runs then still ends. After it the timer
+ * fires once for each step of the clock (`timerDue`), and the clock moves
+ * only when no thread can take a step. Then, within SETTLE_STEPS steps:
+ * - a main thread that is stuck is reported (`stallReportedInTime`);
+ * - a main thread that answers is not, and a stall that was reported before
+ *   is over (`stallEndsInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 12 steps, and SETTLE_STEPS = 14 adds a margin.
+ * USE_PING_GUARD = false removes `guard pending == nil` from `ping`: each
+ * tick sends a ping and measures from it, so no stall reaches THRESHOLD.
+ *
+ * Left out: the 1 s timer period (before the quiet point, a tick can come at
+ * any time, and the period after it is a step of the clock), the sample
  * file and its pruning, `start()`.
  */
 module MainThreadWatchdog {
@@ -35,6 +49,12 @@ module MainThreadWatchdog {
   const MAX_TICK: int
   /// true models the `NSLock`. false removes it.
   const USE_LOCK: bool
+  /// true: `ping` sends nothing while a ping is unanswered.
+  const USE_PING_GUARD: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type OptInt = None | Some(int)
 
@@ -55,6 +75,21 @@ module MainThreadWatchdog {
   /// result of `replied`.
   type MainPc = { inBody: bool, copy: Detector, recovered: OptInt }
 
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // After the quiet point, the main thread runs no block of its queue.
+    blocked: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // The timer fires next.
+    timerDue: bool,
+    // What held at the quiet point (for the observations): a block waited,
+    // and it was reported.
+    waited: bool,
+    reported: bool,
+  }
+
   var detector: Detector
   var lock: Lock
   var watchdog: WatchdogPc
@@ -74,6 +109,7 @@ module MainThreadWatchdog {
   var doubleReports: int
   /// The number of answers that logged a recovery.
   var recoveries: int
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer (StallDetector)
 
@@ -92,7 +128,7 @@ module MainThreadWatchdog {
   pure def applyCheck(d: Detector, stall: OptInt): Detector =
     { ...d, reported: d.reported or stall != None }
 
-  pure def pingSent(d: Detector): bool = d.pending == None
+  pure def pingSent(d: Detector): bool = d.pending == None or not(USE_PING_GUARD)
 
   pure def applyPing(d: Detector, at: int): Detector =
     if (pingSent(d)) { ...d, pending: Some(at) } else d
@@ -124,11 +160,33 @@ module MainThreadWatchdog {
     blockReported' = false,
     doubleReports' = 0,
     recoveries' = 0,
+    quiet' = { on: false, blocked: false, steps: 0, timerDue: false, waited: false, reported: false },
   }
+
+  /// A step after the quiet point counts. `due` says whether the timer fires next.
+  action countStep(due: bool): bool =
+    quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1, timerDue: due } else quiet
+
+  // The guards of the steps of the two threads. After the quiet point, the
+  // clock moves only when none of them holds.
+
+  def canTickRead: bool =
+    not(watchdog.inBody) and canAcquire(USE_LOCK, lock) and (quiet.on implies quiet.timerDue)
+
+  def canAnswerRead: bool = and {
+    not(main.inBody),
+    mainQueue > 0,
+    canAcquire(USE_LOCK, lock),
+    not(quiet.on and quiet.blocked),
+  }
+
+  def anyTaskCanRun: bool = canTickRead or watchdog.inBody or canAnswerRead or main.inBody
 
   /// The clock moves on by `dt` units.
   action advance(dt: int): bool = all {
     dt > 0,
+    not(quiet.on and anyTaskCanRun),
+    countStep(true),
     detector' = detector,
     lock' = lock,
     watchdog' = watchdog,
@@ -149,8 +207,8 @@ module MainThreadWatchdog {
     val checked = applyCheck(detector, stall)
     val send = pingSent(checked)
     all {
-      not(watchdog.inBody),
-      canAcquire(USE_LOCK, lock),
+      canTickRead,
+      countStep(false),
       detector' = detector,
       lock' = acquire(USE_LOCK, Watchdog),
       watchdog' = { inBody: true, copy: applyPing(checked, now), stall: stall, send: send },
@@ -172,6 +230,7 @@ module MainThreadWatchdog {
     val w = watchdog
     all {
       w.inBody,
+      countStep(quiet.timerDue),
       detector' = w.copy,
       lock' = Free,
       watchdog' = watchdogIdle,
@@ -194,9 +253,8 @@ module MainThreadWatchdog {
   /// `answer()`, first step: the main thread runs the ping block, takes the
   /// lock, reads the struct, and runs `replied` on the copy.
   action answerRead: bool = all {
-    not(main.inBody),
-    mainQueue > 0,
-    canAcquire(USE_LOCK, lock),
+    canAnswerRead,
+    countStep(quiet.timerDue),
     detector' = detector,
     lock' = acquire(USE_LOCK, Main),
     watchdog' = watchdog,
@@ -216,6 +274,7 @@ module MainThreadWatchdog {
     val m = main
     all {
       m.inBody,
+      countStep(quiet.timerDue),
       detector' = m.copy,
       lock' = Free,
       watchdog' = watchdog,
@@ -231,7 +290,28 @@ module MainThreadWatchdog {
     }
   }
 
+  /// The quiet point: from here on the main thread is stuck (`blocked`), or
+  /// it answers each ping at once.
+  action goQuiet(blocked: bool): bool = all {
+    not(quiet.on),
+    quiet' = { on: true, blocked: blocked, steps: 0, timerDue: true, waited: mainQueue > 0, reported: blockReported },
+    detector' = detector,
+    lock' = lock,
+    watchdog' = watchdog,
+    main' = main,
+    mainQueue' = mainQueue,
+    now' = now,
+    blockSince' = blockSince,
+    reports' = reports,
+    falseReports' = falseReports,
+    blockReported' = blockReported,
+    doubleReports' = doubleReports,
+    recoveries' = recoveries,
+  }
+
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet blocked = Set(true, false).oneOf()
     nondet dt = 1.to(MAX_TICK).oneOf()
     any {
       advance(dt),
@@ -239,6 +319,7 @@ module MainThreadWatchdog {
       tickWrite,
       answerRead,
       answerWrite,
+      all { quietPick == 1, goQuiet(blocked) },
     }
   }
 
@@ -274,6 +355,15 @@ module MainThreadWatchdog {
   /// Each stall is reported once, however long it lasts.
   invariant oneReportPerStall: bool = doubleReports == 0
 
+  /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// A main thread that is stuck is reported.
+  invariant stallReportedInTime: bool = (settleDue and quiet.blocked) implies blockReported
+
+  /// A main thread that answers has no reported stall.
+  invariant stallEndsInTime: bool = (settleDue and not(quiet.blocked)) implies not(blockReported)
+
   // ---------------------------------------------------------------- observations
 
   observation pinged: bool = mainQueue > 0
@@ -288,10 +378,35 @@ module MainThreadWatchdog {
 
 /// The real code: the struct is guarded by an `NSLock`.
 module MainThreadWatchdogLocked {
-  import MainThreadWatchdog(THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true).*
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true, USE_PING_GUARD = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 14).*
 }
 
 /// Counterexample demo: the same code without the lock.
 module MainThreadWatchdogUnlocked {
-  import MainThreadWatchdog(THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = false).*
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = false, USE_PING_GUARD = true,
+    QUIET_ODDS = 0, SETTLE_STEPS = 14).*
+}
+
+/// The instance of the liveness invariants: runs go quiet, and most of them
+/// reach the bound.
+module MainThreadWatchdogLive {
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true, USE_PING_GUARD = true,
+    QUIET_ODDS = 10, SETTLE_STEPS = 14).*
+
+  /// The main thread got stuck with no ping in its queue, and was reported.
+  observation quietStallReported: bool = quiet.blocked and not(quiet.waited) and settleDue
+  /// A reported stall was over after the quiet point.
+  observation quietStallEnded: bool = not(quiet.blocked) and quiet.reported and settleDue
+}
+
+/// Counterexample demo: each tick sends a ping, and the stall is measured from
+/// the newest one. No stall is reported.
+module MainThreadWatchdogRepeatedPing {
+  import MainThreadWatchdog(
+    THRESHOLD = 3, MAX_TICK = 2, USE_LOCK = true, USE_PING_GUARD = false,
+    QUIET_ODDS = 10, SETTLE_STEPS = 14).*
 }

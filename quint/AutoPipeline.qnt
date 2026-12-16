@@ -37,7 +37,31 @@
  * successful pass judged (`judged`), the lines that 3 failed passes gave up
  * (`givenUp`), and the lines that Auto cards skipped when it came on again
  * (`skipped`, by design: #auto-resume-new-speech), with the research
- * that started (`dispatched`) and counters for the edge cases.
+ * that started (`dispatched`) and counters for the edge cases. `refed` holds
+ * the lines whose last pass failed, and that wait for the next pass.
+ *
+ * Bounded liveness (issue #170; see README.md). At the quiet point
+ * (`goQuiet`), the user and the speech engines stop: no session starts or
+ * ends, no line comes, and Auto cards stays as it is. Each classify, card and
+ * warm-up that runs still ends, because each agent turn has a timeout
+ * (AgentSession.qnt, CodexSession.qnt, CardFrames.qnt). With `failing`, each
+ * classify fails. After it only the timer and those ends run, and `tick`
+ * fires only when none of them can. Then, within SETTLE_STEPS steps:
+ * - every line of a session with Auto cards on was judged, given up or
+ *   skipped (`linesSettleInTime`). One kind of line can wait for longer, by
+ *   design (DESIGN.md, issue #43): a failed pass is tried again only after a
+ *   new line, so in silence its lines wait (`refed`).
+ * - the research queue is empty and every lane is free
+ *   (`researchSettlesInTime`).
+ * Measured: in 60,000 runs of 60 steps (seeds 1, 2 and 3), the longest
+ * settle took 10 steps, and SETTLE_STEPS = 12 adds a margin.
+ *
+ * Three constants take out a guard that these invariants depend on:
+ * - USE_RERUN = false removes `rerunWanted`: a line whose timer fires during
+ *   a classify waits for ever.
+ * - USE_CARD_DRAIN = false removes the `drain()` at the end of a card.
+ * - USE_WARMUP_DRAIN = false removes the `drain()` at the end of a warm-up
+ *   (#168). Queued research then waits for ever on a free lane.
  *
  * Left out: the text of the lines, the merge of lines into the window and
  * the recap (`mergedLines`, `classifierRecap`), the session prompt, the
@@ -59,6 +83,16 @@ module AutoPipeline {
   const TTL: int
   /// true is the code. false removes the `classifying` check.
   const USE_LOCK: bool
+  /// true models `rerunWanted` in the `finally` of `runClassify`.
+  const USE_RERUN: bool
+  /// true models `drain()` at the end of a card.
+  const USE_CARD_DRAIN: bool
+  /// true models `drain()` at the end of a warm-up.
+  const USE_WARMUP_DRAIN: bool
+  /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
+  const QUIET_ODDS: int
+  /// The bound of the liveness invariants: the steps after the quiet point.
+  const SETTLE_STEPS: int
 
   type Queued = { subject: str, anchor: int }
   type Pass = { id: int, epoch: int, start: int, end: int, window: List[int], covered: Set[str] }
@@ -96,12 +130,27 @@ module AutoPipeline {
     expired: int,
     expiredSubjects: Set[str],
     reruns: int,
+    // The lines of a failed pass that wait for the next pass.
+    refed: Set[int],
+  }
+
+  /// The quiet part of a run (`goQuiet`).
+  type Quiet = {
+    on: bool,
+    // After the quiet point, each classify fails.
+    failing: bool,
+    // The steps after the quiet point.
+    steps: int,
+    // What waited at the quiet point (for the observations).
+    hadLines: bool,
+    hadQueue: bool,
   }
 
   type World = { st: State, ab: Abstract }
 
   var st: State
   var ab: Abstract
+  var quiet: Quiet
 
   // ---------------------------------------------------------------- functional layer
 
@@ -116,7 +165,8 @@ module AutoPipeline {
   /// The `finally` of `runClassify`.
   pure def finallyClassify(w: World): World = {
     val s = { ...w.st, classifying: false }
-    if (s.rerunWanted) { st: schedule({ ...s, rerunWanted: false }), ab: { ...w.ab, reruns: w.ab.reruns + 1 } }
+    if (s.rerunWanted and not(USE_RERUN)) { ...w, st: { ...s, rerunWanted: false } }
+    else if (s.rerunWanted) { st: schedule({ ...s, rerunWanted: false }), ab: { ...w.ab, reruns: w.ab.reruns + 1 } }
     else { ...w, st: s }
   }
 
@@ -173,6 +223,8 @@ module AutoPipeline {
       if (t == "" or w1.st.covered.keys().contains(t)) { ...w1, ab: { ...w1.ab, coveredSkips: w1.ab.coveredSkips + 1 } }
       else enqueue({ ...w1, st: { ...w1.st, covered: w1.st.covered.put(t, w1.st.now) } }, { subject: t, anchor: anchor }))
 
+  pure def linesOf(p: Pass): Set[int] = p.window.foldl(Set(), (s, x) => s.union(Set(x)))
+
   pure def withoutPass(l: List[Pass], id: int): List[Pass] = l.select(p => p.id != id)
 
   // ---------------------------------------------------------------- state machine
@@ -200,12 +252,55 @@ module AutoPipeline {
 
   pure val initialAbstract: Abstract = {
     judged: List(), givenUp: Set(), skipped: Set(), dispatched: List(),
-    staleResults: 0, overflows: 0, coveredSkips: 0, expired: 0, expiredSubjects: Set(), reruns: 0,
+    staleResults: 0, overflows: 0, coveredSkips: 0, expired: 0, expiredSubjects: Set(), reruns: 0, refed: Set(),
   }
 
   action init = all {
     st' = { ...initialState, busy: range(0, LANES).foldl(List(), (l, _) => l.append(false)) },
     ab' = initialAbstract,
+    quiet' = { on: false, failing: false, steps: 0, hadLines: false, hadQueue: false },
+  }
+
+  /// The user and the outside world act only before the quiet point.
+  action outside: bool = all { not(quiet.on), quiet' = quiet }
+
+  /// A step after the quiet point counts.
+  action countStep: bool = quiet' = if (quiet.on) { ...quiet, steps: quiet.steps + 1 } else quiet
+
+  // The guards of the reactions that can run after the quiet point. `tick`
+  // then fires only when none of them holds.
+
+  /// The classifier can answer a pass that runs. After the quiet point with
+  /// `failing`, the answer is a failure.
+  def canClassifyEnd(ok: bool): bool = st.inflight.length() > 0 and not(quiet.on and quiet.failing and ok)
+
+  def anyTaskCanRun: bool = or {
+    st.timerArmed,
+    canClassifyEnd(false),
+    st.researching.keys() != Set(),
+    st.warming != Set(),
+  }
+
+  /// The lines that no pass judged, gave up or skipped, while Auto cards is
+  /// on in a session.
+  def waitingLines: Set[int] =
+    if (st.auto and st.sessionActive) st.entries.slice(st.cursor, st.entries.length()).foldl(Set(), (s, x) => s.union(Set(x)))
+    else Set()
+
+  /// No classify runs or waits, and only the lines of a failed pass wait.
+  def linesSettled: bool = and {
+    not(st.timerArmed),
+    not(st.classifying),
+    st.inflight == List(),
+    waitingLines.subseteq(ab.refed),
+  }
+
+  /// No research waits or runs, and every lane is free.
+  def researchSettled: bool = and {
+    st.queue == List(),
+    st.researching.keys() == Set(),
+    st.warming == Set(),
+    st.busy.select(b => b) == List(),
   }
 
   /// `warmUp()`: the warm-up holds a free lane, as a card does (#168).
@@ -218,6 +313,7 @@ module AutoPipeline {
   /// main.ts `session_start`: `live.start` clears the transcript, then
   /// `start()`, then `warmUp()`.
   action sessionStart: bool = all {
+    outside,
     st' = warmUp({ ...st, entries: List(), cursor: 0, epoch: st.epoch + 1, sessionActive: true,
                    covered: Map(), failStreak: 0, queue: List() }),
     ab' = ab,
@@ -225,19 +321,22 @@ module AutoPipeline {
 
   /// The warm-up on `lane` ends: `releaseLane`, then `drain()`.
   action warmUpEnds(lane: int): bool = {
-    val w = drain({
+    val w0 = {
       st: { ...st, busy: st.busy.replaceAt(lane, false), warming: st.warming.exclude(Set(lane)) },
       ab: ab,
-    })
+    }
+    val w = if (USE_WARMUP_DRAIN) drain(w0) else w0
     all {
       st.warming.contains(lane),
       st' = w.st,
       ab' = w.ab,
+      countStep,
     }
   }
 
   /// main.ts `session_end`: `end()`, then `live.end` clears the transcript.
   action sessionEnd: bool = all {
+    outside,
     st' = { ...st, epoch: st.epoch + 1, sessionActive: false, timerArmed: false, queue: List(),
             entries: List(), cursor: 0 },
     ab' = ab,
@@ -245,12 +344,14 @@ module AutoPipeline {
 
   /// main.ts `utterance` (or `note`): push the line, then `heard()`.
   action utterance: bool = all {
+    outside,
     st' = schedule({ ...st, entries: st.entries.append(st.nextLine), nextLine: st.nextLine + 1 }),
     ab' = ab,
   }
 
   /// `setAuto(on)`. The same value is a no-op, so the action is disabled.
   action setAuto(on: bool): bool = all {
+    outside,
     on != st.auto,
     if (on) all {
       st' = { ...st, auto: true, epoch: st.epoch + 1, cursor: st.entries.length(), failStreak: 0 },
@@ -283,6 +384,7 @@ module AutoPipeline {
       st.timerArmed,
       st' = w2.st,
       ab' = w2.ab,
+      countStep,
     }
   }
 
@@ -290,6 +392,7 @@ module AutoPipeline {
   action classifyEnds(id: int, r: ClassifyResult): bool = {
     val pass = st.inflight.select(p => p.id == id)[0]
     val w0 = { st: { ...st, inflight: withoutPass(st.inflight, id) }, ab: ab }
+    val ok = r != Failed
     val w1 =
       if (pass.epoch != st.epoch) { ...w0, ab: { ...w0.ab, staleResults: w0.ab.staleResults + 1 } }
       else match r {
@@ -298,7 +401,10 @@ module AutoPipeline {
               st: { ...w0.st, cursor: pass.end, failStreak: 0 },
               ab: { ...w0.ab, givenUp: pass.window.foldl(w0.ab.givenUp, (s, x) => s.union(Set(x))) },
             }
-            else { ...w0, st: { ...w0.st, failStreak: st.failStreak + 1 } }
+            else {
+              st: { ...w0.st, failStreak: st.failStreak + 1 },
+              ab: { ...w0.ab, refed: w0.ab.refed.union(linesOf(pass)) },
+            }
         | Triggers(ts) =>
             drain(takeTriggers({
               st: { ...w0.st, failStreak: 0, cursor: pass.end },
@@ -308,29 +414,48 @@ module AutoPipeline {
     val w2 = finallyClassify(w1)
     all {
       st.inflight.select(p => p.id == id).length() == 1,
+      canClassifyEnd(ok),
       st' = w2.st,
       ab' = w2.ab,
+      countStep,
     }
   }
 
   /// The research on `lane` ends: `releaseLane`, then `drain()`.
   action researchEnds(lane: int): bool = {
-    val w = drain({
+    val w0 = {
       st: { ...st, busy: st.busy.replaceAt(lane, false),
             researching: st.researching.keys().exclude(Set(lane)).mapBy(k => st.researching.get(k)) },
       ab: ab,
-    })
+    }
+    val w = if (USE_CARD_DRAIN) drain(w0) else w0
     all {
       st.researching.keys().contains(lane),
       st' = w.st,
       ab' = w.ab,
+      countStep,
     }
   }
 
-  /// The clock moves on.
+  /// The clock moves on. After the quiet point, only when no reaction can
+  /// run: a hang makes this the only step.
   action tick: bool = all {
+    not(quiet.on and anyTaskCanRun),
     st' = { ...st, now: st.now + 1 },
     ab' = ab,
+    countStep,
+  }
+
+  /// The quiet point: from here on the user and the speech engines do
+  /// nothing new. With `failing`, each classify fails.
+  action goQuiet(failing: bool): bool = all {
+    not(quiet.on),
+    st' = st,
+    ab' = ab,
+    quiet' = {
+      on: true, failing: failing, steps: 0,
+      hadLines: waitingLines != Set(), hadQueue: st.queue != List(),
+    },
   }
 
   /// `rare` makes some steps less frequent than others: the session and Auto
@@ -338,11 +463,15 @@ module AutoPipeline {
   /// then reach a queue, a given-up window and the other edge cases. It
   /// changes no reachable state, only how often a run takes a step.
   action step = {
+    nondet quietPick = 0.to(QUIET_ODDS).oneOf()
+    nondet failing = Set(true, false).oneOf()
     nondet rare = 0.to(5).oneOf()
     nondet on = Set(true, false).oneOf()
     nondet idx = 0.to(st.inflight.length()).oneOf()
     nondet ok = Set(true, false).oneOf()
     nondet ts = TRIGGER_LISTS.oneOf()
+    // The picks that choose a reaction come last: when a pick disables every
+    // action, Quint tries each value of the picks after it first.
     nondet lane = 0.to(LANES - 1).oneOf()
     any {
       all { rare == 0 or not(st.sessionActive), sessionStart },
@@ -354,9 +483,10 @@ module AutoPipeline {
         idx < st.inflight.length(),
         classifyEnds(st.inflight[idx].id, if (ok) Triggers(ts) else Failed),
       },
-      all { rare <= 1, researchEnds(lane) },
-      all { rare <= 1, warmUpEnds(lane) },
-      all { rare <= 1, tick },
+      all { rare <= 1 or quiet.on, researchEnds(lane) },
+      all { rare <= 1 or quiet.on, warmUpEnds(lane) },
+      all { rare <= 1 or quiet.on, tick },
+      all { quietPick == 1, goQuiet(failing) },
     }
   }
 
@@ -414,6 +544,16 @@ module AutoPipeline {
   /// The fail streak stays below its bound.
   invariant streakBounded: bool = 0 <= st.failStreak and st.failStreak < RETRIES
 
+  /// The liveness invariants hold from SETTLE_STEPS steps after the quiet point.
+  def settleDue: bool = quiet.on and quiet.steps >= SETTLE_STEPS
+
+  /// Each line that waits at the quiet point is judged, given up or skipped,
+  /// except the lines of a failed pass, which wait for a new line (#43).
+  invariant linesSettleInTime: bool = settleDue implies linesSettled
+
+  /// The research queue drains, and each lane comes back.
+  invariant researchSettlesInTime: bool = settleDue implies researchSettled
+
   // ---------------------------------------------------------------- observations
 
   observation researchStarted: bool = ab.dispatched.length() > 0
@@ -441,7 +581,8 @@ module AutoPipeline {
 module AutoPipelineLocked {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
-    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 
   /// The queue overflowed. AutoPipelineReplay, with the bound of the code, does not reach it.
@@ -452,7 +593,8 @@ module AutoPipelineLocked {
 module AutoPipelineUnlocked {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
-    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 }
 
@@ -462,6 +604,52 @@ module AutoPipelineUnlocked {
 module AutoPipelineReplay {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("c", "d"), List("d", "a")),
-    LANES = 2, QMAX = 20, RETRIES = 3, TTL = 2, USE_LOCK = true
+    LANES = 2, QMAX = 20, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+  ).*
+}
+
+/// The instance of the liveness invariants: runs go quiet, and most of them
+/// reach the bound.
+module AutoPipelineLive {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+  ).*
+
+  /// Lines waited at the quiet point, and every one was judged, given up or skipped.
+  observation quietLinesSettled: bool = quiet.hadLines and settleDue and waitingLines == Set()
+  /// The lines of a failed pass still wait, by design (#43).
+  observation refedLinesWait: bool = settleDue and waitingLines != Set()
+  /// Research waited for a lane at the quiet point, and the queue drained.
+  observation quietQueueDrained: bool = quiet.hadQueue and settleDue and st.queue == List()
+}
+
+/// Counterexample demo: a timer that fires during a classify schedules no
+/// other pass.
+module AutoPipelineNoRerun {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = false, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+  ).*
+}
+
+/// Counterexample demo: the end of a card does not drain the queue.
+module AutoPipelineNoCardDrain {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = false, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+  ).*
+}
+
+/// Counterexample demo: the end of a warm-up does not drain the queue (#168).
+module AutoPipelineNoWarmUpDrain {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = false, QUIET_ODDS = 15, SETTLE_STEPS = 12
   ).*
 }
