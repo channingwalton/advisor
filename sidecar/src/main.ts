@@ -3,6 +3,7 @@ import { createAgent } from "./providers.js";
 import { AdvisorConfig, loadConfig } from "./config.js";
 import {
   documentQuestionTask,
+  liveQuestionTask,
   sessionContextPrefix,
   summaryTask,
 } from "./prompts.js";
@@ -327,7 +328,7 @@ function handle(msg: Inbound): void {
           .finally(done)
           .catch(guard("query action"));
       } else {
-        void runCard(lane, "query", msg.text, `Question: ${msg.text}`, undefined, undefined, msg.id)
+        void runCard(lane, "query", msg.text, liveQuestionTask(msg.text, Date.now() / 1000), undefined, undefined, msg.id)
           .finally(done)
           .catch(guard("query"));
       }

@@ -56,6 +56,7 @@ import Testing
     c.logTranscriptText = true
     c.readableFolders = ["/Users/x/Documents", "~/Library/Mobile Documents"]
     c.readPastSessions = true
+    c.standardQuestions = [StandardQuestion(text: "Who owns this?")]
     let decoded = try JSONDecoder().decode(
         AdvisorConfig.self, from: JSONEncoder().encode(c))
     #expect(decoded == c) // any dropped CodingKey breaks equality

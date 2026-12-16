@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Transcript, type TranscriptEntry } from "./lanes.js";
-import { escapeTags, transcriptLine } from "./prompts.js";
+import { clockTime, escapeTags, transcriptLine } from "./prompts.js";
 import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 
 const entry = (id: number): TranscriptEntry => ({ id: String(id), source: "them", text: `line ${id}`, ts: id });
@@ -13,7 +13,7 @@ const entry = (id: number): TranscriptEntry => ({ id: String(id), source: "them"
 /// The prompt block that `delta` and `recap` give for `ids` (`framed` in lanes.ts).
 function framed(heading: string, ids: number[]): string {
   if (ids.length === 0) return "";
-  const text = escapeTags(ids.map((id) => transcriptLine("them", `line ${id}`)).join("\n"));
+  const text = escapeTags(ids.map((id) => `[${clockTime(id)}] ${transcriptLine("them", `line ${id}`)}`).join("\n"));
   return `${heading}:\n<transcript>\n${text}\n</transcript>\n\n`;
 }
 

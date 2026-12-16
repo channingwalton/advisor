@@ -26,7 +26,7 @@ private struct Toolbar: View {
             showOutline: .constant(true),
             pinned: .constant(false), onStart: {}, onResume: {}, onMuteToggle: {}, onStop: {}, canExport: false,
             onExport: {}, canSummarise: false, onSummarise: {}, askText: .constant(ask), showAsk: .constant(false),
-            onAsk: {}, noteDraft: .constant(NoteDraft(text: note)), showNote: .constant(false), onNote: {})
+            onAsk: {}, standardQuestions: [], onStandardQuestion: { _ in }, noteDraft: .constant(NoteDraft(text: note)), showNote: .constant(false), onNote: {})
     }
 }
 

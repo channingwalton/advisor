@@ -17,6 +17,11 @@ struct ComposerForm: View {
     var quote: String? = nil
     /// Drop `quote`, so the note goes at the end of the transcript instead.
     var onClearQuote: (() -> Void)? = nil
+    /// The questions in the Ask popover's menu (issue #173); none hides it.
+    var standardQuestions: [StandardQuestion] = []
+    /// Ask the chosen standard question at once. `text` is not touched, so a
+    /// typed draft stays.
+    var onStandardQuestion: (String) -> Void = { _ in }
     let onSubmit: () -> Void
 
     @FocusState private var focused: Bool
@@ -27,8 +32,12 @@ struct ComposerForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textStrong)
+            HStack {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textStrong)
+                Spacer()
+                if !standardQuestions.isEmpty { questionMenu }
+            }
             Text(prompt).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let quote {
@@ -79,6 +88,20 @@ struct ComposerForm: View {
             guard isFocused else { return }
             DispatchQueue.main.async { ComposerCaret.moveToEnd(in: host.window) }
         }
+    }
+
+    private var questionMenu: some View {
+        Menu {
+            ForEach(standardQuestions) { question in
+                Button(question.menuTitle) { onStandardQuestion(question.text) }
+            }
+        } label: {
+            Text("Standard questions").font(.system(size: 11))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .focusEffectDisabled()
+        .help("Ask a standard question at once")
     }
 
     private func submit() {

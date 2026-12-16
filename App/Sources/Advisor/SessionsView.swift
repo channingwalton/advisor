@@ -31,6 +31,9 @@ struct SessionsView: View {
     /// The saved-contexts library (issue #10), offered by a folder's context
     /// popover. Refreshed from config on appear and config changes.
     @State private var savedContexts: [SavedContext] = []
+    /// The questions in the detail's Ask popover (issue #173). Refreshed from
+    /// config on appear and config changes.
+    @State private var standardQuestions: [StandardQuestion] = []
     /// Which research kinds are on in Preferences — gates the detail's
     /// right-click Answer / Context / Fact check, as in the recording window.
     @State private var triggers = AdvisorConfig.Triggers()
@@ -138,6 +141,7 @@ struct SessionsView: View {
             let library = config.tags
             tagLibrary = library
             savedContexts = config.contexts
+            standardQuestions = config.standardQuestions
             triggers = config.triggers
             folderTags = folders.reduce(into: [:]) {
                 $0[$1] = SessionArchive.folderTags($1).filter {
@@ -698,7 +702,7 @@ struct SessionsView: View {
         if let selected = filtered.first(where: { $0.id == selection }) {
             SessionDetailPane(
                 file: selected.file, detail: selected.detail, library: tagLibrary, triggers: triggers,
-                outlineFits: outlineFits)
+                standardQuestions: standardQuestions, outlineFits: outlineFits)
                 .id(selected.id)
         } else {
             Text("Select a session to read it.")
@@ -716,6 +720,7 @@ struct SessionsView: View {
     private func reload(_ config: AdvisorConfig = AdvisorConfig.load()) {
         tagLibrary = config.tags
         savedContexts = config.contexts
+        standardQuestions = config.standardQuestions
         triggers = config.triggers
         let directory = listedFolder.list(config)
         folderWatch?.watch(directory)

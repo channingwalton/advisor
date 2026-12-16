@@ -54,6 +54,9 @@ struct ListeningToolbar: View {
     @Binding var askText: String
     @Binding var showAsk: Bool
     let onAsk: () -> Void
+    /// The questions in the Ask popover's menu, and asking one (issue #173).
+    let standardQuestions: [StandardQuestion]
+    let onStandardQuestion: (String) -> Void
     /// The Note popover's draft and whether it's open — the window opens it for
     /// ⇧⌘N and "Add note here…" too.
     @Binding var noteDraft: NoteDraft
@@ -289,7 +292,8 @@ struct ListeningToolbar: View {
             ComposerForm(
                 title: "Ask", prompt: "Anything about this conversation — or beyond it.",
                 placeholder: "Ask anything…", submitTitle: "Ask", tint: .ask,
-                text: $askText, onSubmit: onAsk)
+                text: $askText, standardQuestions: standardQuestions,
+                onStandardQuestion: onStandardQuestion, onSubmit: onAsk)
         }
         .help("Ask (⌘K)")
     }

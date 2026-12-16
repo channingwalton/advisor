@@ -42,6 +42,9 @@ struct TranscriptView: View {
     /// the Context popover's Load menu. Kept in sync with Preferences via
     /// `advisorConfigChanged`; the popover's Save persists back to config.json.
     @State private var savedContexts: [SavedContext] = []
+    /// The questions in the Ask popover's menu (issue #173), kept in sync with
+    /// Preferences in the same way.
+    @State private var standardQuestions: [StandardQuestion] = []
     @State private var autoCards = true
     /// Experiment: hide transcript paragraphs (and the interim line) so the feed
     /// shows only cards. Per-window UI state, not persisted.
@@ -184,6 +187,7 @@ struct TranscriptView: View {
             guard let cfg = AdvisorConfig.loadIfUsable() else { return }
             triggers = cfg.triggers
             savedContexts = cfg.contexts
+            standardQuestions = cfg.standardQuestions
             tagLibrary = cfg.tags
             recorder?.logTranscriptText = cfg.logTranscriptText // live, mid-recording too
             services.sidecar.sendLogTranscriptText(cfg.logTranscriptText)
@@ -273,6 +277,8 @@ struct TranscriptView: View {
                 askText: $queryText,
                 showAsk: $showAsk,
                 onAsk: submitQuery,
+                standardQuestions: standardQuestions,
+                onStandardQuestion: askStandardQuestion,
                 noteDraft: $noteDraft,
                 showNote: $showNote,
                 onNote: submitNote
@@ -592,6 +598,7 @@ struct TranscriptView: View {
         let cfg = AdvisorConfig.load()
         triggers = cfg.triggers
         savedContexts = cfg.contexts
+        standardQuestions = cfg.standardQuestions
         tagLibrary = cfg.tags
         devices = AudioDevices.inputs()
         // Sticky mic: restore the previously chosen device by name.
@@ -711,6 +718,13 @@ struct TranscriptView: View {
         guard !text.isEmpty, !services.isClosingRecording else { return }
         services.sidecar.sendQuery(text)
         queryText = ""
+        showAsk = false
+    }
+
+    /// Ask a standard question (issue #173). A typed draft stays in the popover.
+    private func askStandardQuestion(_ text: String) {
+        guard !services.isClosingRecording else { return }
+        services.sidecar.sendQuery(text)
         showAsk = false
     }
 

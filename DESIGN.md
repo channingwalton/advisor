@@ -74,7 +74,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **Logging.** All app and sidecar diagnostics go through `FileLog` (`Log.swift`) to `~/Library/Logs/Advisor/advisor.log` — the standard macOS user logs folder, so the file shows up under Console.app → Log Reports and survives a packaged run (where stderr goes nowhere). The app is the *sole* writer: its own lines arrive via `appLog.write`, the sidecar's stderr is captured by `SidecarManager` and funnelled in via `appLog.appendSidecar` (lines reassembled across chunk boundaries, each wall-clock-timestamped). One serial queue → no write contention and a single chronological timeline that interleaves app and `[sidecar +Xs]` lines. Mirrored to stderr too for dev runs. Rotates by size (5 MB), keeping one previous file (`advisor.log.1`). A watchdog (`MainThreadWatchdog.swift`), started in `applicationDidFinishLaunching`, pings the main queue each second from its own queue; when a ping goes unanswered for 5 s it logs the stall and runs `/usr/bin/sample` on the app into `hang-<n>-<UTC time>.txt` beside the log. It measures from the unanswered ping, not from the last answer, so a late tick under App Nap is not a stall, and the logged length counts from the ping, not from the start of the stall. A stall of about 7 s or more is caught: its first ping goes out up to 1 s after it starts, and a ping tick that fires late moves the report one tick later. App Nap can delay ticks more. If `sample` fails, the log gives its exit status or the launch error, and the file can be missing or incomplete. After a sample is saved, it keeps the newest five by `n`, because the clock can go back. The recording window's close guard logs each window's first responder. Both came from a hang on close (2026-10-31) that left no trace in the log and that could not be reproduced.
 
-**Preferences.** `~/Library/Application Support/Advisor/config.json`, mirrored by `Preferences.swift` and `sidecar/src/config.ts` (App-only fields such as `sttLocale`, `authMode`, saved contexts and tags never reach the sidecar; `logTranscriptText` does, for the sidecar's utterance line, and `sessionDir` does, for `readPastSessions`). Tabs: Agent (provider, model, effort, authentication, connector actions), Files (the folders that the agents may read, and whether they may read past sessions), Triggers, Transcription, Contexts, Tags, General (appearance, session folder, transcript text in the log).
+**Preferences.** `~/Library/Application Support/Advisor/config.json`, mirrored by `Preferences.swift` and `sidecar/src/config.ts` (App-only fields such as `sttLocale`, `authMode`, saved contexts, standard questions and tags never reach the sidecar; `logTranscriptText` does, for the sidecar's utterance line, and `sessionDir` does, for `readPastSessions`). Tabs: Agent (provider, model, effort, authentication, connector actions), Files (the folders that the agents may read, and whether they may read past sessions), Triggers, Transcription, Contexts, Questions, Tags, General (appearance, session folder, transcript text in the log).
 
 ### TS sidecar
 
@@ -4979,6 +4979,47 @@ tall cards. Each landed on its entry, or at the bottom for an entry on the last
 page, and new lines did not move the entry away. A wheel scroll to the bottom
 started the follow again, and so did a text selection that scrolled there. Not
 seen in a real recording.
+
+## Standard questions in the Ask popover (2026-12-16, issue #173)
+
+The Ask popover has a **Standard questions** menu, in both windows. A choice
+asks the question at once. The list (`standardQuestions: [StandardQuestion]`) is
+in `config.json` and is App-side only: the sidecar receives only the question.
+`StandardQuestions` holds the built-in list and the pure list operations.
+
+- **At once, not into the field.** A standard question is for a quick ask. The
+  typed draft stays, also when the user stops the question on a saved session.
+- **A missing key gives the built-in questions, and an empty list stays empty.**
+  So a user who deletes every question does not get them back, and the menu is
+  hidden.
+- **The agents now see times.** "What did I miss in the last 2 minutes?" had no
+  answer, because the prompts held no times. Each line in a lane's delta and
+  recap now starts with its local date and time (`clockTime`), and an Ask gives the time
+  now (`liveQuestionTask`). The classifier's window has no times, as before.
+- **The task states the rule for a time span.** With the times alone, the model
+  listed the older lines too in 4 of 4 runs. With the rule, it gave only the
+  lines of the last 2 minutes in each run (Claude, the default model, a
+  conversation of five lines).
+  The rule is only for a question about the conversation, so "in the last year"
+  still goes to the web. It names the start and the end of the span, for "the
+  first 10 minutes". Other lines and notes stay usable as background, such as a
+  note that corrects a misheard name.
+- **After Stop or a silence**, the last minutes before an Ask can hold no line.
+  The agent then measures them back from the last line, and says so.
+- **A saved session measures from its spoken lines.** Its Ask
+  (`documentQuestionTask`) has the same rule. The conversation starts at the
+  first spoken line and ends at the last one. The other times in a note mislead:
+  a follow-up has a later time, and the frontmatter is in UTC.
+- **Preferences is 540 pt wide.** At 480 pt, the eighth tab went into an overflow
+  menu.
+
+`quint/Transcript.qnt` leaves out the time and the framing of an entry, so the
+spec did not change. Its replay compares the new framing.
+
+Verified: `StandardQuestionsTests`, the `#ask-times` tests, the model runs above
+through the built sidecar, and a probe that opened the menu of `ComposerForm`
+and chose a question. The probe was removed before the commit. Not seen in the
+running app.
 
 ## Revisit as it grows
 

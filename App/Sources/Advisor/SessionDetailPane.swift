@@ -6,8 +6,8 @@ import SwiftUI
 private struct AnswerRequest {
     /// The sidecar request id.
     let id: String
-    /// The question asked, to put back in the Ask popover if stopped; nil for a
-    /// Summarise.
+    /// The typed question, to put back in the Ask popover if stopped; nil for a
+    /// Summarise or a standard question (issue #173).
     let question: String?
 }
 
@@ -60,6 +60,8 @@ struct SessionDetailPane: View {
     let library: [SavedTag]
     /// Which right-click research actions Preferences allows.
     let triggers: AdvisorConfig.Triggers
+    /// The questions in the Ask popover's menu (issue #173).
+    let standardQuestions: [StandardQuestion]
     /// Whether the window has room for the outline sidebar. When it does not,
     /// the outline button opens the outline in a popover (issue #176).
     let outlineFits: Bool
@@ -70,12 +72,13 @@ struct SessionDetailPane: View {
 
     init(
         file: SessionFile, detail: SessionDetail, library: [SavedTag], triggers: AdvisorConfig.Triggers,
-        outlineFits: Bool
+        standardQuestions: [StandardQuestion], outlineFits: Bool
     ) {
         self.file = file
         self.detail = detail
         self.library = library
         self.triggers = triggers
+        self.standardQuestions = standardQuestions
         self.outlineFits = outlineFits
         savedItems = Feed.saved(blocks: detail.blocks, times: detail.blockTimes, lines: detail.blockLines)
         blockIds = Feed.savedIds(detail.blocks)
@@ -264,7 +267,8 @@ struct SessionDetailPane: View {
             ComposerForm(
                 title: "Ask", prompt: "About this session. The answer is added to its note.",
                 placeholder: "Ask about this session…", submitTitle: "Ask", tint: .ask,
-                text: $question, onSubmit: submitQuestion)
+                text: $question, standardQuestions: standardQuestions,
+                onStandardQuestion: { ask($0, typed: false) }, onSubmit: { ask(question, typed: true) })
         }
     }
 
@@ -453,7 +457,7 @@ struct SessionDetailPane: View {
     }
 
     /// Stop the Ask or Summarise in flight: the sidecar request is dropped (its
-    /// handler too, so nothing late can save it), the panel closes, and an Ask's
+    /// handler too, so nothing late can save it), the panel closes, and a typed
     /// question goes back in the Ask popover (its draft was cleared on sending).
     /// Nothing reaches the note.
     private func cancelAnswer() {
@@ -901,9 +905,10 @@ struct SessionDetailPane: View {
 
     /// Ask about the saved note. The note is read where it is now; an unreadable
     /// note sends nothing, and the question stays in the Ask popover (issue
-    /// #115).
-    private func submitQuestion() {
-        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// #115). `typed` is the popover's draft: sending clears it, and a stop puts
+    /// it back. A standard question (issue #173) leaves the draft as it is.
+    private func ask(_ text: String, typed: Bool) {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isAsking, !isLive else { return }
         guard let sidecar = ctx.sidecar else { askNote = "Sidecar not running."; return }
 
@@ -936,8 +941,8 @@ struct SessionDetailPane: View {
         }
         switch started {
         case .sent(let request):
-            answerRequest = AnswerRequest(id: request, question: q)
-            question = ""
+            answerRequest = AnswerRequest(id: request, question: typed ? q : nil)
+            if typed { question = "" }
             showAsk = false
         case .unreadable: askNote = Self.noteUnreadable
         case .notSent, .declined:

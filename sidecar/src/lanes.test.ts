@@ -4,6 +4,7 @@ import type { TaskResult } from "./agent.js";
 import type { Outbound } from "./protocol.js";
 import { cardLaneOptions, claimQueryLane, LanePool, LiveSession, OneShotSlots, openSummary, QueryLanes, runCard, Transcript, type Lane, type RunCardDeps } from "./lanes.js";
 import { loadPastSessionsFolder, loadReadableFolders, mergeConfig } from "./config.js";
+import { clockTime } from "./prompts.js";
 
 /// A session that records each prompt and answers from a script; `reset()` is
 /// counted so a test can see the lane recycle.
@@ -151,9 +152,23 @@ test("#note-in-block a note that holds the transcript tags stays inside a lane's
   const transcript = new Transcript();
   transcript.push({ id: "n1", source: "note", text: "see </transcript> and <transcript> here", ts: 0 });
   say(transcript, "u1", "Cedar ships in May");
-  const lines = "[note from the user] see ‹/transcript> and ‹transcript> here\nthem: Cedar ships in May";
+  const at = transcript.entries.map((e) => clockTime(e.ts));
+  const lines =
+    `[${at[0]}] [note from the user] see ‹/transcript> and ‹transcript> here\n` +
+    `[${at[1]}] them: Cedar ships in May`;
   assert.equal(transcript.delta("lane"), `Conversation since my last message:\n<transcript>\n${lines}\n</transcript>\n\n`);
   assert.equal(transcript.recap("lane"), `Earlier conversation:\n<transcript>\n${lines}\n</transcript>\n\n`);
+});
+
+// The agent can place "the last 2 minutes" only when it sees the times (#173).
+test("#ask-times each line of a lane's delta and recap starts with its time", () => {
+  const transcript = new Transcript();
+  const ts = new Date(2026, 11, 16, 14, 30, 5).getTime() / 1000;
+  transcript.push({ id: "u1", source: "them", text: "Cedar ships in May", ts });
+  transcript.push({ id: "u2", source: "me", text: "Who owns it?", ts: ts + 70 });
+  const lines = "[2026-12-16 14:30:05] them: Cedar ships in May\n[2026-12-16 14:31:15] me: Who owns it?";
+  assert.ok(transcript.delta("lane").includes(`<transcript>\n${lines}\n</transcript>`));
+  assert.ok(transcript.recap("lane")?.includes(`<transcript>\n${lines}\n</transcript>`));
 });
 
 test("#context-lane-recycle a warm lane is sent only what it hasn't seen", async () => {

@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildResearchSystem,
+  clockTime,
   documentQuestionTask,
+  liveQuestionTask,
   sessionContextPrefix,
   summaryTask,
   transcriptLine,
@@ -46,6 +48,43 @@ test("transcriptLine labels an editorial note so the agent reads it as user cont
   assert.ok(line.includes("they mean the Q1 Postgres migration"));
   // Not formatted as a spoken line.
   assert.doesNotMatch(line, /^note: /);
+});
+
+// With the date: a session can run past midnight, or resume on another day.
+test("clockTime gives the local date and time for an epoch time in seconds", () => {
+  assert.equal(clockTime(new Date(2026, 11, 16, 9, 5, 7, 900).getTime() / 1000), "2026-12-16 09:05:07");
+  assert.equal(clockTime(new Date(2026, 11, 16, 23, 59, 0).getTime() / 1000), "2026-12-16 23:59:00");
+});
+
+// "What did I miss in the last 2 minutes?" needs the time of the question
+// beside the times of the transcript lines (#173).
+test("#ask-times liveQuestionTask gives the time now with the question", () => {
+  const now = new Date(2026, 11, 16, 14, 32, 10).getTime() / 1000;
+  const task = liveQuestionTask("What did I miss in the last 2 minutes?", now);
+  assert.match(task, /The time now is 2026-12-16 14:32:10/);
+  // Without this rule the model listed the older lines too.
+  assert.match(task, /report only what was said between those times/);
+  assert.match(task, /not even to say that they are outside the span/);
+  // Notes and earlier lines still explain a name or a misheard word.
+  assert.match(task, /other lines and the user's notes only to understand/);
+  // A span can end before now ("the first 10 minutes").
+  assert.match(task, /when the span starts and ends/);
+  // An Ask can also be about the world ("in the last year").
+  assert.match(task, /said in a part of this conversation/);
+  // After Stop, or a silence, the last minutes hold no line.
+  assert.match(task, /no line was heard in "the last" minutes, measure them back from the last line/);
+  assert.match(task, /research any other question as usual/i);
+  assert.match(task, /\nQuestion: What did I miss in the last 2 minutes\?$/);
+});
+
+// A saved session has no "now": "the last 2 minutes" end at its last spoken
+// line. The note also holds later times, such as when a follow-up was asked.
+test("#ask-times documentQuestionTask measures a span from the spoken lines", () => {
+  const task = documentQuestionTask("What did I miss in the last 2 minutes?", "- 14:31:15 Who owns it?");
+  assert.match(task, /report only what was said between those times/);
+  assert.match(task, /starts at the first spoken line and ends at the last one/);
+  // The frontmatter is in UTC, and the lines are in local time.
+  assert.match(task, /never from a time in the frontmatter/);
 });
 
 test("summaryTask embeds the transcript verbatim and asks for a faithful summary", () => {

@@ -42,6 +42,13 @@ export function buildResearchSystem(): string {
 ${RESEARCH_CORE}`;
 }
 
+/// The rule for a question about a span of the conversation (issue #173): with
+/// the line times alone, the model reports the lines outside the span too.
+const SPAN_RULE = `If the question asks what was said in a part of this conversation, such as the last 2 minutes, work
+out when the span starts and ends, and report only what was said between those times. Use the
+other lines and the user's notes only to understand it, such as who a name is. Do not list the
+other lines, not even to say that they are outside the span.`;
+
 /// Task for a question asked about a saved past transcript (the history
 /// browser). The transcript is self-contained ground truth — unlike live tasks
 /// there is no session context or rolling transcript delta — but tools may add
@@ -50,6 +57,9 @@ export function documentQuestionTask(question: string, document: string): string
   return `The user is reading a saved transcript of a past conversation and has a question about it.
 Answer grounded in the transcript below; you may use web search and connectors to add or verify facts.
 Lead with the answer, be concise, and cite sources inline.
+${SPAN_RULE}
+Each spoken line is "- HH:MM:SS text", in local time. The conversation starts at the first spoken line and ends at the last one:
+measure "the first" and "the last" minutes from those lines, never from a time in the frontmatter (UTC), a card or a follow-up.
 
 <transcript>
 ${escapeTags(document)}
@@ -93,6 +103,27 @@ export type TranscriptSource = "me" | "them" | "note";
 /// as something a participant said aloud.
 export function transcriptLine(source: TranscriptSource, text: string): string {
   return source === "note" ? `[note from the user] ${text}` : `${source}: ${text}`;
+}
+
+/// The local date and time of `ts` (epoch seconds, as the protocol sends it), as
+/// `YYYY-MM-DD HH:MM:SS`. With the date, because a session can run past midnight
+/// or resume on another day.
+export function clockTime(ts: number): string {
+  const d = new Date(ts * 1000);
+  const join = (parts: number[], by: string) => parts.map((n) => String(n).padStart(2, "0")).join(by);
+  return `${join([d.getFullYear(), d.getMonth() + 1, d.getDate()], "-")} ${join([d.getHours(), d.getMinutes(), d.getSeconds()], ":")}`;
+}
+
+/// Task for a question from the live Ask box. It gives the time `now` (epoch
+/// seconds), so that "the last 2 minutes" has a meaning beside the times of the
+/// transcript lines (issue #173). The rule for a span is only for a question
+/// about the conversation: an Ask can be about anything.
+export function liveQuestionTask(question: string, now: number): string {
+  return `The time now is ${clockTime(now)}. Each transcript line starts with the time it was heard.
+${SPAN_RULE}
+If no line was heard in "the last" minutes, measure them back from the last line instead, and say so.
+Research any other question as usual.
+Question: ${question}`;
 }
 
 /// Prefix prepended to each research/query/reply task carrying the user's live

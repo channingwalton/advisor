@@ -80,6 +80,9 @@ controls then lose their labels.
   happens when the agent process is not running when you send the question,
   and when it crashes, or restarts for an authentication change, before the
   answer starts.
+  **Standard questions** in the box asks a question from your list at once, such
+  as "What did I miss in the last 2 minutes?". Text that you typed stays in the
+  box. You edit the list in Preferences → **Questions**.
 - **Note** (⇧⌘N) opens a box for your own context, such as a name that the
   audio misheard, or what "the migration" means. It shows as a green **Note**
   card at this point in the conversation, and the assistant reads it as part of
@@ -303,7 +306,8 @@ the newest line again.
 answer shows at the bottom, and when it is finished, it is added to the note
 under a `# Follow-ups` heading. While an answer or a Summarise runs, the ✕ on
 its panel stops it: nothing is saved, and a stopped question goes back into the
-Ask box.
+Ask box. **Standard questions** works here too. If you stop a standard question,
+the text in the Ask box stays as it was.
 
 ### Past sessions in cards
 
@@ -330,6 +334,8 @@ default. The same rules apply as for the other readable folders (see
 - **Transcription:** system-audio capture and the speech-recognition locale.
 - **Contexts** and **Tags:** your saved contexts, and the tag library (add,
   rename, recolour, delete). A tag rename updates every session that uses it.
+- **Questions:** the standard questions in the Ask box's menu (add, edit,
+  delete). With no questions, the menu is hidden.
 - **General:** appearance (system, light or dark), the session folder, and
   transcript text in the log (off by default; see [Logs](#logs)).
 

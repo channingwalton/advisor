@@ -88,6 +88,10 @@ struct AdvisorConfig: Codable, Equatable {
     /// note frontmatter; this library supplies the colour. The sidecar never
     /// sees it.
     var tags: [SavedTag] = []
+    /// App-side only: the questions in the Ask popover's menu (issue #173),
+    /// managed in Preferences. A file without the key has the built-in ones; an
+    /// empty list is the user's choice, and hides the menu.
+    var standardQuestions = StandardQuestions.builtIn
     /// An absolute path to the folder where session notes are stored
     /// (issue #16). "" = the built-in default
     /// (`Application Support/Advisor/sessions`). Only the app writes session
@@ -128,7 +132,7 @@ struct AdvisorConfig: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case triggerSensitivity, triggers, allowMcpActions
-        case provider, model, effort, sttLocale, authMode, appearance, contexts, tags, sessionDir
+        case provider, model, effort, sttLocale, authMode, appearance, contexts, tags, standardQuestions, sessionDir
         case logTranscriptText, readableFolders, readPastSessions
     }
 
@@ -169,22 +173,24 @@ struct AdvisorConfig: Codable, Equatable {
         appearance = try value(.appearance, "system")
         // For a reader, one bad entry drops that entry only: the windows
         // filter the tags of the notes by the library.
-        func library<T: Decodable>(_ key: CodingKeys) throws -> [T] {
+        func library<T: Decodable>(_ key: CodingKeys, _ fallback: [T] = []) throws -> [T] {
             if lenient {
                 let entries: [Lossy<T>]
                 do {
-                    entries = try c.decodeIfPresent([Lossy<T>].self, forKey: key) ?? []
+                    guard let found = try c.decodeIfPresent([Lossy<T>].self, forKey: key) else { return fallback }
+                    entries = found
                 } catch {
                     skipped?.add([key])
-                    return []
+                    return fallback
                 }
                 if entries.contains(where: { $0.value == nil }) { skipped?.add([key]) }
                 return entries.compactMap(\.value)
             }
-            return try c.decodeIfPresent([T].self, forKey: key) ?? []
+            return try c.decodeIfPresent([T].self, forKey: key) ?? fallback
         }
         contexts = try library(.contexts)
         tags = try library(.tags)
+        standardQuestions = try library(.standardQuestions, StandardQuestions.builtIn)
         sessionDir = try value(.sessionDir, "")
         logTranscriptText = try value(.logTranscriptText, false)
         readPastSessions = try value(.readPastSessions, false)
@@ -772,6 +778,70 @@ struct SavedContextMenu: View {
     }
 }
 
+/// Manages the standard questions (issue #173): a list with add / edit /
+/// delete, editing through a sheet, as `SavedContextsView` does.
+struct StandardQuestionsView: View {
+    @Binding var questions: [StandardQuestion]
+    /// The question being edited in the sheet (a draft copy); nil when closed.
+    @State private var draft: StandardQuestion?
+
+    var body: some View {
+        if questions.isEmpty {
+            Text("No standard questions. Add one to ask it from the Ask box's menu.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(questions) { question in
+            HStack(alignment: .top, spacing: 8) {
+                Text(question.text).font(.system(size: 12.5)).lineLimit(2)
+                Spacer(minLength: 8)
+                Button { draft = question } label: { Image(systemName: "pencil") }
+                    .buttonStyle(.borderless)
+                    .help("Edit")
+                Button(role: .destructive) {
+                    questions = StandardQuestions.removing(questions, id: question.id)
+                } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                    .help("Delete")
+            }
+        }
+        Button { draft = StandardQuestion(text: "") } label: {
+            Label("Add question", systemImage: "plus")
+        }
+        .sheet(item: $draft) { editing in
+            QuestionEditorSheet(draft: editing) { saved in
+                questions = StandardQuestions.upserting(questions, saved)
+            }
+        }
+    }
+}
+
+/// Modal editor for one standard question. Commits through `onSave` (an
+/// id-based upsert), so it serves both add and edit.
+private struct QuestionEditorSheet: View {
+    @State var draft: StandardQuestion
+    let onSave: (StandardQuestion) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Standard question").font(.headline)
+            TextField("Question", text: $draft.text, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...6)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") { onSave(draft); dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
+        .focusEffectDisabled()
+    }
+}
+
 /// Manages the library of session tags (issue #15): a list with add / edit /
 /// delete, editing through a sheet (name + colour). Bound to `config.tags`, so
 /// every change rides the parent's save + notification, which the Sessions
@@ -1064,6 +1134,10 @@ struct PreferencesView: View {
                 .disabled(file.unusable)
                 .tabItem { Label("Contexts", systemImage: "text.book.closed") }
 
+            QuestionsSettingsView(questions: $config.standardQuestions)
+                .disabled(file.unusable)
+                .tabItem { Label("Questions", systemImage: "sparkle") }
+
             TagsSettingsView(tags: $config.tags)
                 .disabled(file.unusable)
                 .tabItem { Label("Tags", systemImage: "tag") }
@@ -1098,7 +1172,8 @@ struct PreferencesView: View {
                     .padding(.bottom, 8)
             }
         }
-        .frame(width: 480, height: 420)
+        // Eight tabs need more than 480 pt: the last one went into an overflow menu.
+        .frame(width: 540, height: 420)
         .focusEffectDisabled()
         .onAppear(perform: reloadFromFile)
         .onChange(of: config) { _, new in
@@ -1359,6 +1434,20 @@ private struct ContextsSettingsView: View {
         Form {
             Section("Saved contexts") {
                 SavedContextsView(contexts: $contexts)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Questions tab — the questions in the Ask popover's menu (issue #173).
+private struct QuestionsSettingsView: View {
+    @Binding var questions: [StandardQuestion]
+
+    var body: some View {
+        Form {
+            Section("Standard questions") {
+                StandardQuestionsView(questions: $questions)
             }
         }
         .formStyle(.grouped)
