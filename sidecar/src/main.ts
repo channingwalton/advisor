@@ -1,25 +1,16 @@
 import { createInterface } from "node:readline";
 import { createAgent } from "./providers.js";
 import { AdvisorConfig, loadConfig } from "./config.js";
-import {
-  documentQuestionTask,
-  liveQuestionTask,
-  sessionContextPrefix,
-  summaryTask,
-} from "./prompts.js";
+import { liveQuestionTask } from "./prompts.js";
 import { ProcessCardIDs } from "./cardIds.js";
 import { Inbound, log, logSync, send, utteranceLogLine } from "./protocol.js";
-import { handleCancel } from "./cancel.js";
-import { cardUpdateFrame, guardedRun } from "./guardedRun.js";
-import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, OneShotSlots, openSummary, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
+import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
+import { OneShotLanes } from "./oneShot.js";
 import { AutoPipeline } from "./autoPipeline.js";
 import {
   cardKind,
   classify,
   configureClassifier,
-  documentResearchTask,
-  replyTask,
-  researchKind,
   researchTask,
   resetClassifier,
   warmClassifier,
@@ -81,7 +72,7 @@ const transcript = live.transcript;
 const research = new LanePool(makeLane, 3, (lane) => transcript.forget(lane.name));
 
 /// Busy query lanes at most: the current lane and extra lanes (#110). Three,
-/// as for follow-ups (MAX_CONCURRENT_REPLIES).
+/// as for follow-ups (MAX_CONCURRENT_REPLIES in oneShot.ts).
 const MAX_QUERY_LANES = 3;
 const queries = new QueryLanes(makeLane, (lane) => transcript.forget(lane.name), MAX_QUERY_LANES);
 
@@ -107,148 +98,14 @@ function runCard(
   return runCardWith(lane, kind, title, task, triggerId, cardDeps, textSent, request);
 }
 
-/// Answer a follow-up typed into an existing card. Runs on a transient one-shot
-/// session created and disposed here, so it never consumes a research-pool lane
-/// (the pool stays free for new triggers) and carries no cross-card state. The
-/// app supplies the card's current body and a transcript slice; we reproduce the
-/// prefix the app already shows so the streamed body stays consistent.
-/// Each reply spawns a fresh SDK subprocess; cap concurrent ones so a burst of
-/// taps can't fork unbounded processes.
-const MAX_CONCURRENT_REPLIES = 3;
-const replySlots = new OneShotSlots(
-  MAX_CONCURRENT_REPLIES, "too many replies in flight — wait for one to finish"
-);
-/// In-flight reply lanes, keyed by the card they answer, so a `cancel` can find
-/// and interrupt them — they live outside the research pool and the query lanes.
-const replyLanes: Lane[] = [];
-
-async function runCardReply(msg: Extract<Inbound, { type: "card_reply" }>): Promise<void> {
-  const header = `${msg.base}\n\n---\n\n**You:** ${msg.replyText}\n\n`;
-  const slot = replySlots.take(() => makeLane("reply"));
-  if ("reason" in slot) {
-    log(`reply refused: ${slot.reason}`);
-    send({ type: "card_update", id: msg.cardId, body: header + `failed: ${slot.reason}`, state: "failed" });
-    return;
-  }
-  const { lane } = slot;
-  lane.currentCardId = msg.cardId;
-  replyLanes.push(lane);
-  send({ type: "card_update", id: msg.cardId, body: header + "…", state: "pending" });
-  try {
-    const task =
-      sessionContextPrefix(live.context) +
-      replyTask(msg.kind, msg.title, msg.base, msg.replyText, msg.transcript ?? "");
-    await guardedRun(
-      lane.session, msg.cardId, task, cardUpdateFrame(msg.cardId, header),
-      "reply error", { cancelledCards, send }
-    );
-  } finally {
-    lane.session.reset(); // dispose the transient session
-    lane.currentCardId = undefined;
-    const i = replyLanes.indexOf(lane);
-    if (i >= 0) replyLanes.splice(i, 1);
-    cancelledCards.delete(msg.cardId);
-    replySlots.release();
-  }
-}
-
-/// Answer a question about a saved past transcript (the history browser). Like
-/// runCardReply this runs on a transient one-shot session — no research-pool
-/// slot, no live-session state (the document is the whole context) — so it's
-/// parallel-safe and works mid-session. Streamed back as document_answer on the
-/// request id. Cap concurrent ones so a burst can't fork unbounded subprocesses.
-const MAX_CONCURRENT_DOC_QUESTIONS = 2;
-const documentSlots = new OneShotSlots(
-  MAX_CONCURRENT_DOC_QUESTIONS, "too many questions in flight — wait for one to finish"
-);
-/// In-flight document lanes (history-browser ask/summarise), keyed via
-/// currentCardId (the request id) so a `cancel` can find and interrupt them.
-/// Transient, outside the research pool — like reply/summary lanes.
-const documentLanes: Lane[] = [];
-
-/// Run a one-shot task over a self-contained document (a saved transcript),
-/// streaming the result back as document_answer on `id`. Shared by ask_document
-/// (a question) and summarise_document (the Summarise button), which differ only
-/// in the prompt. Cancel-aware like runCardReply: a `cancel` for `id` interrupts
-/// the run and suppresses the remaining sends so the app's "cancelled" stands.
-async function runDocumentTask(id: string, prompt: string): Promise<void> {
-  const slot = documentSlots.take(() => makeLane("document"));
-  if ("reason" in slot) {
-    log(`document task refused: ${slot.reason}`);
-    send({ type: "document_answer", id, body: `failed: ${slot.reason}`, state: "failed" });
-    return;
-  }
-  const { lane } = slot;
-  lane.currentCardId = id;
-  documentLanes.push(lane);
-  send({ type: "document_answer", id, body: "…", state: "pending" });
-  try {
-    await guardedRun(
-      lane.session, id, prompt,
-      (body, state) => ({ type: "document_answer", id, body, state }),
-      "document task error", { cancelledCards, send }
-    );
-  } finally {
-    lane.session.reset(); // dispose the transient session
-    const i = documentLanes.indexOf(lane);
-    if (i >= 0) documentLanes.splice(i, 1);
-    cancelledCards.delete(id);
-    documentSlots.release();
-  }
-}
-
-function runDocumentQuestion(msg: Extract<Inbound, { type: "ask_document" }>): Promise<void> {
-  return runDocumentTask(msg.id, documentQuestionTask(msg.question, msg.document));
-}
-
-async function runResearchDocument(msg: Extract<Inbound, { type: "research_document" }>): Promise<void> {
-  const kind = researchKind(msg.action);
-  if (!kind) {
-    send({ type: "document_answer", id: msg.id, body: `failed: unknown action ${msg.action}`, state: "failed" });
-    return;
-  }
-  return runDocumentTask(msg.id, documentResearchTask(kind, msg.text, msg.document));
-}
-
-function runReplyDocument(msg: Extract<Inbound, { type: "reply_document" }>): Promise<void> {
-  return runDocumentTask(
-    msg.id, replyTask(msg.kind, msg.title, msg.base, msg.replyText, msg.document, { saved: true })
-  );
-}
-
-function runSummariseDocument(
-  msg: Extract<Inbound, { type: "summarise_document" }>
-): Promise<void> {
-  return runDocumentTask(msg.id, summaryTask(msg.transcript));
-}
-
-/// In-flight summary lanes (the live Summarise button), keyed via currentCardId
-/// so a `cancel` can find and interrupt them. Transient, outside the research
-/// pool — like reply/document lanes.
-const summaryLanes: Lane[] = [];
-
-/// Summarise the live session into a single "summary" card. The first call opens
-/// a new card; a re-summarise passes the existing card id and updates it in place
-/// (card_update), so there is only ever one summary card per session.
-async function runSummariseLive(msg: Extract<Inbound, { type: "summarise_live" }>): Promise<void> {
-  const { cardId, lane, frame } = openSummary(makeLane, msg, () => cardIDs.next());
-  send(frame);
-  if (!lane) return; // the frame failed the card
-  lane.currentCardId = cardId;
-  summaryLanes.push(lane);
-  try {
-    await guardedRun(
-      lane.session, cardId, summaryTask(msg.transcript), cardUpdateFrame(cardId),
-      "summarise error", { cancelledCards, send }
-    );
-  } finally {
-    lane.session.reset(); // dispose the transient session
-    lane.currentCardId = undefined;
-    const i = summaryLanes.indexOf(lane);
-    if (i >= 0) summaryLanes.splice(i, 1);
-    cancelledCards.delete(cardId);
-  }
-}
+/// The one-shot lanes: replies, tasks on saved transcripts, and live summaries.
+const oneShots = new OneShotLanes({
+  makeLane,
+  nextCardId: () => cardIDs.next(),
+  sessionContext: () => live.context,
+  cancelledCards,
+  send,
+});
 
 // MARK: auto-trigger pipeline
 
@@ -356,41 +213,36 @@ function handle(msg: Inbound): void {
       }
       break;
     case "cancel":
-      handleCancel(msg.cardId, {
-        cancelledCards,
-        cardLanes: [...research.all, ...queries.all, ...replyLanes, ...summaryLanes],
-        documentLanes,
-        send,
-      });
+      oneShots.cancel(msg.cardId, [...research.all, ...queries.all]);
       break;
     case "card_reply":
       // Transient session, parallel-safe — no busy gate, no pool slot.
-      void runCardReply(msg).catch(guard("card_reply"));
+      void oneShots.reply(msg).catch(guard("card_reply"));
       break;
     case "ask_document":
       // History-browser question about a saved transcript. Transient session,
       // parallel-safe — no busy gate, no pool slot, no live-session state.
-      void runDocumentQuestion(msg).catch(guard("ask_document"));
+      void oneShots.askDocument(msg).catch(guard("ask_document"));
       break;
     case "research_document":
       // Right-click research on a saved transcript (the Sessions browser). Like
       // ask_document: transient session, parallel-safe, no live-session state.
-      void runResearchDocument(msg).catch(guard("research_document"));
+      void oneShots.researchDocument(msg).catch(guard("research_document"));
       break;
     case "reply_document":
       // Follow-up on a saved card (the Sessions browser). Like ask_document:
       // transient session, parallel-safe, no live-session state.
-      void runReplyDocument(msg).catch(guard("reply_document"));
+      void oneShots.replyDocument(msg).catch(guard("reply_document"));
       break;
     case "summarise_live":
       // Summarise the live session into its single summary card. Transient
       // session, parallel-safe — no busy gate, no pool slot.
-      void runSummariseLive(msg).catch(guard("summarise_live"));
+      void oneShots.summariseLive(msg).catch(guard("summarise_live"));
       break;
     case "summarise_document":
       // Summarise a saved transcript (the history browser). Like ask_document:
       // transient session, parallel-safe, no live-session state.
-      void runSummariseDocument(msg).catch(guard("summarise_document"));
+      void oneShots.summariseDocument(msg).catch(guard("summarise_document"));
       break;
     case "session_end":
       pipeline.end();
@@ -460,7 +312,7 @@ rl.on("close", () => {
   logSync("stdin closed, exiting");
   for (const reset of [
     resetClassifier,
-    ...[...research.all, ...queries.all, ...replyLanes, ...documentLanes, ...summaryLanes].map((l) => () => l.session.reset()),
+    ...[...research.all, ...queries.all, ...oneShots.all].map((l) => () => l.session.reset()),
   ]) {
     try {
       reset();

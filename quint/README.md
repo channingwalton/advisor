@@ -3,7 +3,7 @@
 This folder holds an executable [Quint](https://quint-lang.org) spec of each
 stateful component of Advisor. Each spec models the fields of the code and an
 abstract model of what the component must do, and its invariants say that the
-two agree. Random runs of fourteen of the specs are replayed on the real
+two agree. Random runs of fifteen of the specs are replayed on the real
 code, so that a test fails when the code and its spec disagree.
 
 ## Run the checks
@@ -258,7 +258,7 @@ The replayed specs are marked "yes" in the last column.
 | AgentSession | `sidecar/src/agent.ts` (`AgentSession`) | The history of turns: each task and the turn that it sent | `ownResult`, `ownText`, `resolvesOnce`, `noLostResult`; liveness: `tasksResolveInTime` | no |
 | CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive`; liveness: `tasksResolveInTime`, `queuedTasksStartInTime` | no |
 | CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, `Card.apply` in `SidecarManager.swift`, `stopAgents` in `AppServices.swift`, and `onCancelCard` and `onDeleteCard` in `TranscriptView.swift` | The frames that each card sent, with their bodies, the cards that the user stopped, and what the app shows | `openFirst`, `terminalIsFinal`, `terminalHoldsWholeText`, `throttleSpacing`, `textFramedInTime`, `cancelWins`, `localCancelStands`, `activityOnlyWhileResearching`; liveness: `runsEndInTime`, `cardsSettleInTime`, `stoppedRunsEndInTime` | no |
-| OneShotLanes | `sidecar/src/main.ts` (`runCardReply`, `runDocumentTask`, `runSummariseLive`, the caps), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered`; liveness: `requestsSettleInTime` | no |
+| OneShotLanes | `sidecar/src/oneShot.ts` (`OneShotLanes`), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered`; liveness: `requestsSettleInTime` | yes |
 | WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
 | RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
 | StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `stallReportedAtCheck`, `repliedAgrees` | yes |

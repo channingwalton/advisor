@@ -285,6 +285,7 @@ generate Transcript.qnt TranscriptSmall sidecar/Transcript
 generate LanePool.qnt LanePoolSmall sidecar/LanePool
 generate QueryLanes.qnt QueryLanesSmall sidecar/QueryLanes
 generate ClassifierSession.qnt ClassifierSessionSmall sidecar/ClassifierSession
+generate OneShotLanes.qnt OneShotLanesSmall sidecar/OneShotLanes
 # AutoPipeline gets longer runs: a given-up window needs three failed passes
 # in one session.
 TRACE_STEPS=60 generate AutoPipeline.qnt AutoPipelineReplay sidecar/AutoPipeline

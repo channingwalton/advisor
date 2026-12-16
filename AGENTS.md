@@ -26,8 +26,8 @@ Read the document that matches the task:
   SDK and the Codex SDK (`src/providers.ts`, kept in step with the app's
   Preferences). The trigger classifier, a persistent session fed only new
   lines, drives automatic cards (`autoPipeline.ts`). `lanes.ts` holds the
-  pooled research and query lanes and the one-shot reply, document and summary
-  lanes. NDJSON over stdio to the app (`src/protocol.ts`, both directions).
+  pooled research and query lanes, and `oneShot.ts` the one-shot reply, document
+  and summary lanes. NDJSON over stdio to the app (`src/protocol.ts`, both directions).
 - `quint/`: a Quint spec of each stateful component, with a check script and
   a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
   `*TraceTests.swift` in the app) replay the spec's traces on the real code.

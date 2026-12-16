@@ -7,16 +7,17 @@
  * over the cap fails at once. A cancel finds the lane by its id, and a lane
  * clears its id from `cancelledCards` when it ends.
  *
- * Source: sidecar/src/main.ts (`runCardReply`, `runDocumentTask`,
- * `runSummariseLive`, `MAX_CONCURRENT_REPLIES`, `MAX_CONCURRENT_DOC_QUESTIONS`,
- * `replyLanes`, `documentLanes`, `summaryLanes`, the `cancel` case),
+ * Source: sidecar/src/oneShot.ts (`OneShotLanes`: `reply`, `documentTask`,
+ * `summariseLive`, `cancel`, `dispose`, `MAX_CONCURRENT_REPLIES`,
+ * `MAX_CONCURRENT_DOC_QUESTIONS`, `replyLanes`, `documentLanes`,
+ * `summaryLanes`),
  * sidecar/src/cancel.ts (`handleCancel`), sidecar/src/guardedRun.ts,
  * sidecar/src/lanes.ts (`OneShotSlots`), the task timeout of `run` in
  * sidecar/src/agent.ts and sidecar/src/codex.ts, and `cardOutcome` in
  * sidecar/src/cards.ts.
  *
- * The code state mirrors the counters `activeReplies` and
- * `activeDocQuestions` (`active`), the lane lists (`lanes`, by kind: the runs
+ * The code state mirrors the slots in use of `replySlots` and
+ * `documentSlots` (`active`), the lane lists (`lanes`, by kind: the runs
  * whose lane is in the list, with `currentCardId` set), and `cancelledCards`.
  * The environment is the runs (`runs`): the request's kind and id, whether
  * the run goes on, whether a cancel reached it, and its frames to the app.
@@ -63,8 +64,8 @@
  *
  * Five constants take out a guard; each instance without one is a
  * counterexample demo:
- * - USE_LANE_GUARD = false is the code before 2026-12-04: `runCardReply`
- *   and `runDocumentTask` took the slot, then made the lane, outside the
+ * - USE_LANE_GUARD = false is the code before 2026-12-04: the reply and
+ *   document paths took the slot, then made the lane, outside the
  *   `try`. A lane that could not be made kept the slot for good, and the
  *   request got no frame.
  * - USE_REGISTRY = false leaves the reply and summary lanes out of the lists
@@ -76,7 +77,7 @@
  * - USE_TIMEOUT = false removes the task timeout of `run`. A hung agent then
  *   holds its slot, its lane and the id of its cancel for ever.
  * - USE_SLOT_RELEASE = false removes `release()` from the `finally` of
- *   `runCardReply` and `runDocumentTask`. A run that ended then keeps its
+ *   `reply` and `documentTask`. A run that ended then keeps its
  *   slot, and when every slot is taken, each later request of its kind
  *   fails at once.
  *
