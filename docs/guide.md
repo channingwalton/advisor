@@ -50,11 +50,13 @@ not move the feed until new content comes or you scroll back to the bottom.
 The left side holds the record cluster (waveform, timer, mic mute, stop) and
 the audio source. The right side holds **Ask**, **Note**, the target folder
 (when you record into one), **Name**, **Context**, **Tags**, **Auto cards**,
-**Hide transcript**, **Summarise**, **Float** and **Export**. When idle, the
+**Hide transcript**, **Summarise**, **Float**, **Export** and the
+[outline](#outline) button. When idle, the
 cluster is a single **Listen** button. Hover an icon for its tooltip, also when
 another app is in front. In a narrow window, **Hide transcript**,
-**Summarise**, **Float** and **Export** move into a **More** (…) menu, as
-**Hide Transcript**, **Summarise**, **Float on Top** and **Export…**. The other
+**Summarise**, **Float**, **Export** and the outline button move into a
+**More** (…) menu, as **Hide Transcript**, **Summarise**, **Float on Top**,
+**Export…** and **Outline**. The other
 controls then lose their labels.
 
 - **Stop** pauses capture but keeps the session live, and **Resume** continues
@@ -267,7 +269,8 @@ You can read and collapse the session that is still recording, and change its
 name and tags. Other edits wait until it is fully saved.
 
 The right end of the toolbar holds **Ask**, **Note**, **Hide Transcript**,
-**Summarise**, **Tags** and the `…` menu:
+**Summarise**, **Tags**, the `…` menu and the **outline** button. The `…` menu
+has:
 
 - **Rename…**: a short label for the list. Leave it blank to use the context.
 - **Export…**: save a copy of the markdown.
@@ -279,6 +282,20 @@ The right end of the toolbar holds **Ask**, **Note**, **Hide Transcript**,
   cannot delete the live session.
 
 The right-click menu of each list row has the same actions.
+
+### Outline
+
+The outline on the right of the detail lists the parts of the session: its
+headings, its cards, your notes, and a point in the transcript about every five
+minutes, with its time. Click an entry to scroll to it. With **Hide
+Transcript** on, it lists only the cards and notes. The last button of the
+toolbar hides or shows the outline, and Advisor remembers the choice. In a
+narrow window, the button opens the outline in a popover instead.
+
+The recording window has the same outline, with its own button at the end of the
+toolbar (in the `…` menu when the window is narrow). When you click an entry, the
+feed stays there while the conversation continues. Scroll to the bottom to follow
+the newest line again.
 
 ### Asking a past session
 

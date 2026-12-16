@@ -17,6 +17,10 @@ struct FeedParagraph: Identifiable, Equatable {
 
     /// The lines joined by single spaces, as shown.
     var text: String { lines.map(\.text).joined(separator: " ") }
+
+    /// The id of the paragraph's view, for a scroll to it (issue #176). The
+    /// prefix keeps it apart from other ids on the page, such as a tag's name.
+    var scrollId: String { "p-\(id)" }
 }
 
 /// A row of the shared feed (`FeedView`) — the same shapes for the live

@@ -101,6 +101,7 @@ private struct FeedTranscriptRun: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    .id(p.scrollId)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -237,8 +238,10 @@ struct FeedCardView: View {
     /// The label above the title: the kind. Empty for a saved blockquote Advisor
     /// didn't write. A fact-check's verdict is in its body (the prompt asks for
     /// it first), not a separate field.
-    static func kindName(_ card: Card) -> String {
-        switch card.kind {
+    static func kindName(_ card: Card) -> String { kindName(card.kind) }
+
+    static func kindName(_ kind: String) -> String {
+        switch kind {
         case "": ""
         case "context": "Context"
         case "summary": "Summary"
@@ -248,8 +251,10 @@ struct FeedCardView: View {
         }
     }
 
-    static func kindColour(_ card: Card) -> Color {
-        switch card.kind {
+    static func kindColour(_ card: Card) -> Color { kindColour(card.kind) }
+
+    static func kindColour(_ kind: String) -> Color {
+        switch kind {
         case "context": Theme.contextViolet
         case "summary": Theme.summaryTeal
         case "factcheck": Theme.textSecondary

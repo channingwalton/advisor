@@ -3,7 +3,7 @@ import SwiftUI
 /// The Listening view's control strip (60 pt). Left: record cluster (waveform +
 /// timer + mic mute + stop) and audio-source button. Right: Ask and Note, the
 /// target folder, Name, Context and Tags chips, Auto-cards toggle, then Hide
-/// transcript, Summarise, Float and Export. Idle collapses the cluster to a single Listen pill; a
+/// transcript, Summarise, Float, Export and Outline. Idle collapses the cluster to a single Listen pill; a
 /// stopped-but-resumable session shows a frozen-timer Resume cluster (issue #6).
 /// When the window is too narrow to fit them all, the less-used buttons fold into
 /// a More menu, then the chips collapse to icon-only (ViewThatFits), rather than
@@ -35,6 +35,8 @@ struct ListeningToolbar: View {
     @Binding var autoCards: Bool
     /// Experiment: hide the transcript so the feed shows only cards.
     @Binding var hideTranscript: Bool
+    /// Whether the outline shows beside the feed (issue #176).
+    @Binding var showOutline: Bool
     @Binding var pinned: Bool
     let onStart: () -> Void
     let onResume: () -> Void
@@ -90,7 +92,7 @@ struct ListeningToolbar: View {
     }
 
     /// A way to lay out the right-hand control group. `folded` moves Hide
-    /// transcript, Summarise, Float and Export into a More menu; `compact` hides
+    /// transcript, Summarise, Float, Export and Outline into a More menu; `compact` hides
     /// the chip text labels (keeping the icons and indicators) so the strip
     /// degrades gracefully when narrow.
     struct Layout: Hashable {
@@ -125,6 +127,7 @@ struct ListeningToolbar: View {
                 summariseButton
                 floatButton
                 exportButton
+                outlineButton
             }
         }
     }
@@ -531,6 +534,19 @@ struct ListeningToolbar: View {
         .help(hideTranscript ? "Show transcript" : "Hide transcript (cards only)")
     }
 
+    /// Show or hide the outline beside the feed (issue #176).
+    private var outlineButton: some View {
+        Button { showOutline.toggle() } label: {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 34, height: 34)
+                .controlChrome()
+        }
+        .buttonStyle(.plain)
+        .help(showOutline ? "Hide outline" : "Show outline")
+    }
+
     private var floatButton: some View {
         Button { pinned.toggle() } label: {
             Image(systemName: "macwindow.on.rectangle")
@@ -575,7 +591,7 @@ struct ListeningToolbar: View {
         .help("Export session to Markdown…")
     }
 
-    /// Hide transcript, Summarise, Float and Export as one menu, for a window too
+    /// Hide transcript, Summarise, Float, Export and Outline as one menu, for a window too
     /// narrow for their buttons. It takes the accent while the transcript is
     /// hidden or the window floats, as their buttons do, so folding them doesn't
     /// hide that either is on.
@@ -586,6 +602,7 @@ struct ListeningToolbar: View {
             Button("Summarise", action: onSummarise).disabled(!canSummarise)
             Toggle("Float on Top", isOn: $pinned)
             Button("Export…", action: onExport).disabled(!canExport)
+            Toggle("Outline", isOn: $showOutline)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13))
@@ -602,7 +619,7 @@ struct ListeningToolbar: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Hide transcript, summarise, float or export")
+        .help("Hide transcript, summarise, float, export or outline")
     }
 }
 

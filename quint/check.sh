@@ -111,6 +111,8 @@ COUNTEREXAMPLES=(
   SessionWriter.qnt:SessionWriterNoRefresh:browserAgrees
   SessionWriter.qnt:SessionWriterRenameNoRefresh:browserAgrees
   TranscriptAutoScroll.qnt:TranscriptAutoScrollNoClampCheck:followAgrees,layoutKeepsFollow
+  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoJumpStop:followAgrees,jumpStaysOnEntry
+  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoEntryHold:followAgrees,entryKeepsOff
   SessionFolderWatch.qnt:SessionFolderWatchUndeferred:noStopInsideCallback
   CardFrames.qnt:CardFramesNoTimeout:runsEndInTime,cardsSettleInTime
   CardFrames.qnt:CardFramesNoFailedFrame:cardsSettleInTime

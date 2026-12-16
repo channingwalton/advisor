@@ -47,6 +47,12 @@ struct TranscriptView: View {
     /// shows only cards. Per-window UI state, not persisted.
     @State private var hideTranscript = false
     @State private var transcriptAutoScroll = TranscriptAutoScroll()
+    /// The feed's newest viewport, for a jump from the outline. A reference, so
+    /// that a scroll does not redraw the window.
+    @State private var latestViewport = LatestViewport()
+    /// Whether the outline shows in the recording window (issue #176). The
+    /// Sessions window has its own choice.
+    @AppStorage("showRecordingOutline") private var showOutline = true
     @State private var pinned = false
     /// When the current session started — drives the toolbar timer. Non-nil for
     /// the whole session (Listen until the window closes), even while stopped.
@@ -254,6 +260,7 @@ struct TranscriptView: View {
                 onSaveContext: saveContext(named:),
                 autoCards: $autoCards,
                 hideTranscript: $hideTranscript,
+                showOutline: $showOutline,
                 pinned: $pinned,
                 onStart: { startSession() },
                 onResume: { resumeRecording() },
@@ -322,6 +329,10 @@ struct TranscriptView: View {
         let l = s.lowercased()
         return ["fail", "crash", "error", "denied", "permission", "stopped", "exhausted", "restart", "expired"]
             .contains { l.contains($0) }
+    }
+
+    private final class LatestViewport {
+        var value: TranscriptViewport?
     }
 
     private enum ScrollTarget: Hashable {
@@ -400,68 +411,100 @@ struct TranscriptView: View {
     }
 
     /// Centred reading column: day divider, the shared feed (transcript runs,
-    /// cards, notes), then the live interim line.
+    /// cards, notes), then the live interim line. The outline is beside it.
     private var transcriptArea: some View {
         ScrollViewReader { proxy in
             // Built once per redraw: it re-sorts the whole session.
             let items = feedItems
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: FeedView.spacing) {
-                    dayDivider
-                    if items.isEmpty && (hideTranscript || interimText.isEmpty) {
-                        Text(hideTranscript
-                            ? "Cards only — answer cards appear here as they arrive."
-                            : "Press Listen — the conversation and answer cards appear here.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.textTertiary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 40)
+            HStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: FeedView.spacing) {
+                        dayDivider
+                        if items.isEmpty && (hideTranscript || interimText.isEmpty) {
+                            Text(hideTranscript
+                                ? "Cards only — answer cards appear here as they arrive."
+                                : "Press Listen — the conversation and answer cards appear here.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.textTertiary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 40)
+                        }
+                        FeedView(items: items, actions: feedActions)
+                        if !hideTranscript { interimLine }
                     }
-                    FeedView(items: items, actions: feedActions)
-                    if !hideTranscript { interimLine }
+                    // The same reading column as the Sessions detail; its margin holds
+                    // the paragraph times.
+                    .frame(maxWidth: Theme.Metric.readingWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Theme.Metric.contentTopPad)
+                    .padding(.horizontal, Theme.Metric.readingMargin)
+                    .padding(.bottom, Theme.Metric.contentBottomPad)
+                    // Target the padded feed, not its last item: aligning the last
+                    // item leaves the bottom padding below the visible viewport.
+                    .id(ScrollTarget.bottom)
                 }
-                // The same reading column as the Sessions detail; its margin holds
-                // the paragraph times.
-                .frame(maxWidth: Theme.Metric.readingWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.top, Theme.Metric.contentTopPad)
-                .padding(.horizontal, Theme.Metric.readingMargin)
-                .padding(.bottom, Theme.Metric.contentBottomPad)
-                // Target the padded feed, not its last item: aligning the last
-                // item leaves the bottom padding below the visible viewport.
-                .id(ScrollTarget.bottom)
-            }
-            .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
-                TranscriptViewport(geometry)
-            } action: { previous, current in
-                transcriptAutoScroll.viewportChanged(from: previous, to: current)
-            }
-            .onScrollPhaseChange { _, phase, context in
-                // A user scroll that ends within a few points of the bottom,
-                // less than one wheel line, follows again (issue #175). A
-                // scroll by `proxy.scrollTo` has no phase.
-                guard phase == .idle else { return }
-                transcriptAutoScroll.scrollEnded(at: TranscriptViewport(context.geometry))
-            }
-            .onChange(of: feedContent) { _, _ in
-                // Don't auto-scroll while the user is typing in an editable text
-                // field (the Ask or Note popover, a card reply). Scrolling the
-                // transcript yanks focus away mid-keystroke, and a stray space then
-                // toggles recording (issue #37). The non-editable selectable
-                // transcript NSTextView is fine to scroll past.
-                guard transcriptAutoScroll.contentChanged(editingText: isEditingTextField) else { return }
-                scrollToBottom(proxy)
-            }
-            .onChange(of: hideTranscript ? "" : interimText) { _, _ in
-                // The interim line grows below the view while a person speaks
-                // (issue #175). It does not move a card that the user opened.
-                // One scroll only: this changes several times a second, and a
-                // second scroll can undo the first step of a user scroll up
-                // that has no report yet.
-                guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
-                proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
+                .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
+                    TranscriptViewport(geometry)
+                } action: { previous, current in
+                    latestViewport.value = current
+                    transcriptAutoScroll.viewportChanged(from: previous, to: current)
+                }
+                .onScrollPhaseChange { _, phase, context in
+                    // Not from idle only: a new scroll can start while the last one
+                    // still moves (issue #176).
+                    if phase == .tracking || phase == .interacting { transcriptAutoScroll.scrollBegan() }
+                    // A user scroll that ends within a few points of the bottom,
+                    // less than one wheel line, follows again (issue #175). A
+                    // scroll by `proxy.scrollTo` has no phase.
+                    guard phase == .idle else { return }
+                    transcriptAutoScroll.scrollEnded(at: TranscriptViewport(context.geometry))
+                }
+                .onChange(of: showOutline) { _, _ in
+                    // The outline changes the width of the feed, so its text can
+                    // get taller below the view (issue #176).
+                    guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: feedContent) { _, _ in
+                    // Don't auto-scroll while the user is typing in an editable text
+                    // field (the Ask or Note popover, a card reply). Scrolling the
+                    // transcript yanks focus away mid-keystroke, and a stray space then
+                    // toggles recording (issue #37). The non-editable selectable
+                    // transcript NSTextView is fine to scroll past.
+                    guard transcriptAutoScroll.contentChanged(editingText: isEditingTextField) else { return }
+                    scrollToBottom(proxy)
+                }
+                .onChange(of: hideTranscript ? "" : interimText) { _, _ in
+                    // The interim line grows below the view while a person speaks
+                    // (issue #175). It does not move a card that the user opened.
+                    // One scroll only: this changes several times a second, and a
+                    // second scroll can undo the first step of a user scroll up
+                    // that has no report yet.
+                    guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
+                    proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
+                }
+                if showOutline {
+                    Rectangle().fill(Theme.hairline).frame(width: 0.5)
+                    SessionOutlineView(entries: SessionOutline.entries(for: items)) { jump(to: $0, proxy) }
+                        .frame(width: Self.outlineWidth)
+                }
             }
         }
+    }
+
+    /// With this width, the feed keeps a readable column at the window's
+    /// smallest width.
+    private static let outlineWidth: CGFloat = 230
+
+    /// Scroll the feed to an entry of the outline, and stop the follow, so that
+    /// the next line does not pull the view away. No animation, as in
+    /// `scrollToBottom`. The lazy stack estimates the height of the rows that it
+    /// has not made, so the first scroll can end beside the entry. The second
+    /// one, after the layout, lands on it.
+    private func jump(to entry: SessionOutline.Entry, _ proxy: ScrollViewProxy) {
+        if let viewport = latestViewport.value { transcriptAutoScroll.jumped(from: viewport) }
+        proxy.scrollTo(entry.id, anchor: .top)
+        DispatchQueue.main.async { proxy.scrollTo(entry.id, anchor: .top) }
     }
 
     /// Scroll the feed to its bottom. No animation: two animated scrolls that

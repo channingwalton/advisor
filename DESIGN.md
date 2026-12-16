@@ -4901,6 +4901,85 @@ keeps that failure. `req_close_cancel_stands` and
 `aStreamFrameAfterStopAndCloseKeepsTheAnswer` (`CardSettledTests.swift`)
 failed on the old `Card.apply`.
 
+## Sessions and recordings have an outline (2026-12-16, issue #176)
+
+Decision: the Sessions detail has an outline in a trailing sidebar (SwiftUI's
+`.inspector`). `SessionOutline.entries(for:)` builds it from the feed items
+that the page shows, and a click scrolls to the row of the entry. It shows by
+default, and the `showSessionOutline` user default keeps the choice.
+
+Decisions inside it:
+
+- **Built from the displayed items**, not from the note. So each entry has a
+  row to scroll to, **Hide Transcript** also applies to the outline, and a card
+  in flight is listed.
+- **Transcript points.** A saved session of 738 lines had 7 cards, so cards
+  alone leave long parts with no entry. The outline adds the first timed
+  paragraph, then the next one that starts five minutes or more after the last
+  point. No model writes topic titles: the entry shows the paragraph's first
+  words.
+- **Paragraph views have an id with a prefix** (`FeedParagraph.scrollId`),
+  because the bare id is a number that a tag's name can equal.
+- **A popover in a narrow window.** At the window's minimum of 860 pt, the
+  three columns did not fit and the window clipped its edges. So below 1120 pt
+  the outline button opens the outline in a popover. Rejected: a larger minimum
+  width while the outline shows. It widened the window off the screen's right
+  edge, and needed a special case for a small screen, full screen, a tiled
+  window and a saved frame.
+- **Only the outline button changes the choice.** When the window narrows,
+  SwiftUI closes the sidebar itself and writes that to its binding, which
+  stored the outline as hidden. So the binding ignores writes, and a drag
+  cannot close the sidebar. Accepted: if the window goes narrow in one step
+  (not a drag) with the sidebar open, the page scrolls by about 1,000 pt.
+- **Titles as the page shows them.** A note's first line loses its Markdown
+  markers. A card's title stays as it is, because the card shows it as plain
+  text.
+
+**The recording window** shows the same outline beside its feed, with its own
+stored choice (`showRecordingOutline`). It is a fixed column in an `HStack`, not
+an `.inspector`: the toolbar is part of the window's content, and the feed keeps
+a readable column at the window's smallest width, so it needs no popover.
+
+- **A jump stops the follow** (`TranscriptAutoScroll.jumped`), or the next line
+  pulls the view off the entry. The geometry alone does not show a jump: the
+  lazy stack corrects its estimated height in the same report, which reads as a
+  layout change. The follow starts again when the user scrolls to the bottom.
+- **A jump holds the follow off until the next user scroll** (`readsEntry`). A
+  move down to the bottom starts the follow. But a jump to an entry on the last
+  page also moves there, and so do a resize and a correction of the lazy stack's
+  height after a new line. SwiftUI's scroll phase ends the hold: a probe saw a
+  phase for a wheel, a drag of the scrollbar and the page keys, and none for
+  `proxy.scrollTo`. Rejected: to start the follow only during a scroll phase. A
+  text selection that scrolls the feed has no phase, so the follow stayed off at
+  the bottom. Accepted: directly after a jump, such a selection does not start
+  the follow, but a wheel notch does.
+- **The outline button keeps a following feed at the bottom.** In a narrow
+  window the text wraps again, and the newest lines went 242 pt below the view.
+  A feed that does not follow needs nothing: the line at the top stayed in place
+  in the probe.
+- **Entries name the rows of the lazy stack**, which cannot find a view inside a
+  row that it has not made.
+- **The jump scrolls twice**, the second time after the layout, because the
+  first one uses estimated heights.
+
+The outline itself is a pure function, so it has no Quint spec. The jump is in
+`quint/TranscriptAutoScroll.qnt`: `jumpStaysOnEntry` failed without the stop,
+and the counterexample instance `TranscriptAutoScrollNoJumpStop` keeps that
+failure. `entryKeepsOff` states the hold, and
+`TranscriptAutoScrollNoEntryHold` keeps its failure. The replay failed on the code
+before each of the two fixes.
+
+Verified: `SessionOutlineTests`, and a probe in the dev build, which was
+removed before the commit. It clicked entries, **Hide Transcript** and the
+outline button in a wide and a narrow window, and read the scroll offsets and
+the rendered views. With both side columns at their widest, the columns fit in
+1120 pt.
+In the recording window, probes made jumps in feeds of 271 to 361 lines with
+tall cards. Each landed on its entry, or at the bottom for an entry on the last
+page, and new lines did not move the entry away. A wheel scroll to the bottom
+started the follow again, and so did a text selection that scrolled there. Not
+seen in a real recording.
+
 ## Revisit as it grows
 
 - The approach to echo suppression.

@@ -23,6 +23,7 @@ private struct Toolbar: View {
             sessionName: .constant(name), sessionContext: .constant(context), sessionTags: .constant(tags),
             savedContexts: [], tagLibrary: [],
             onSaveContext: { _ in }, autoCards: .constant(true), hideTranscript: .constant(false),
+            showOutline: .constant(true),
             pinned: .constant(false), onStart: {}, onResume: {}, onMuteToggle: {}, onStop: {}, canExport: false,
             onExport: {}, canSummarise: false, onSummarise: {}, askText: .constant(ask), showAsk: .constant(false),
             onAsk: {}, noteDraft: .constant(NoteDraft(text: note)), showNote: .constant(false), onNote: {})

@@ -6,14 +6,15 @@ import Testing
 
 // Replays the traces of quint/TranscriptAutoScroll.qnt on the real
 // TranscriptAutoScroll. For each state, it gives `viewportChanged(from:to:)`
-// the reports that the action made, in order, and compares `followsTail` and
-// `interimHeld` with the spec. For a change of the feed's content or of the
-// interim line, it also compares the result of `contentChanged(editingText:)`
-// or `scrollsToBottom(editingText:)`, which the view asks after the report of
-// the new height and before the report of the scroll. A card toggle calls
-// `cardToggled()` before its report, and the end of a user scroll calls
-// `scrollEnded(at:)`. `quint/generate-traces.sh` writes the traces (see
-// quint/README.md).
+// the reports that the action made, in order, and compares `followsTail`,
+// `interimHeld` and `readsEntry` with the spec. For a change of the feed's
+// content or of the interim line, it also compares the result of
+// `contentChanged(editingText:)` or `scrollsToBottom(editingText:)`, which the
+// view asks after the report of the new height and before the report of the
+// scroll. A card toggle calls `cardToggled()` before its report, a user scroll
+// calls `scrollBegan()` first, and its end calls `scrollEnded(at:)`. A jump to
+// an outline entry calls `jumped(from:)` with the viewport before it, then its
+// report. `quint/generate-traces.sh` writes the traces (see quint/README.md).
 
 private let traces = ItfTraces(spec: "TranscriptAutoScroll")
 
@@ -55,12 +56,27 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
         let clue = Comment(rawValue: "\(file), state \(state.index), after \(state.action)")
         let changes = try reports(state)
         switch state.action {
-        case "userScroll", "layoutChange", "clamp", "resize":
+        case "userScroll", "scrollDownAndGrow":
+            // The scroll phase changes before the first report of the scroll.
+            scroll.scrollBegan()
+            for change in changes {
+                scroll.viewportChanged(from: change.previous, to: change.current)
+            }
+        case "scrollBegin":
+            #expect(changes.isEmpty, clue)
+            scroll.scrollBegan()
+        case "selectionScroll", "layoutChange", "layoutShift", "clamp", "resize":
             for change in changes {
                 scroll.viewportChanged(from: change.previous, to: change.current)
             }
         case "toggleCard":
             scroll.cardToggled()
+            for change in changes {
+                scroll.viewportChanged(from: change.previous, to: change.current)
+            }
+        case "jump":
+            // The view tells the follow before it scrolls to the entry.
+            scroll.jumped(from: try viewport(states[state.index - 1].variable("vp")))
             for change in changes {
                 scroll.viewportChanged(from: change.previous, to: change.current)
             }
@@ -91,6 +107,7 @@ func transcriptAutoScrollFollowsTheQuintTrace(_ file: String) throws {
         }
         #expect(scroll.followsTail == (try Itf.bool(state.variable("followsTail"))), clue)
         #expect(scroll.interimHeld == (try Itf.bool(state.variable("held"))), clue)
+        #expect(scroll.readsEntry == (try Itf.bool(state.variable("onEntry"))), clue)
     }
     try traces.recordReplay(of: file)
 }

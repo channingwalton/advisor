@@ -45,6 +45,11 @@ struct TranscriptAutoScroll {
 
     private(set) var followsTail = true
 
+    /// True after a jump to an entry of the outline, until the user scrolls or
+    /// the content fits in the window: the feed does not start to follow
+    /// meanwhile (issue #176).
+    private(set) var readsEntry = false
+
     /// True after the user opens or closes a card, until the next change of
     /// the content or until the view is at the bottom again: the interim line
     /// does not scroll the feed meanwhile. It changes several times a second,
@@ -60,16 +65,24 @@ struct TranscriptAutoScroll {
     /// user cannot be away from the tail. This also starts the follow again
     /// when a close empties the window, which keeps this state (issue #175).
     /// A view at the bottom ends the hold of the interim line: no opened card
-    /// is in place below it.
+    /// is in place below it. After a jump to an entry on the last page, a move
+    /// down to the bottom starts nothing: it is the jump itself, a resize, or a
+    /// correction of the lazy stack's height (issue #176).
     mutating func viewportChanged(from previous: TranscriptViewport, to current: TranscriptViewport) {
         if current.fits {
             followsTail = true
+            readsEntry = false
         } else if current.movedAway(from: previous) {
             followsTail = false
-        } else if current.isAtBottom, current.visibleBottom > previous.visibleBottom {
+        } else if !readsEntry, current.isAtBottom, current.visibleBottom > previous.visibleBottom {
             followsTail = true
         }
         if current.isAtBottom { interimHeld = false }
+    }
+
+    /// A user scroll starts, before its first report. It ends the hold of a jump.
+    mutating func scrollBegan() {
+        readsEntry = false
     }
 
     /// A user scroll ends at `viewport`: SwiftUI's scroll phase goes idle. A
@@ -77,9 +90,21 @@ struct TranscriptAutoScroll {
     /// again: a scroll up of a few points stops it, but the view still looks
     /// as if it is at the bottom (issue #175). A wheel notch up still stops it,
     /// and so does a slow scroll up while cards stream, because the content
-    /// grows below the view meanwhile (#109).
+    /// grows below the view meanwhile (#109). A jump can stop a scroll that still
+    /// moves, and the end of that scroll starts nothing.
     mutating func scrollEnded(at viewport: TranscriptViewport) {
-        if viewport.restsAtBottom { followsTail = true }
+        if viewport.restsAtBottom, !readsEntry { followsTail = true }
+    }
+
+    /// The user picks an entry of the outline, and the view scrolls to it from
+    /// `viewport` (issue #176). The user wants to read the entry, so the follow
+    /// stops until the user scrolls to the bottom. The geometry alone does not
+    /// show it: the lazy stack can correct its height in the same report, which
+    /// reads as a layout change. Content that fits in the window cannot scroll,
+    /// so it still follows.
+    mutating func jumped(from viewport: TranscriptViewport) {
+        followsTail = viewport.fits
+        readsEntry = !viewport.fits
     }
 
     /// The user opens or closes a card.

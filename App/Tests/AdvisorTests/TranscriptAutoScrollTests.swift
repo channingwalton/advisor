@@ -311,6 +311,113 @@ private func content(
     #expect(!state.interimHeld)
 }
 
+// Issue #176: a jump to an entry of the outline. The lazy stack can correct its
+// height in the same report, which does not read as a scroll.
+@Test("A jump to an outline entry stops the follow #session-outline-live")
+func aJumpToAnOutlineEntryStopsTheFollow() {
+    var state = TranscriptAutoScroll()
+
+    state.jumped(from: viewport(visibleBottom: 1_000))
+    state.viewportChanged(
+        from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 700, contentHeight: 1_100))
+
+    #expect(!state.followsTail)
+    let scrolls = state.contentChanged(editingText: false)
+    #expect(!scrolls, "the next line leaves the entry in place")
+}
+
+@Test func aJumpDownToAnEntryOnTheLastPageStaysUntilAScrollEndsAtTheBottom() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 700))
+
+    state.jumped(from: viewport(visibleBottom: 700))
+    state.viewportChanged(from: viewport(visibleBottom: 700), to: viewport(visibleBottom: 1_000))
+    #expect(!state.followsTail)
+
+    state.scrollBegan()
+    state.scrollEnded(at: viewport(visibleBottom: 1_000))
+
+    #expect(state.followsTail)
+}
+
+// Review of #176: a status line makes the feed shorter for a time.
+@Test func aResizeAfterAJumpDoesNotStartTheFollow() {
+    var state = TranscriptAutoScroll()
+    state.jumped(from: viewport(visibleBottom: 1_000))
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 970, containerHeight: 470))
+    state.viewportChanged(
+        from: viewport(visibleBottom: 970, containerHeight: 470), to: viewport(visibleBottom: 1_000))
+
+    #expect(!state.followsTail)
+}
+
+// Review of #176: a card streams while the user scrolls down to the bottom.
+@Test func aUserScrollToTheBottomFollowsAlsoWhenTheHeightChanges() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 900))
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 900), to: viewport(visibleBottom: 1_005, contentHeight: 1_020))
+
+    #expect(state.followsTail)
+}
+
+// Review of #176: a drag of a text selection past the edge scrolls the feed with
+// no scroll phase (seen in the dev build).
+@Test func aSelectionThatScrollsToTheBottomFollowsAgain() {
+    var state = TranscriptAutoScroll()
+    state.viewportChanged(from: viewport(visibleBottom: 1_000), to: viewport(visibleBottom: 900))
+
+    state.viewportChanged(from: viewport(visibleBottom: 900), to: viewport(visibleBottom: 1_000))
+
+    #expect(state.followsTail)
+}
+
+@Test func aScrollAfterAJumpEndsItsHold() {
+    var state = TranscriptAutoScroll()
+    state.jumped(from: viewport(visibleBottom: 700))
+    #expect(state.readsEntry)
+
+    state.scrollBegan()
+    state.viewportChanged(from: viewport(visibleBottom: 700), to: viewport(visibleBottom: 1_000))
+
+    #expect(!state.readsEntry)
+    #expect(state.followsTail)
+}
+
+// A jump can stop a scroll that still moves, which then ends at the bottom.
+@Test func theEndOfAScrollThatAJumpStoppedDoesNotStartTheFollow() {
+    var state = TranscriptAutoScroll()
+    state.jumped(from: viewport(visibleBottom: 900))
+
+    state.scrollEnded(at: viewport(visibleBottom: 1_000))
+
+    #expect(!state.followsTail)
+}
+
+// Seen in the dev build: after a jump to the last page, a new line makes the
+// lazy stack correct its height and move the view in one report.
+@Test func aLayoutChangeThatMovesTheViewToTheBottomIsNoUserScroll() {
+    var state = TranscriptAutoScroll()
+    state.jumped(from: viewport(visibleBottom: 20_247, contentHeight: 20_247))
+
+    state.viewportChanged(
+        from: viewport(visibleBottom: 20_247, contentHeight: 20_326),
+        to: viewport(visibleBottom: 20_274, contentHeight: 20_274))
+
+    #expect(!state.followsTail)
+}
+
+@Test func aJumpInAFeedThatFitsKeepsTheFollow() {
+    var state = TranscriptAutoScroll()
+
+    state.jumped(from: viewport(visibleBottom: 500, contentHeight: 300))
+
+    #expect(state.followsTail)
+}
+
 // Issue #109: while cards stream, each update scrolls a following feed back to
 // the bottom. A slow scroll up that stays within the tolerance must still stop
 // the follow, or the user can never leave the tail.

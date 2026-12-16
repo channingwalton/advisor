@@ -8,14 +8,18 @@
  * scrolls a following feed to the bottom, but not while the user types in a
  * field (#37). A change of the interim line does too, except after the user
  * opens or closes a card, until the next change of the content or until the
- * view is at the bottom again (#175).
+ * view is at the bottom again (#175). A jump to an entry of the outline stops
+ * the follow, until the user scrolls to the bottom (#176).
  *
  * Source: App/Sources/Advisor/TranscriptAutoScroll.swift
  * (`TranscriptAutoScroll`, `TranscriptViewport`), and its calls in
  * TranscriptView.swift (`onScrollGeometryChange`, `onScrollPhaseChange`,
- * `onChange(of: feedContent)`, `onChange(of: interimText)`, `onToggleCard`).
+ * `onChange(of: feedContent)`, `onChange(of: interimText)`, `onToggleCard`, the
+ * outline's `onSelect`). Showing or hiding the outline changes the height of
+ * the text, and scrolls as `interimChange` does (`onChange(of: showOutline)`).
  *
- * The code state is `followsTail` and `interimHeld` (`held`). The
+ * The code state is `followsTail`, `interimHeld` (`held`) and `readsEntry`
+ * (`onEntry`). The
  * environment is the scroll view's geometry (`vp`: the visible bottom, the
  * content height and the container height, in points), and whether a text
  * field is in edit (`editing`). Each action changes the
@@ -40,16 +44,29 @@
  * card at the bottom gets shorter, the scroll view's clamp of the visible
  * bottom reads as a user scroll up, and the follow stops.
  *
+ * STOP_ON_JUMP = false removes the call of `jumped(from:)`, also as a
+ * counterexample demo (#176): a jump whose report also has a new content
+ * height does not read as a scroll, so the feed still follows, and the next
+ * line pulls the view off the entry.
+ *
+ * USE_ENTRY_HOLD = false removes the check of `readsEntry`, also as a demo
+ * (#176): after a jump to an entry on the last page, the jump itself, a layout
+ * change or a resize moves the view to the bottom and starts the follow.
+ *
  * Assumptions: SwiftUI reports each change of geometry alone. It can put two
  * changes in one report (a scroll step and a change of the content), which
- * the spec leaves out. The report of a new height comes before `onChange`
+ * the spec leaves out for a scroll up. A jump, a layout change and a scroll
+ * down can also come with a new height (`scrollDownAndGrow`).
+ * The report of a new height comes before `onChange`
  * decides; the probe saw both orders (#175). The other order gives the same
  * decisions, except that a held view whose new height is within the
  * tolerance scrolls at the next change, not at this one
- * (`holdIsAwayFromBottom`). SwiftUI's scroll phase goes idle after a user
- * scroll, also after each wheel event, and not after `proxy.scrollTo` (seen
- * in the dev build, #175). An idle phase can also come with no move, so the
- * end of a scroll (`scrollEnd`) can happen at any time. A card toggle changes
+ * (`holdIsAwayFromBottom`). SwiftUI's scroll phase is not idle during a
+ * user scroll: each wheel event, a drag of the scrollbar and the page keys.
+ * The phase changes before the first report, and goes idle after the last one.
+ * `proxy.scrollTo` has no phase, and neither has a text selection that scrolls
+ * the feed (`selectionScroll`; seen in the dev build, #175, #176). A scroll
+ * can start and end with no move. A card toggle changes
  * the height, so it gives a report (`toggleCard`); a toggle that gives none
  * keeps its hold until the next change of the content.
  *
@@ -65,6 +82,10 @@ module TranscriptAutoScroll {
   /// true models the check `previous.visibleBottom <= previous.contentHeight`
   /// of `movedAway`.
   const USE_CLAMP_CHECK: bool
+  /// true models the call of `jumped(from:)` before a jump to an outline entry.
+  const STOP_ON_JUMP: bool
+  /// true models the check of `readsEntry` in `viewportChanged`.
+  const USE_ENTRY_HOLD: bool
   /// `bottomTolerance`, in points.
   const TOLERANCE: int
   /// `restTolerance`, in points: less than one wheel line.
@@ -84,12 +105,15 @@ module TranscriptAutoScroll {
 
   type Cause =
     Start | UserUp | UserDown | ScrollEnd | ContentChange | InterimChange | ToggleCard | LayoutChange | Clamp
-    | Resize | EditToggle
+    | Resize | EditToggle | Jump | ScrollBegin | SelectionDown
 
   /// `followsTail`.
   var followsTail: bool
   /// `interimHeld`.
   var held: bool
+  /// `readsEntry`: the user picked an entry of the outline, and did not scroll
+  /// after it.
+  var onEntry: bool
   /// The scroll view's geometry.
   var vp: Viewport
   /// Whether an editable text field has the focus (`isEditingTextField`).
@@ -128,22 +152,34 @@ module TranscriptAutoScroll {
     cur.visibleBottom < prev.visibleBottom,
   }
 
+  /// A move down to the bottom.
+  pure def reaches(cur: Viewport, prev: Viewport): bool = isAtBottom(cur) and cur.visibleBottom > prev.visibleBottom
+
   /// `viewportChanged(from:to:)`.
-  pure def viewportChanged(follows: bool, r: Report): bool =
+  pure def viewportChanged(follows: bool, entry: bool, r: Report): bool =
     if (fits(r.cur)) true
     else if (movedAway(r.cur, r.prev)) false
-    else if (isAtBottom(r.cur) and r.cur.visibleBottom > r.prev.visibleBottom) true
+    else if (not(entry and USE_ENTRY_HOLD) and reaches(r.cur, r.prev)) true
     else follows
 
   /// `followsTail` after the reports, in order.
-  pure def applyReports(follows: bool, rs: List[Report]): bool = rs.foldl(follows, viewportChanged)
+  pure def applyReports(follows: bool, entry: bool, rs: List[Report]): bool =
+    rs.foldl(follows, (f, r) => viewportChanged(f, entry, r))
+
+  /// `readsEntry` after the reports: content that fits in the window ends it.
+  pure def entryAfter(entry: bool, rs: List[Report]): bool = rs.foldl(entry, (e, r) => e and not(fits(r.cur)))
 
   /// `interimHeld` after the reports, in order: `viewportChanged` ends the
   /// hold at a viewport within the tolerance of the bottom.
   pure def releasedBy(hold: bool, rs: List[Report]): bool = rs.foldl(hold, (h, r) => h and not(isAtBottom(r.cur)))
 
-  /// `scrollEnded(at:)`.
-  pure def scrollEnded(follows: bool, v: Viewport): bool = restsAtBottom(v) or follows
+  /// `scrollEnded(at:)`. A jump can stop a scroll that still moves: its end
+  /// starts nothing.
+  pure def scrollEnded(follows: bool, entry: bool, v: Viewport): bool = (restsAtBottom(v) and not(entry)) or follows
+
+  /// `jumped(from:)`: a jump stops the follow, unless the content fits in the
+  /// window, where nothing can scroll.
+  pure def jumped(follows: bool, v: Viewport): bool = if (STOP_ON_JUMP) fits(v) else follows
 
   /// `contentChanged(editingText:)`.
   pure def scrollsOnContentChange(follows: bool, editingText: bool): bool = follows and not(editingText)
@@ -172,6 +208,7 @@ module TranscriptAutoScroll {
     all {
       followsTail' = true,
       held' = false,
+      onEntry' = false,
       vp' = v,
       editing' = false,
       reports' = List(),
@@ -187,8 +224,13 @@ module TranscriptAutoScroll {
   /// reports, the intent, and the hold of the interim line. A feed whose
   /// content fits in the window has no position to keep, so the user wants
   /// its tail. A user who sees the bottom again reads no card in place.
-  action change(v: Viewport, rs: List[Report], sc: bool, why: Cause, wants: bool, hold: bool, reads: bool): bool = all {
-    followsTail' = applyReports(followsTail, rs),
+  /// A view that moves down to the bottom is what the user wants, whatever moves
+  /// it, except while the user reads an entry of the outline (`entry`).
+  action change(
+    v: Viewport, rs: List[Report], sc: bool, why: Cause, wants: bool, hold: bool, reads: bool, entry: bool
+  ): bool = all {
+    followsTail' = applyReports(followsTail, entry, rs),
+    onEntry' = entryAfter(entry, rs),
     held' = releasedBy(hold, rs),
     reading' = (reads and not(isAtBottom(v))),
     vp' = v,
@@ -197,10 +239,11 @@ module TranscriptAutoScroll {
     scrolled' = sc,
     wasFollowing' = followsTail,
     cause' = why,
-    wantsTail' = (wants or fits(v)),
+    wantsTail' = (wants or fits(v) or (not(entry) and reaches(v, vp))),
   }
 
-  /// The user scrolls to `target`. A scroll starts inside the content: not while
+  /// The user scrolls to `target`, which ends the hold of an outline entry. A
+  /// scroll starts inside the content: not while
   /// the visible bottom is past the end, before the scroll view clamps it.
   action userScroll(target: int): bool = {
     val v = { ...vp, visibleBottom: target }
@@ -209,17 +252,82 @@ module TranscriptAutoScroll {
       positions(vp).contains(target),
       target != vp.visibleBottom,
       if (target < vp.visibleBottom)
-        change(v, List({ prev: vp, cur: v }), false, UserUp, false, held, reading)
+        change(v, List({ prev: vp, cur: v }), false, UserUp, false, held, reading, false)
       else
-        change(v, List({ prev: vp, cur: v }), false, UserDown, if (isAtBottom(v)) true else wantsTail, held, reading),
+        change(v, List({ prev: vp, cur: v }), false, UserDown, wantsTail, held, reading, false),
     }
+  }
+
+  /// The user drags a text selection past the edge, which scrolls the feed to
+  /// `target` with no scroll phase. So it does not end the hold of an entry.
+  action selectionScroll(target: int): bool = {
+    val v = { ...vp, visibleBottom: target }
+    all {
+      vp.visibleBottom <= bottomOf(vp),
+      positions(vp).contains(target),
+      target != vp.visibleBottom,
+      if (target < vp.visibleBottom)
+        change(v, List({ prev: vp, cur: v }), false, UserUp, false, held, reading, onEntry)
+      else
+        change(v, List({ prev: vp, cur: v }), false, SelectionDown, wantsTail, held, reading, onEntry),
+    }
+  }
+
+  /// The user picks an entry of the outline (#176), and the view jumps to
+  /// `target`. The lazy stack can correct its estimate of the height in the
+  /// same report, so the content height becomes `h`. The user wants to read
+  /// the entry, also one on the last page, where the jump ends at the bottom.
+  /// A jump ends a scroll of the user. A jump to an entry that is in place
+  /// already gives no report. Content that fits in the window does not move.
+  action jump(target: int, h: int): bool = {
+    val v = { ...vp, visibleBottom: target, contentHeight: h }
+    val rs = if (v == vp) List() else List({ prev: vp, cur: v })
+    all {
+      HEIGHTS.contains(h),
+      positions({ ...vp, contentHeight: h }).contains(target),
+      fits(vp) implies v == vp,
+      followsTail' = applyReports(jumped(followsTail, vp), not(fits(vp)), rs),
+      onEntry' = entryAfter(not(fits(vp)), rs),
+      held' = releasedBy(held, rs),
+      reading' = (reading and not(isAtBottom(v))),
+      vp' = v,
+      editing' = editing,
+      reports' = rs,
+      scrolled' = false,
+      wasFollowing' = followsTail,
+      cause' = Jump,
+      wantsTail' = fits(v),
+    }
+  }
+
+  /// The user scrolls down to `target`, and the content height becomes `h` in the
+  /// same report: a card streams, or the lazy stack corrects its height.
+  action scrollDownAndGrow(target: int, h: int): bool = {
+    val v = { ...vp, visibleBottom: target, contentHeight: h }
+    all {
+      vp.visibleBottom <= bottomOf(vp),
+      HEIGHTS.contains(h),
+      h != vp.contentHeight,
+      target > vp.visibleBottom,
+      positions({ ...vp, contentHeight: h }).contains(target),
+      change(v, List({ prev: vp, cur: v }), false, UserDown, wantsTail, held, reading, false),
+    }
+  }
+
+  /// The user's scroll starts, and nothing moved yet (`scrollBegan`): the scroll
+  /// phase becomes `tracking` or `interacting`. Only after a jump does this
+  /// change the state.
+  action scrollBegin: bool = all {
+    onEntry,
+    change(vp, List(), false, ScrollBegin, wantsTail, held, reading, false),
   }
 
   /// The user's scroll ends: the scroll phase goes idle. A scroll that ends
   /// within a few points of the bottom is at the bottom for the user; a wheel
   /// notch up is a scroll away from it.
   action scrollEnd: bool = all {
-    followsTail' = scrollEnded(followsTail, vp),
+    followsTail' = scrollEnded(followsTail, onEntry, vp),
+    onEntry' = onEntry,
     held' = held,
     vp' = vp,
     editing' = editing,
@@ -227,7 +335,7 @@ module TranscriptAutoScroll {
     scrolled' = false,
     wasFollowing' = followsTail,
     cause' = ScrollEnd,
-    wantsTail' = (wantsTail or restsAtBottom(vp)),
+    wantsTail' = (wantsTail or (restsAtBottom(vp) and not(onEntry))),
     reading' = reading,
   }
 
@@ -245,7 +353,7 @@ module TranscriptAutoScroll {
     val rs = if (sc and v2 != v1) r1.append({ prev: v1, cur: v2 }) else r1
     all {
       HEIGHTS.contains(h),
-      change(if (sc) v2 else v1, rs, sc, why, wantsTail, hold, reads),
+      change(if (sc) v2 else v1, rs, sc, why, wantsTail, hold, reads, onEntry),
     }
   }
 
@@ -254,7 +362,7 @@ module TranscriptAutoScroll {
   /// bottom, unless the user types. The change ends a hold of the interim
   /// line: the view no longer stays on a card that the user opened.
   action contentChange(h: int): bool = all {
-    grow(h, ContentChange, scrollsOnContentChange(applyReports(followsTail, heightReport(vp, h)), editing), false, false),
+    grow(h, ContentChange, scrollsOnContentChange(applyReports(followsTail, onEntry, heightReport(vp, h)), editing), false, false),
   }
 
   /// The interim line changes, and the height becomes `h`. A following feed
@@ -262,7 +370,7 @@ module TranscriptAutoScroll {
   /// held.
   action interimChange(h: int): bool = all {
     grow(h, InterimChange,
-      scrollsToBottom(applyReports(followsTail, heightReport(vp, h)), editing, releasedBy(held, heightReport(vp, h))),
+      scrollsToBottom(applyReports(followsTail, onEntry, heightReport(vp, h)), editing, releasedBy(held, heightReport(vp, h))),
       held, reading),
   }
 
@@ -275,7 +383,7 @@ module TranscriptAutoScroll {
     all {
       HEIGHTS.contains(h),
       h != vp.contentHeight,
-      change(v, List({ prev: vp, cur: v }), false, ToggleCard, wantsTail, true, true),
+      change(v, List({ prev: vp, cur: v }), false, ToggleCard, wantsTail, true, true, onEntry),
     }
   }
 
@@ -287,7 +395,21 @@ module TranscriptAutoScroll {
     all {
       HEIGHTS.contains(h),
       h != vp.contentHeight,
-      change(v, List({ prev: vp, cur: v }), false, LayoutChange, wantsTail, held, reading),
+      change(v, List({ prev: vp, cur: v }), false, LayoutChange, wantsTail, held, reading, onEntry),
+    }
+  }
+
+  /// The lazy stack corrects its height to `h`, and the scroll view moves the
+  /// visible bottom to `target` in the same report, with no action of the user
+  /// (seen in the dev build after a new line, #176).
+  action layoutShift(target: int, h: int): bool = {
+    val v = { ...vp, visibleBottom: target, contentHeight: h }
+    all {
+      HEIGHTS.contains(h),
+      h != vp.contentHeight,
+      target != vp.visibleBottom,
+      positions({ ...vp, contentHeight: h }).contains(target),
+      change(v, List({ prev: vp, cur: v }), false, LayoutChange, wantsTail, held, reading, onEntry),
     }
   }
 
@@ -296,7 +418,7 @@ module TranscriptAutoScroll {
     val v = { ...vp, visibleBottom: bottomOf(vp) }
     all {
       vp.visibleBottom > bottomOf(vp),
-      change(v, List({ prev: vp, cur: v }), false, Clamp, wantsTail, held, reading),
+      change(v, List({ prev: vp, cur: v }), false, Clamp, wantsTail, held, reading, onEntry),
     }
   }
 
@@ -313,14 +435,14 @@ module TranscriptAutoScroll {
     all {
       vp.visibleBottom <= bottomOf(vp),
       c != vp.containerHeight,
-      change(v, List(r), false, Resize,
-        if (isAtBottom(v) and v.visibleBottom > vp.visibleBottom) true else wantsTail, held, reading),
+      change(v, List(r), false, Resize, wantsTail, held, reading, onEntry),
     }
   }
 
   /// A text field gets or loses the focus.
   action toggleEditing: bool = all {
     followsTail' = followsTail,
+    onEntry' = onEntry,
     held' = held,
     vp' = vp,
     editing' = not(editing),
@@ -336,13 +458,19 @@ module TranscriptAutoScroll {
     nondet h = HEIGHTS.oneOf()
     nondet c = CONTAINERS.oneOf()
     nondet target = positions(vp).oneOf()
+    nondet entry = positions({ ...vp, contentHeight: h }).oneOf()
     any {
       userScroll(target),
+      selectionScroll(target),
+      scrollDownAndGrow(entry, h),
+      scrollBegin,
       scrollEnd,
+      jump(entry, h),
       contentChange(h),
       interimChange(h),
       toggleCard(h),
       layoutChange(h),
+      layoutShift(entry, h),
       clamp,
       resize(c),
       toggleEditing,
@@ -382,8 +510,16 @@ module TranscriptAutoScroll {
   /// A user scroll up always stops the follow, also within the tolerance.
   invariant scrollUpStops: bool = cause == UserUp implies not(followsTail)
 
+  /// After a jump to an outline entry, also one on the last page, the feed does
+  /// not follow, so the next line does not pull the view off the entry (#176).
+  invariant jumpStaysOnEntry: bool = (cause == Jump and not(fits(vp))) implies not(followsTail)
+
+  /// The feed does not follow while the user reads an entry of the outline: no
+  /// resize and no layout change starts the follow (#176).
+  invariant entryKeepsOff: bool = onEntry implies not(followsTail)
+
   /// A user scroll that ends within a few points of the bottom follows.
-  invariant restAtBottomFollows: bool = (cause == ScrollEnd and restsAtBottom(vp)) implies followsTail
+  invariant restAtBottomFollows: bool = (cause == ScrollEnd and restsAtBottom(vp) and not(onEntry)) implies followsTail
 
   /// A scroll up that ends further from the bottom, such as a wheel notch,
   /// keeps the follow off, also within the tolerance (#109).
@@ -411,8 +547,26 @@ module TranscriptAutoScroll {
   observation noScrollWhileEditing: bool = cause == ContentChange and editing and not(scrolled) and wantsTail
   observation clamped: bool = cause == Clamp and followsTail
   observation shrankWhileFollowing: bool = cause == LayoutChange and followsTail and vp.visibleBottom > vp.contentHeight
-  observation resizedToBottom: bool = cause == Resize and followsTail and reports.length() > 0 and not(isAtBottom(reports[0].prev))
+  observation resizedToBottom: bool =
+    cause == Resize and not(followsTail) and isAtBottom(vp) and reports.length() > 0
+      and vp.visibleBottom > reports[0].prev.visibleBottom
+  observation restartedBySelection: bool = cause == SelectionDown and not(wasFollowing) and followsTail
+  observation endedAfterJump: bool = cause == ScrollEnd and onEntry and restsAtBottom(vp)
+  observation restartedWithNewHeight: bool =
+    cause == UserDown and not(wasFollowing) and followsTail and not(fits(vp)) and reports.length() > 0
+      and reports[0].prev.contentHeight != vp.contentHeight
   observation grewWhileScrolledUp: bool = cause == ContentChange and not(followsTail) and isAtBottom(vp)
+  observation jumpedAway: bool = cause == Jump and wasFollowing and not(followsTail) and not(isAtBottom(vp))
+  observation jumpedWithNewHeight: bool =
+    cause == Jump and not(followsTail) and reports.length() > 0 and reports[0].prev.contentHeight != vp.contentHeight
+  observation jumpedInPlace: bool = cause == Jump and wasFollowing and not(followsTail) and reports.length() == 0
+  observation jumpedToBottom: bool =
+    cause == Jump and reports.length() > 0 and isAtBottom(vp) and not(followsTail)
+      and vp.visibleBottom > reports[0].prev.visibleBottom
+  observation jumpedInAFeedThatFits: bool = cause == Jump and fits(vp) and reports.length() == 0
+  observation shiftedToBottom: bool =
+    cause == LayoutChange and not(followsTail) and isAtBottom(vp) and reports.length() > 0
+      and vp.visibleBottom > reports[0].prev.visibleBottom
   observation restartedByFit: bool = not(wasFollowing) and followsTail and fits(vp)
 }
 
@@ -421,6 +575,8 @@ module TranscriptAutoScroll {
 module TranscriptAutoScrollSmall {
   import TranscriptAutoScroll(
     USE_CLAMP_CHECK = true,
+    STOP_ON_JUMP = true,
+    USE_ENTRY_HOLD = true,
     TOLERANCE = 24,
     REST_TOLERANCE = 8,
     CONTAINERS = Set(200, 300),
@@ -432,6 +588,34 @@ module TranscriptAutoScrollSmall {
 module TranscriptAutoScrollNoClampCheck {
   import TranscriptAutoScroll(
     USE_CLAMP_CHECK = false,
+    STOP_ON_JUMP = true,
+    USE_ENTRY_HOLD = true,
+    TOLERANCE = 24,
+    REST_TOLERANCE = 8,
+    CONTAINERS = Set(200, 300),
+    HEIGHTS = Set(160, 240, 256, 320, 400),
+    SCROLL_STEP = 8).*
+}
+
+/// Counterexample demo: a jump that does not stop the follow (#176).
+module TranscriptAutoScrollNoJumpStop {
+  import TranscriptAutoScroll(
+    USE_CLAMP_CHECK = true,
+    STOP_ON_JUMP = false,
+    USE_ENTRY_HOLD = true,
+    TOLERANCE = 24,
+    REST_TOLERANCE = 8,
+    CONTAINERS = Set(200, 300),
+    HEIGHTS = Set(160, 240, 256, 320, 400),
+    SCROLL_STEP = 8).*
+}
+
+/// Counterexample demo: a jump does not hold the follow off (#176).
+module TranscriptAutoScrollNoEntryHold {
+  import TranscriptAutoScroll(
+    USE_CLAMP_CHECK = true,
+    STOP_ON_JUMP = true,
+    USE_ENTRY_HOLD = false,
     TOLERANCE = 24,
     REST_TOLERANCE = 8,
     CONTAINERS = Set(200, 300),

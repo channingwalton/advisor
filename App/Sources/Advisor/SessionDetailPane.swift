@@ -60,16 +60,23 @@ struct SessionDetailPane: View {
     let library: [SavedTag]
     /// Which right-click research actions Preferences allows.
     let triggers: AdvisorConfig.Triggers
+    /// Whether the window has room for the outline sidebar. When it does not,
+    /// the outline button opens the outline in a popover (issue #176).
+    let outlineFits: Bool
     /// The note as feed items and its card/note ids, built once per `detail`
     /// rather than on every redraw — streaming answers redraw many times a second.
     private let savedItems: [FeedItem]
     private let blockIds: [String?]
 
-    init(file: SessionFile, detail: SessionDetail, library: [SavedTag], triggers: AdvisorConfig.Triggers) {
+    init(
+        file: SessionFile, detail: SessionDetail, library: [SavedTag], triggers: AdvisorConfig.Triggers,
+        outlineFits: Bool
+    ) {
         self.file = file
         self.detail = detail
         self.library = library
         self.triggers = triggers
+        self.outlineFits = outlineFits
         savedItems = Feed.saved(blocks: detail.blocks, times: detail.blockTimes, lines: detail.blockLines)
         blockIds = Feed.savedIds(detail.blocks)
     }
@@ -93,6 +100,12 @@ struct SessionDetailPane: View {
 
     /// Experiment: hide transcript paragraphs/headings so only cards show.
     @State private var hideTranscript = false
+    /// Whether the outline sidebar shows where it fits (issue #176), for every
+    /// session.
+    @AppStorage("showSessionOutline") private var showOutline = true
+    @State private var showOutlinePopover = false
+    /// The row that the popover's outline asked to scroll to.
+    @State private var outlineTarget: String?
     /// Cards the user expanded or collapsed, by card id (`Feed.savedIds`, which
     /// follow the content); the rest keep their default (fact-checks collapsed).
     /// View state only, like the recording window's — it never touches the note.
@@ -120,27 +133,52 @@ struct SessionDetailPane: View {
     var body: some View {
         // A centred reading column; a streaming answer or an error floats over
         // the bottom of it, with the content scrolling underneath.
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                header
-                if !detail.questions.isEmpty { youAsked }
-                transcript
+        let items = displayedItems
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 30) {
+                    header
+                    if !detail.questions.isEmpty { youAsked }
+                    transcript(items)
+                }
+                .frame(maxWidth: Theme.Metric.readingWidth, alignment: .leading)
+                .padding(.horizontal, Theme.Metric.readingMargin)
+                .padding(.top, 20)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: Theme.Metric.readingWidth, alignment: .leading)
-            .padding(.horizontal, Theme.Metric.readingMargin)
-            .padding(.top, 20)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isAsking || !answerBody.isEmpty || !askNote.isEmpty { bottomBar }
+            }
+            .inspector(isPresented: outlineSidebar) {
+                SessionOutlineView(entries: SessionOutline.entries(for: items)) { entry in
+                    withAnimation { proxy.scrollTo(entry.id, anchor: .top) }
+                }
+                // The detail's toolbar fits above the ideal width.
+                .inspectorColumnWidth(min: 200, ideal: 260, max: 360)
+                // A drag to its edge does not close it: see `outlineSidebar`.
+                .interactiveDismissDisabled()
+            }
+            // An entry chosen in the popover, which is outside this reader.
+            .onChange(of: outlineTarget) { _, target in
+                guard let target else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .top) }
+                outlineTarget = nil
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isAsking || !answerBody.isEmpty || !askNote.isEmpty { bottomBar }
-        }
+        .onChange(of: outlineFits) { _, _ in showOutlinePopover = false }
         // One popover at a time: ⌘K, ⇧⌘N and "Add note here…" open theirs
         // whichever is showing.
-        .onChange(of: showAsk) { _, open in if open { showNote = false } }
+        .onChange(of: showAsk) { _, open in
+            if open {
+                showNote = false
+                showOutlinePopover = false
+            }
+        }
         .onChange(of: showNote) { _, open in
             if open {
                 showAsk = false
+                showOutlinePopover = false
             } else if askNote == Self.noteLineGone {
                 askNote = "" // said while the popover was open; it has gone with it
             }
@@ -163,6 +201,7 @@ struct SessionDetailPane: View {
                 summariseButton
                 tagsButton
                 moreMenu
+                outlineButton
             }
         }
     }
@@ -286,6 +325,33 @@ struct SessionDetailPane: View {
         }
         .focusEffectDisabled()
         .help(hideTranscript ? "Show transcript" : "Hide transcript (cards only)")
+    }
+
+    /// The sidebar shows only where it fits. SwiftUI closes the sidebar itself
+    /// when the window narrows, and that must not change the user's choice, so
+    /// only the outline button does.
+    private var outlineSidebar: Binding<Bool> {
+        Binding(get: { showOutline && outlineFits }, set: { _ in })
+    }
+
+    /// Show or hide the outline (issue #176): the sidebar, or a popover in a
+    /// window too narrow for it.
+    private var outlineButton: some View {
+        let isShown = outlineFits ? showOutline : showOutlinePopover
+        return Button {
+            if outlineFits { showOutline.toggle() } else { showOutlinePopover.toggle() }
+        } label: {
+            Label(isShown ? "Hide Outline" : "Show Outline", systemImage: "sidebar.right")
+        }
+        .focusEffectDisabled()
+        .help(isShown ? "Hide outline" : "Show outline")
+        .popover(isPresented: $showOutlinePopover, arrowEdge: .bottom) {
+            SessionOutlineView(entries: SessionOutline.entries(for: displayedItems)) { entry in
+                showOutlinePopover = false
+                outlineTarget = entry.id
+            }
+            .frame(width: 300, height: 420)
+        }
     }
 
     /// Edit the session's tags in a popover anchored to the toolbar.
@@ -467,35 +533,41 @@ struct SessionDetailPane: View {
 
     // MARK: transcript
 
+    /// The rows on the page: the saved note, with the cards and follow-ups in
+    /// flight, as the user expanded, collapsed or hid them.
+    private var displayedItems: [FeedItem] {
+        Feed.mapCards(Feed.applyingExpansion(
+            expansion,
+            to: Feed.grouped(
+                Feed.inserting(
+                    research.map { pending in
+                        let paragraph = NoteEdit.paragraphOffset(
+                            endingWith: pending.anchor.line, near: pending.paragraphOffset,
+                            in: detail.blocks)
+                        return (afterParagraph: paragraph.map(String.init) ?? "", card: pending.card)
+                    },
+                    into: savedItems),
+                hideTranscript: hideTranscript))) { card in
+            if let reply = replies[card.id] {
+                card.body = reply.body
+                card.state = reply.unsaved ? "done" : "streaming"
+                card.replying = true
+            }
+            // A finished research card that couldn't be saved has no place
+            // in the note to take a follow-up.
+            if card.state == "done", research.contains(where: { $0.card.id == card.id }) {
+                card.replying = true
+            }
+        }
+    }
+
     /// The saved note in the shared feed — the same rows and controls as the
     /// recording window, with this note's actions.
-    private var transcript: some View {
+    private func transcript(_ items: [FeedItem]) -> some View {
         VStack(alignment: .leading, spacing: FeedView.spacing) {
             FeedSectionLabel(title: hideTranscript ? "Cards" : "Transcript")
             FeedView(
-                items: Feed.mapCards(Feed.applyingExpansion(
-                    expansion,
-                    to: Feed.grouped(
-                        Feed.inserting(
-                            research.map { pending in
-                                let paragraph = NoteEdit.paragraphOffset(
-                                    endingWith: pending.anchor.line, near: pending.paragraphOffset,
-                                    in: detail.blocks)
-                                return (afterParagraph: paragraph.map(String.init) ?? "", card: pending.card)
-                            },
-                            into: savedItems),
-                        hideTranscript: hideTranscript))) { card in
-                    if let reply = replies[card.id] {
-                        card.body = reply.body
-                        card.state = reply.unsaved ? "done" : "streaming"
-                        card.replying = true
-                    }
-                    // A finished research card that couldn't be saved has no place
-                    // in the note to take a follow-up.
-                    if card.state == "done", research.contains(where: { $0.card.id == card.id }) {
-                        card.replying = true
-                    }
-                },
+                items: items,
                 actions: feedActions)
         }
     }

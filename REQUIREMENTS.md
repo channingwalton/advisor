@@ -102,6 +102,9 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Sessions and folders at every depth are listed with their folder path, each folder before its subfolders. `#nested-folders`
   - A new subfolder starts with a copy of its parent's context and tags; later edits of either do not change the other. `#nested-folder-inherit`
   - Deleting a folder moves its sessions and subfolders into its parent (out of all folders for a top-level folder), and moves nothing when one of their names is already used there or the folder holds another file. `#nested-folder-delete`
+- F16g. Session outline (issue #176): a sidebar in the session detail and in the recording window lists the parts of the session, and a click on an entry scrolls to it. It can be hidden in each window.
+  - It lists the headings, cards, notes and transcript points (one about every five minutes) that the page shows, in page order. With the transcript hidden, it lists only the cards and notes. `#session-outline`
+  - In the recording window, each entry names a row that the feed can scroll to, and new lines do not move the view off the entry. `#session-outline-live`
 - F17. Session tags (issue #15): a user-managed library of coloured tags (Preferences), applied to a session from the live toolbar or the browser, shown as coloured dots on session rows (and pills in the session detail) and searchable. Stored by name in the note's frontmatter.
 - F17a. Folder tag defaults (issue #76): folders can hold tags from the library; a new recording started from that folder inherits them, with per-session editing still available. Existing sessions and sessions moved into the folder are unchanged.
 - F17b. Owned session folders (issue #78):
