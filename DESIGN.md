@@ -1292,6 +1292,17 @@ task until the spec's step for it. With plain tasks, the next operation ran as
 soon as the one before it ended, so the test could not put a Stop or a new
 Listen between them.
 
+**The sidecar's callbacks and timers start through a port (2026-12-17).**
+`SidecarManager` starts the callbacks of its process (output, exit, a failed
+spawn, a failed write), the backoff of a restart and the exit timer of a
+discarded process through `SidecarTasks` (`SidecarTasks.swift`).
+`LiveSidecarTasks` is the code from before: tasks on the main actor, and
+timers on the main queue. The restart budget is a parameter, 5 by default.
+Reason: the replay of `quint/SidecarSupervisor.qnt` holds each callback until
+the spec's step for it, so that a callback of an old sidecar can come after a
+new one started. No test did that for a failed spawn or a failed write, so a
+fault in the generation check of either one passed all the tests.
+
 **The ⌘Q deadline is a second layer (2026-12-06, issue #169).** The bounded
 liveness checks of `quint/RecordingClose.qnt` show that the drain's deadline
 alone bounds the close, so ⌘Q exits in time also without its own deadline:

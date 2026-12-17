@@ -439,9 +439,9 @@ module SidecarSupervisor_test {
       .then(start(true))
       .then(processExits(1))
       .then(sendMessage)
-      .expect(e.writeFailures == Set(1))
+      .expect(e.writeFailures == Set({ gen: 1, id: 0 }))
       .then(onTermination(1, false))
-      .then(onWriteFailure(1))
+      .then(onWriteFailure({ gen: 1, id: 0 }))
       .expect(and { writeFailureKeptCrashStatus, not(writeFailed), m.status == CrashStatus, crashStatusStays })
 
   /// A write that fails before the termination handler runs shows its
@@ -451,7 +451,7 @@ module SidecarSupervisor_test {
       .then(start(true))
       .then(processExits(1))
       .then(sendMessage)
-      .then(onWriteFailure(1))
+      .then(onWriteFailure({ gen: 1, id: 0 }))
       .expect(writeFailed and m.status == WriteFailedStatus)
       .then(onTermination(1, false))
       .expect(m.status == CrashStatus)

@@ -297,6 +297,8 @@ generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall app/DocumentRe
 generate TranscriptAutoScroll.qnt TranscriptAutoScrollSmall app/TranscriptAutoScroll
 generate RecordingControl.qnt RecordingControlGuarded app/RecordingControl
 generate RecorderLifecycle.qnt RecorderLifecycleReplay app/RecorderLifecycle
+# A spent restart budget is rare, so the runs are longer.
+TRACE_STEPS=60 generate SidecarSupervisor.qnt SidecarSupervisorSmall app/SidecarSupervisor
 generate SessionWriter.qnt SessionWriterGuarded app/SessionWriter
 # A healthy close during ⌘Q has a named scenario, which the replay drives
 # through its quitCloseDone call. The other observations must be reached by

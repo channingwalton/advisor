@@ -194,7 +194,7 @@ final class SidecarManager {
     /// How long a sidecar gets to leave on its own after its stdin closes
     /// before it is terminated (see discardProcess).
     private let exitGrace: TimeInterval
-    private let maxRestarts = 5
+    private let maxRestarts: Int
     /// A sidecar that ran this long before crashing is treated as healthy, so
     /// the backoff budget resets — only a tight crash loop exhausts maxRestarts.
     private let healthyRunSeconds: TimeInterval
@@ -203,6 +203,7 @@ final class SidecarManager {
     /// The time for the healthy-run window. A test gives its own, so the
     /// window does not depend on how fast the test runs (issue #149).
     private let now: () -> Date
+    private let tasks: SidecarTasks
     nonisolated static func defaultRestartDelay(_ attempt: Int) -> TimeInterval {
         min(8.0, pow(2.0, Double(attempt - 1)))
     }
@@ -249,9 +250,11 @@ final class SidecarManager {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         exitGrace: TimeInterval = 2,
         healthyRunSeconds: TimeInterval = 60,
+        maxRestarts: Int = 5,
         restartDelay: @escaping (Int) -> TimeInterval = SidecarManager.defaultRestartDelay,
         now: @escaping () -> Date = Date.init,
-        writeQueue: DispatchQueue = DispatchQueue(label: "advisor.sidecar.write")
+        writeQueue: DispatchQueue = DispatchQueue(label: "advisor.sidecar.write"),
+        tasks: SidecarTasks = LiveSidecarTasks()
     ) {
         self.store = store
         self.writeQueue = writeQueue
@@ -261,7 +264,9 @@ final class SidecarManager {
         self.exitGrace = exitGrace
         self.healthyRunSeconds = healthyRunSeconds
         self.restartDelay = restartDelay
+        self.maxRestarts = maxRestarts
         self.now = now
+        self.tasks = tasks
         baseEnvironment = environment
         // Writing to a sidecar that has died closes its read end → SIGPIPE, which
         // would kill the app. Ignore it; the write throws EPIPE instead, handled
@@ -341,10 +346,10 @@ final class SidecarManager {
         p.standardOutput = outPipe
         p.standardError = errPipe
 
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self, tasks] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            Task { @MainActor in
+            tasks.report {
                 guard let self, self.generation == generation else { return }
                 self.consume(data)
             }
@@ -353,13 +358,13 @@ final class SidecarManager {
             let data = handle.availableData
             if !data.isEmpty { appLog.appendSidecar(data) }
         }
-        p.terminationHandler = { [weak self] proc in
+        p.terminationHandler = { [weak self, tasks] proc in
             // Detach the read handlers: once the process is gone the read ends
             // signal readable-with-0-bytes in a tight loop until dealloc (issue #63).
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             appLog.flushSidecar()   // emit any buffered partial stderr line
-            Task { @MainActor in
+            tasks.report {
                 self?.handleTermination(proc.terminationStatus, generation: generation)
             }
         }
@@ -376,7 +381,7 @@ final class SidecarManager {
             // during restart() strands the sidecar with no recovery (issue #63).
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            Task { @MainActor [weak self] in
+            tasks.report { [weak self] in
                 self?.handleSpawnFailure(error, generation: generation)
             }
         }
@@ -464,7 +469,7 @@ final class SidecarManager {
         let delay = restartDelay(attempt)
         store.status = "\(reason); restarting (\(attempt)/\(maxRestarts))…"
         let generation = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        tasks.run(after: delay) { [weak self] in
             guard self?.generation == generation else { return }
             self?.restart()
         }
@@ -544,7 +549,7 @@ final class SidecarManager {
         if let handle = stdinHandle { writeQueue.async { try? handle.close() } }
         stdinHandle = nil
         if let process, process.isRunning {
-            DispatchQueue.main.asyncAfter(deadline: .now() + exitGrace) {
+            tasks.run(after: exitGrace) {
                 if process.isRunning { process.terminate() }
             }
         }
@@ -856,11 +861,11 @@ final class SidecarManager {
         guard var data = try? JSONSerialization.data(withJSONObject: message) else { return false }
         data.append(0x0A)
         let generation = generation
-        writeQueue.async { [weak self] in
+        writeQueue.async { [weak self, tasks] in
             do {
                 try stdinHandle.write(contentsOf: data)
             } catch {
-                Task { @MainActor in
+                tasks.report {
                     // A crash leaves the generation as it is until the next
                     // spawn. A write that fails after the crash is a result of
                     // it, and must not replace the crash's status (#150).

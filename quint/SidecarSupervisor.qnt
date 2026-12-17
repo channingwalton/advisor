@@ -224,8 +224,9 @@ module SidecarSupervisor {
     backoffs: Set[int],
     // The exit timers of `discardProcess`, by the generation of the process.
     exitTimers: Set[int],
-    // Write-failure tasks that wait to run, by the generation that they captured.
-    writeFailures: Set[int],
+    // Write-failure tasks that wait to run, each with the generation that it
+    // captured. The id is the number of the write: each failed write has a task.
+    writeFailures: Set[Request],
     // The authentication setting that `apiKeyEnv()` reads.
     auth: int,
     // The requests that each sidecar got, and has not answered yet.
@@ -239,7 +240,7 @@ module SidecarSupervisor {
   /// Things that happened, for the observations.
   type Note =
     | Launched | SpawnFailed | Crashed | Restarted | Exhausted | Resumed | HealthyReset
-    | StaleCallback | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
+    | StaleCallback | StaleFrame | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
     | CardRefused | AutoAccepted | AutoRefused | SessionEnded | Stopped
     // The session end reached a running sidecar.
     | SessionEndSent
@@ -292,6 +293,8 @@ module SidecarSupervisor {
     before: Manager,
     // The generation that runs each card that opened.
     cardGen: int -> int,
+    // The number of the next write that fails.
+    nextWrite: int,
     // The id of the next automatic card.
     nextAuto: int,
     // The cards that researched at a stop: the app exits after it.
@@ -372,11 +375,17 @@ module SidecarSupervisor {
     match w.m.process {
       | Some(g) =>
           if (w.e.alive.contains(g)) w
-          else { ...w, e: { ...w.e, writeFailures: w.e.writeFailures.union(Set(g)) } }
+          else { ...w,
+            e: { ...w.e, writeFailures: w.e.writeFailures.union(Set({ gen: g, id: w.a.nextWrite })) },
+            a: { ...w.a, nextWrite: w.a.nextWrite + 1 } }
       | None =>
           if (w.m.downAfterFailure) note(w, DropKeptCrash)
           else note({ ...w, m: { ...w.m, status: DroppedStatus } }, Dropped)
     }
+
+  /// End the research of each card in the store, with a `cancel` frame for each.
+  pure def cancelResearching(w: World): World =
+    w.m.researching.fold({ ...w, m: { ...w.m, researching: Set() } }, (x, _) => sendFrame(x))
 
   /// `send` of a `session_start` frame.
   pure def sendSessionStartFrame(w: World): World =
@@ -465,8 +474,8 @@ module SidecarSupervisor {
   /// The exit timer of the process of generation `g` can fire.
   pure def canExitTimer(x: World, g: int): bool = x.e.exitTimers.contains(g)
 
-  /// The write-failure task of generation `g` waits to run.
-  pure def canWriteFail(x: World, g: int): bool = x.e.writeFailures.contains(g)
+  /// The write-failure task `f` waits to run.
+  pure def canWriteFail(x: World, f: Request): bool = x.e.writeFailures.contains(f)
 
   /// The process of generation `g` leaves after the close of its stdin.
   pure def canLeave(x: World, g: int): bool = and {
@@ -476,12 +485,10 @@ module SidecarSupervisor {
   }
 
   /// A frame of the sidecar of `r.gen` can come. The output handler drops a
-  /// frame of an old generation. After the quiet point, only a running
-  /// sidecar sends, and only if SIDECAR_ANSWERS.
-  pure def canFrame(x: World, r: Request): bool = and {
-    current(x, r.gen),
-    x.a.quiet implies (SIDECAR_ANSWERS and x.e.alive.contains(r.gen)),
-  }
+  /// frame of an old generation. After the quiet point, only the current
+  /// sidecar sends, while it runs, and only if SIDECAR_ANSWERS.
+  pure def canFrame(x: World, r: Request): bool =
+    x.a.quiet implies and { SIDECAR_ANSWERS, current(x, r.gen), x.e.alive.contains(r.gen) }
 
   /// The card frame that answers `r` can come.
   pure def canCardFrame(x: World, r: Request): bool =
@@ -497,7 +504,7 @@ module SidecarSupervisor {
     x.e.spawnFailures.exists(g => canSpawnFail(x, g)),
     x.e.backoffs.exists(g => canBackoff(x, g)),
     x.e.exitTimers.exists(g => canExitTimer(x, g)),
-    x.e.writeFailures.exists(g => canWriteFail(x, g)),
+    x.e.writeFailures.exists(f => canWriteFail(x, f)),
     x.e.alive.exists(g => canLeave(x, g)),
     x.e.sidecarRequests.exists(r => canCardFrame(x, r)),
     x.e.sidecarCards.exists(r => canCardEnd(x, r)),
@@ -553,6 +560,7 @@ module SidecarSupervisor {
       staleCall: false,
       before: INITIAL_MANAGER,
       cardGen: Map(),
+      nextWrite: 0,
       nextAuto: MAX_REQUEST + 1,
       leftAtStop: Set(),
       quiet: false,
@@ -637,26 +645,27 @@ module SidecarSupervisor {
     }
   }
 
-  /// `closeRecording()`, when the recording window closes and its store is
-  /// cleared (`AppServices.releaseRecording`): no card researches any more.
+  /// `closeRecording()`, when the recording window closes
+  /// (`AppServices.releaseRecording`). Each card that researches gets a
+  /// `cancel`, and the store is cleared, so no card researches any more.
   action closeRecording: bool = {
     val w = giveUpAwaited(world)
     all {
       not(a.quiet),
-      become({ ...w,
-        m: { ...w.m, acceptsAutomaticCards: false, researching: Set() },
-        a: { ...w.a, recordingHasSession: false } }),
+      become(cancelResearching({ ...w,
+        m: { ...w.m, acceptsAutomaticCards: false },
+        a: { ...w.a, recordingHasSession: false } })),
     }
   }
 
   /// Stop and Close (`AppServices.stopAgents`): each card that researches is
-  /// cancelled, with a `cancel` to the sidecar, and `abandonAwaitedCards()`
+  /// cancelled, with a `cancel` to the sidecar for each one, and `abandonAwaitedCards()`
   /// gives up the awaited requests.
   action abandonAwaitedCards: bool = {
     val w = giveUpAwaited(world)
     val cancelled =
       if (m.researching == Set()) w
-      else note(sendFrame({ ...w, m: { ...w.m, researching: Set() } }), CardsCancelled)
+      else note(cancelResearching(w), CardsCancelled)
     all {
       not(a.quiet),
       m.awaitedCards.length() > 0 or m.researching != Set(),
@@ -711,13 +720,15 @@ module SidecarSupervisor {
   }
 
   /// A `card` frame that answers a request. An answered request opens a card
-  /// that researches, which the sidecar now runs.
+  /// that researches, which the sidecar now runs. The app sends a `cancel` for
+  /// a card that it refuses.
   action cardFrame(r: Request): bool = {
     val w = { ...world, e: { ...e, sidecarRequests: e.sidecarRequests.exclude(Set(r)) } }
     all {
       canCardFrame(world, r),
       settle(
-        if (m.awaitedCards.indices().exists(i => m.awaitedCards[i] == r.id))
+        if (not(current(world, r.gen))) note(w, StaleFrame)
+        else if (m.awaitedCards.indices().exists(i => m.awaitedCards[i] == r.id))
           note({ ...w,
             m: { ...m,
               awaitedCards: m.awaitedCards.select(id => id != r.id),
@@ -727,7 +738,7 @@ module SidecarSupervisor {
               status: a.status.set(r.id, Answered),
               cardsShown: a.cardsShown.set(r.id, a.cardsShown.get(r.id) + 1),
               cardGen: a.cardGen.put(r.id, r.gen) } }, CardShown)
-        else note(w, CardRefused),
+        else note(sendFrame(w), CardRefused),
         NoReason, r.gen != m.generation),
     }
   }
@@ -749,7 +760,7 @@ module SidecarSupervisor {
               cardGen: a.cardGen.put(card.id, card.gen),
               nextAuto: a.nextAuto + 1 } },
             AutoAccepted)
-        else note(world, AutoRefused)),
+        else note(sendFrame(world), AutoRefused)),
     }
   }
 
@@ -760,7 +771,8 @@ module SidecarSupervisor {
     all {
       canCardEnd(world, r),
       settle(
-        if (m.researching.contains(r.id))
+        if (not(current(world, r.gen))) note(w, StaleFrame)
+        else if (m.researching.contains(r.id))
           note({ ...w, m: { ...m, researching: m.researching.exclude(Set(r.id)) } }, CardEnded)
         else w,
         NoReason, r.gen != m.generation),
@@ -876,15 +888,15 @@ module SidecarSupervisor {
   /// The task of a failed write: `guard self.generation == generation,
   /// self.process != nil`, then the status says that the write failed. After
   /// a crash, the process is gone, so the crash status stays (#150).
-  action onWriteFailure(g: int): bool = {
-    val w = { ...world, e: { ...e, writeFailures: e.writeFailures.exclude(Set(g)) } }
+  action onWriteFailure(f: Request): bool = {
+    val w = { ...world, e: { ...e, writeFailures: e.writeFailures.exclude(Set(f)) } }
     all {
-      canWriteFail(world, g),
+      canWriteFail(world, f),
       settle(
-        if (not(current(world, g))) note(w, StaleCallback)
+        if (not(current(world, f.gen))) note(w, StaleCallback)
         else if (m.process != None) note({ ...w, m: { ...w.m, status: WriteFailedStatus } }, WriteFailed)
         else note(w, WriteFailureKept),
-        NoReason, g != m.generation),
+        NoReason, f.gen != m.generation),
     }
   }
 
@@ -925,7 +937,8 @@ module SidecarSupervisor {
     nondet failedSpawn = orNone(e.spawnFailures.filter(g => canSpawnFail(world, g))).oneOf()
     nondet backoff = orNone(e.backoffs.filter(g => canBackoff(world, g))).oneOf()
     nondet exitTimer = orNone(e.exitTimers.filter(g => canExitTimer(world, g))).oneOf()
-    nondet failedWrite = orNone(e.writeFailures.filter(g => canWriteFail(world, g))).oneOf()
+    nondet failedWrite = (
+      if (e.writeFailures == Set()) Set({ gen: -1, id: -1 }) else e.writeFailures).oneOf()
     nondet req = (
       val answerable = e.sidecarRequests.filter(r => canCardFrame(world, r))
       if (answerable == Set()) Set({ gen: -1, id: -1 }) else answerable).oneOf()
@@ -1091,6 +1104,8 @@ module SidecarSupervisor {
   observation resumed: bool = saw(Resumed)
   observation healthyReset: bool = saw(HealthyReset)
   observation staleCallback: bool = saw(StaleCallback)
+  /// A frame of an old sidecar came, and the app dropped it.
+  observation staleFrame: bool = saw(StaleFrame)
   observation authReplaced: bool = saw(AuthReplaced)
   observation cardShown: bool = saw(CardShown)
   observation lostFailed: bool = saw(LostFailed)
