@@ -137,10 +137,12 @@ private func writeFromAnotherProcess(_ urls: [URL]) throws {
     shell.waitUntilExit()
 }
 
-/// Wait, at most 10 s, until a batch reports a path that ends with `name`.
+/// Wait, at most 60 s, until a batch reports a path that ends with `name`. The
+/// limit is long because the batches arrive on the main queue, which the suite
+/// shares, and a loaded CI runner took more than 10 s.
 @MainActor
 private func waitForBatch(naming name: String, in batches: () -> [[String]]) async throws {
-    let deadline = Date().addingTimeInterval(10)
+    let deadline = Date().addingTimeInterval(60)
     while !batches().joined().contains(where: { $0.hasSuffix("/" + name) }), Date() < deadline {
         try await Task.sleep(for: .milliseconds(50))
     }
