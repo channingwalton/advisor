@@ -296,6 +296,7 @@ generate StallDetector.qnt StallDetectorReplay app/StallDetector
 generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall app/DocumentRequestHandlers
 generate TranscriptAutoScroll.qnt TranscriptAutoScrollSmall app/TranscriptAutoScroll
 generate RecordingControl.qnt RecordingControlGuarded app/RecordingControl
+generate RecorderLifecycle.qnt RecorderLifecycleReplay app/RecorderLifecycle
 generate SessionWriter.qnt SessionWriterGuarded app/SessionWriter
 # A healthy close during ⌘Q has a named scenario, which the replay drives
 # through its quitCloseDone call. The other observations must be reached by

@@ -3,21 +3,22 @@
 /// in App/Tests/AdvisorTests/RecorderSTTRecoveryTests.swift.
 module RecorderLifecycle_test {
   import RecorderLifecycle(
-    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
 
   /// One segment of the head operation; every awaited call succeeds.
   action seg: bool = runSegment(true, true)
 
-  /// Listen, and run the start to its end (no system audio: six segments).
-  action listen: bool = start(false).then(seg).then(seg).then(seg).then(seg).then(seg).then(seg)
+  /// Listen, and run the start to its end (no system audio: four segments).
+  action listen: bool = start(false).then(seg).then(seg).then(seg).then(seg)
 
-  /// Listen with system audio (seven segments).
-  action listenWithSystem: bool =
-    start(true).then(seg).then(seg).then(seg).then(seg).then(seg).then(seg).then(seg)
+  /// Listen with system audio (five segments).
+  action listenWithSystem: bool = start(true).then(seg).then(seg).then(seg).then(seg).then(seg)
 
-  /// Stop, and run the stop to its end (three segments).
-  action stopAll: bool = stop.then(seg).then(seg).then(seg)
+  /// Stop, and run the stop to its end (two segments, or three while the
+  /// system capture runs).
+  action stopAll: bool = stop.then(seg).then(seg)
+  action stopAllWithSystem: bool = stopAll.then(seg)
 
   run listenThenStopTest =
     init
@@ -30,26 +31,25 @@ module RecorderLifecycle_test {
     init
       .then(listenWithSystem)
       .expect(env.sysRunning and r.systemActive and r.listening)
-      .then(stopAll)
+      .then(stopAllWithSystem)
       .expect(not(env.sysRunning) and not(r.systemActive))
 
   /// stopDuringStartPreventsCaptureAndTeardownRunsOnce.
   run stopDuringStartPreventsCaptureTest =
     init
       .then(start(false))
-      .then(seg).then(seg)
+      .then(seg)
       .then(stop)
       .expect(chain.length() == 2 and r.stopQueued)
       .then(seg)
       .expect(supersededStart and chain.length() == 1)
-      .then(seg).then(seg).then(seg)
+      .then(seg).then(seg)
       .expect(and { idle, r.micRun == 0, not(env.micRunning), not(env.micEngine), stoppedIsSilent })
 
   /// req_recording_retry_permission: a denied permission stops the start; Listen works again.
   run deniedPermissionThenListenAgainTest =
     init
       .then(start(false))
-      .then(seg)
       .then(runSegment(true, false))
       .then(seg)
       .expect(and { permissionDenied, not(r.desiredRunning), idle, not(env.micEngine), stoppedIsSilent })
@@ -63,7 +63,7 @@ module RecorderLifecycle_test {
       .then(stop)
       .then(stop)
       .expect(chain.length() == 1 and oneQueuedStop)
-      .then(seg).then(seg).then(seg)
+      .then(seg).then(seg)
       .expect(idle and stoppedIsSilent)
 
   /// An engine that ends by itself is restarted, and listening goes on.
@@ -73,7 +73,7 @@ module RecorderLifecycle_test {
       .then(engineEnds(true))
       .then(onSpeechEnd({ token: 1, micSide: true }))
       .expect(r.recoveryInFlight and not(r.samplesEnabled) and not(env.micRunning))
-      .then(seg).then(seg).then(seg).then(seg).then(seg)
+      .then(seg).then(seg).then(seg)
       .expect(and { recovered, not(r.recoveryInFlight), r.listening, idle, listeningIsLive })
 
   /// simultaneousSpeechEndCoalescesToOneRestart.
@@ -102,22 +102,21 @@ module RecorderLifecycle_test {
       .then(listen)
       .then(engineEnds(false))
       .then(onSpeechEnd({ token: 1, micSide: false }))
-      .then(seg)
       .then(runSegment(true, false))
       .then(seg)
       .expect(recoveryFailed and r.stopQueued)
-      .then(seg).then(seg).then(seg)
+      .then(seg).then(seg)
       .expect(and { idle, not(r.desiredRunning), stoppedIsSilent })
 
   /// speechEndDuringStartCannotPublishDeadListeningState.
   run speechEndDuringStartStopsTheStartTest =
     init
       .then(start(false))
-      .then(seg).then(seg).then(seg).then(seg)
+      .then(seg).then(seg).then(seg)
       .then(engineEnds(true))
       .then(onSpeechEnd({ token: 1, micSide: true }))
       .expect(not(r.desiredRunning) and r.stopQueued)
-      .then(seg).then(seg).then(seg).then(seg)
+      .then(seg).then(seg).then(seg)
       .expect(and { idle, not(r.listening), stoppedIsSilent })
 
   /// req_capture_mic_restart.
@@ -137,8 +136,8 @@ module RecorderLifecycle_test {
       .then(micLost)
       .then(onMicStopped(1))
       .then(runSegment(true, false))
-      .expect(restartRetried and env.retries == Set({ source: Mic, epoch: 1 }))
-      .then(onRetry({ source: Mic, epoch: 1 }))
+      .expect(restartRetried and env.retries == Set({ source: Mic, epoch: 1, attempt: 1 }))
+      .then(onRetry({ source: Mic, epoch: 1, attempt: 1 }))
       .then(seg)
       .expect(micRestarted and env.micRunning)
 
@@ -189,6 +188,21 @@ module RecorderLifecycle_test {
       .then(onSysStopped)
       .expect(idle and stoppedIsSilent)
 
+  /// A loss that waits from before a stop and a new Listen does not hide a new
+  /// loss: each report queues its own restart, and the second finds the stream on.
+  run twoSystemLossesAreTwoReportsTest =
+    init
+      .then(listenWithSystem)
+      .then(sysLost)
+      .then(stopAll)
+      .then(listenWithSystem)
+      .then(sysLost)
+      .expect(env.sysLosses == 2)
+      .then(onSysStopped).then(onSysStopped)
+      .expect(chain.length() == 2)
+      .then(seg).then(seg).then(seg)
+      .expect(and { idle, env.sysRunning, r.systemActive, r.sysRestarts == 1 })
+
   /// A source that cannot start again: the budget ends the retries, and the
   /// recorder goes on without it.
   run theBudgetEndsTheRetriesTest =
@@ -198,12 +212,12 @@ module RecorderLifecycle_test {
       .then(goQuiet(true))
       .then(onSysStopped)
       .then(seg).then(seg)
-      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch, attempt: 1 }))
       .then(seg).then(seg)
-      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch, attempt: 2 }))
       .then(seg).then(seg)
       .expect(quiet.restarts.get(Sys) == 3)
-      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch }))
+      .then(onRetry({ source: Sys, epoch: r.lifecycleEpoch, attempt: 3 }))
       .then(seg)
       .expect(idle and r.listening and saw(RestartRefused) and not(anyTaskCanRun))
 
@@ -215,15 +229,15 @@ module RecorderLifecycle_test {
       .then(stop)
       .then(goQuiet(false))
       .then(seg)
-      .then(seg).then(seg).then(seg)
+      .then(seg).then(seg)
       .expect(idle and not(r.stopQueued) and not(r.listening) and not(anyTaskCanRun))
 }
 
 /// The race that the epoch checks prevent, as a fixed trace.
 module RecorderLifecycleRace_test {
   import RecorderLifecycle(
-    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
+    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 0, SETTLE_STEPS = 18).* from "./RecorderLifecycle"
 
   action seg: bool = runSegment(true, true)
 
@@ -232,10 +246,10 @@ module RecorderLifecycleRace_test {
   run aSupersededStartLeavesTheMicrophoneOnTest =
     init
       .then(start(false))
-      .then(seg).then(seg)
+      .then(seg)
       .then(stop)
-      .then(seg).then(seg).then(seg).then(seg)
       .then(seg).then(seg).then(seg)
+      .then(seg).then(seg)
       .expect(and {
         idle,
         not(r.desiredRunning),

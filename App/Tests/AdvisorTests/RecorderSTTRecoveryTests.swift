@@ -894,6 +894,33 @@ struct RecorderSTTRecoveryTests {
         #expect(harness.sysEngine.maxConcurrentStops == 1)
     }
 
+    /// The status text is not in quint/RecorderLifecycle.qnt.
+    @MainActor
+    @Test func aStopKeepsTheStatusOfANewerStart() async throws {
+        let isAsked = Mutex(false)
+        let mayAnswer = Mutex(true)
+        let harness = try makeHarness(
+            sessionGeneration: 18,
+            requestMicPermission: {
+                isAsked.withLock { $0 = true }
+                while !mayAnswer.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(1)) }
+                return true
+            })
+        await startListening(harness)
+        isAsked.withLock { $0 = false }
+        mayAnswer.withLock { $0 = false }
+
+        let stop = harness.recorder.stop()
+        let start = harness.recorder.start(device: nil, captureSystem: false)
+        await stop.value
+        #expect(await eventually { isAsked.withLock { $0 } })
+        #expect(harness.store.status == "starting Apple speech engine…")
+
+        mayAnswer.withLock { $0 = true }
+        await start.value
+        #expect(harness.store.listening)
+    }
+
     @MainActor
     @Test func stopRetainsRecorderUntilQueuedTeardownFinishes() async throws {
         let store = TranscriptStore()

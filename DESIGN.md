@@ -1283,6 +1283,15 @@ task of `Deadline.wait` ran `shutdown`, so the deadline could come before
 task until the spec's step for it. With plain tasks, a task that ended let the
 next task run before the test could take the spec's next step.
 
+**The recorder's tasks start through a port (2026-12-17).** `Recorder` starts
+its lifecycle operations, the callbacks of the engines and sources, and the
+retry of a failed source restart through `RecorderTasks`
+(`RecorderTasks.swift`). `LiveRecorderTasks` is the code from before: tasks on
+the main actor. Reason: the replay of `quint/RecorderLifecycle.qnt` holds each
+task until the spec's step for it. With plain tasks, the next operation ran as
+soon as the one before it ended, so the test could not put a Stop or a new
+Listen between them.
+
 **The ⌘Q deadline is a second layer (2026-12-06, issue #169).** The bounded
 liveness checks of `quint/RecordingClose.qnt` show that the drain's deadline
 alone bounds the close, so ⌘Q exits in time also without its own deadline:

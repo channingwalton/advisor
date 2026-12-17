@@ -3,7 +3,7 @@
 This folder holds an executable [Quint](https://quint-lang.org) spec of each
 stateful component of Advisor. Each spec models the fields of the code and an
 abstract model of what the component must do, and its invariants say that the
-two agree. Random runs of fifteen of the specs are replayed on the real
+two agree. Random runs of sixteen of the specs are replayed on the real
 code, so that a test fails when the code and its spec disagree.
 
 ## Run the checks
@@ -139,11 +139,15 @@ flowchart LR
 - Where the code awaits, a port lets the test hold each task until the
   spec's step for it: the RecordingClose replay replaces `LiveTeardownWaits`
   with tasks that wait at a latch, so that a task that ends does not run the
-  next one before the test takes the spec's next step.
+  next one before the test takes the spec's next step. In the same way, the
+  RecorderLifecycle replay replaces `LiveRecorderTasks`, and its scripted
+  engines and sources hold each awaited call. A step of such a spec must end
+  where the code really suspends: a call that returns without a suspension
+  gives the test nothing to hold.
 
 Some instances exist only for the replay. Their constants are the constants of
 the code (`AutoPipelineReplay`), or they make a rare state more frequent
-(`StallDetectorReplay`, `RecordingCloseReplay`).
+(`StallDetectorReplay`, `RecordingCloseReplay`, `RecorderLifecycleReplay`).
 
 ## The miss chance
 
@@ -265,7 +269,7 @@ The replayed specs are marked "yes" in the last column.
 | MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall`; liveness: `stallReportedInTime`, `stallEndsInTime` | no |
 | DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames`; liveness: `requestsSettleInTime` | yes |
 | SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`), and `stopAgents` and `releaseRecording` in `AppServices.swift` | The history of each request, the live session, the generation that runs each card, and why the restart budget was reset | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noSessionAfterItEnds`, `liveSidecarUsesItsAuth`, `staleCallbackChangesNothing`, `noSpawnAfterAStop`, `noCardOnAGoneSidecar`, `budgetResetsForAReason`, `crashStatusStays`, `noAutomaticCardOutsideASession`; liveness: `requestsSettleInTime`, `supervisorSettlesInTime`, `discardedLeaveInTime`, `cardsSettleInTime` | no |
-| RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`) | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive`; liveness: `stopCompletesInTime`, `lifecycleSettlesInTime` | no |
+| RecorderLifecycle | `App/Sources/Advisor/Recorder.swift` (`Recorder`), `RecorderTasks.swift` | The user's requests: listen or stop | `samplesNeedSinks`, `stoppedIsSilent`, `listeningIsLive`; liveness: `stopCompletesInTime`, `lifecycleSettlesInTime` | yes |
 | RecordingClose | `App/Sources/Advisor/AppServices.swift` (the close and ⌘Q), `QuitSequence.swift`, `TeardownWaits.swift`, `Deadline.swift`, `SessionClose.swift` (`WindowCloseGuard`), the close paths of `TranscriptView.swift`, the note lifecycle of `SessionWriter.swift`, and the generation check and the echo delay of `Recorder.swift` | The lines that each session heard, the saved notes and their recovery copies, the notes that a close released, the calls to `writer.end()`, and the finals that wait in the echo delay when a drain starts | `noSilentLoss`, `notesHoldOwnLines`, `endOnlyOwnNote`, `endedOnce`, `keptNoteIsEnded`, `ownedUntilReleased`, `echoLandsBeforeDeadline`, `closeKeepsEchoFinals`; liveness: `closeEndsInTime`, `windowSetsUpInTime`, `quitExitsInTime` | yes |
 | RecordingControl | `App/Sources/Advisor/RecordControl.swift` (`RecordingControl`), the timer of `ListeningToolbar.swift` | The time that the design counts as recording | `timerAgrees`, `startingAgrees`, `stoppedTimerStandsStill`; liveness: `startsEndInTime` | yes |
 | SessionWriter | `App/Sources/Advisor/SessionWriter.swift` (the title fields), the toolbar's handlers in `TranscriptView.swift`, `renameSession`, `applyTags` | The title that the user gave the session | `writerHoldsIntent`, `diskHasIntent`, `browserAgrees` | yes |

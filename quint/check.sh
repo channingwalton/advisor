@@ -63,6 +63,7 @@ INSTANCES=(
   SidecarSupervisor.qnt:SidecarSupervisorSmall
   SidecarSupervisor.qnt:SidecarSupervisorLive
   RecorderLifecycle.qnt:RecorderLifecycleGuarded
+  RecorderLifecycle.qnt:RecorderLifecycleReplay
   RecorderLifecycle.qnt:RecorderLifecycleLive
   RecordingClose.qnt:RecordingCloseGuarded
   RecordingClose.qnt:RecordingCloseReplay

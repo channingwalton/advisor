@@ -231,6 +231,8 @@ final class Recorder: @unchecked Sendable {
     @MainActor private var systemRestarts = RestartBudget()
     /// The wait before a failed restart is tried again.
     private let sourceRestartDelay: Duration
+    /// Starts the lifecycle tasks.
+    private let tasks: any RecorderTasks
     /// Called on the main actor for each accepted utterance.
     var onUtterance: ((Utterance) -> Void)?
     /// Whether recognised text goes into the log file (the `logTranscriptText`
@@ -271,7 +273,8 @@ final class Recorder: @unchecked Sendable {
         requestSystemAccess: @escaping @MainActor @Sendable () -> Bool = {
             SystemAudioCapture.requestAccessIfNeeded()
         },
-        sourceRestartDelay: Duration = .milliseconds(500)
+        sourceRestartDelay: Duration = .milliseconds(500),
+        tasks: any RecorderTasks = LiveRecorderTasks()
     ) throws {
         self.store = store
         appleMic = micEngine
@@ -281,6 +284,7 @@ final class Recorder: @unchecked Sendable {
         self.requestMicPermission = requestMicPermission
         self.requestSystemAccess = requestSystemAccess
         self.sourceRestartDelay = sourceRestartDelay
+        self.tasks = tasks
 
         // The engine tags each result with the session token it was started with,
         // so a result from a superseded session is dropped at the store write.
@@ -311,12 +315,12 @@ final class Recorder: @unchecked Sendable {
         capture.onStopped = { [weak self] error in
             guard let self else { return }
             let run = self.micRun.load(ordering: .relaxed)
-            Task { @MainActor in self.microphoneStopped(error, run: run) }
+            self.tasks.report { self.microphoneStopped(error, run: run) }
         }
         systemCapture.onStopped = { [weak self] error in
             guard let self else { return }
             self.systemActive.store(false, ordering: .relaxed)
-            Task { @MainActor in self.systemAudioStopped(error) }
+            self.tasks.report { self.systemAudioStopped(error) }
         }
     }
 
@@ -358,8 +362,7 @@ final class Recorder: @unchecked Sendable {
             }
             return
         }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
+        tasks.retry(after: delay) { [weak self] in
             guard let self, self.isCurrent(epoch) else { return }
             _ = self.enqueueLifecycle {
                 await self.restartSource(source, epoch: epoch, lastError: lastError)
@@ -407,7 +410,7 @@ final class Recorder: @unchecked Sendable {
     }
 
     private func recoverFromSpeechEnd(engineName: String, error: Error, gen: Int, runToken: Int) {
-        Task { @MainActor in
+        tasks.report {
             guard self.desiredRunning,
                 gen == self.store.sessionGeneration,
                 runToken == self.speechRunToken
@@ -466,12 +469,7 @@ final class Recorder: @unchecked Sendable {
     private func enqueueLifecycle(
         _ operation: @escaping @MainActor () async -> Void
     ) -> Task<Void, Never> {
-        let previous = lifecycleTail
-        let task = Task { @MainActor in
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await operation()
-        }
+        let task = tasks.run(after: lifecycleTail, operation)
         lifecycleTail = task
         return task
     }

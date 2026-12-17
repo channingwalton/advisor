@@ -16,8 +16,12 @@
  *
  * `enqueueLifecycle` makes a FIFO chain (`chain`): an operation starts when
  * the one before it ends. Granularity: an operation runs one segment at a
- * time, from one `await` to the next, so the main actor can run a request
- * (start, stop) or a callback between two segments. `pc` is the segment.
+ * time, from one `await` that waits to the next, so the main actor can run a
+ * request (start, stop) or a callback between two segments. `pc` is the
+ * segment. A call that does not suspend makes no segment: `stopSystem` with no
+ * system capture, and a start without system audio. So a test can hold the
+ * real code at each boundary (RecorderLifecycleTraceTests.swift).
+ * `stopSinksIfNeeded` waits for both engines, and is one step here.
  * The effect of an awaited call happens in the segment that makes the call.
  * Requests and callbacks are atomic, because they do not await.
  *
@@ -49,8 +53,8 @@
  *   running, or it failed and the recorder gave up.
  * The restart budget counts after the quiet point: all its attempts fall in
  * one window, because a retry comes after 0.5 s and the window is 60 s.
- * Measured: in 60,000 runs of 70 steps (seeds 1, 2 and 3), the longest
- * settle took 15 steps, and SETTLE_STEPS = 18 adds a margin.
+ * Measured: in 60,000 runs of 70 steps (seeds 1, 2 and 3), each settle took
+ * at most 13 steps, and SETTLE_STEPS = 18 adds a margin.
  * Each instance without one of these is a counterexample demo:
  * - USE_BUDGET = false removes the restart budget: a source that cannot start
  *   is tried again for ever.
@@ -61,8 +65,9 @@
  *
  * Left out: the transcript path (finals, the echo dedup, the session
  * generation, `drainTranscripts`), mute, the status texts, the device, and
- * the drain that a stop with no lifecycle work queues. The restart budget is
- * a nondeterministic `allowed` (RestartBudget.qnt specifies it).
+ * the drain that a stop with no lifecycle work queues. The answer of the
+ * restart budget is nondeterministic, or a count (ROLL_BUDGET);
+ * RestartBudget.qnt specifies the budget.
  */
 module RecorderLifecycle {
   /// true models the `isCurrent(epoch)` checks. false removes them.
@@ -71,10 +76,19 @@ module RecorderLifecycle {
   const MAX_CHAIN: int
   /// true models the restart budget after the quiet point.
   const USE_BUDGET: bool
+  /// true: before the quiet point, the answer of the restart budget is a
+  /// roll, because its window can pass at any time. false: the whole run falls
+  /// in one window, so the budget allows RESTART_LIMIT attempts of each source
+  /// after each start, as in a replay.
+  const ROLL_BUDGET: bool
   /// The attempts that the budget allows each source in one window.
   const RESTART_LIMIT: int
   /// The assumption that each awaited call of an operation returns.
   const ENGINES_ANSWER: bool
+  /// The picks, of 10, that lose the microphone, and those that lose the system audio.
+  const LOSS_PICKS: int
+  /// A waiting report of a lost source can run on one pick in REPORT_ODDS (1: on each).
+  const REPORT_ODDS: int
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
   /// The bound of the liveness invariants: the steps after the quiet point.
@@ -102,9 +116,14 @@ module RecorderLifecycle {
     listening: bool,
     speechRunToken: int,
     micRun: int,
+    // The attempts that `micRestarts` and `systemRestarts` hold.
+    micRestarts: int,
+    sysRestarts: int,
   }
 
-  type Retry = { source: Source, epoch: int }
+  /// A retry timer. `attempt` is the number of the failed attempt, so two
+  /// failed restarts in one epoch are two timers.
+  type Retry = { source: Source, epoch: int, attempt: int }
 
   type SpeechEnd = { token: int, micSide: bool }
 
@@ -121,14 +140,15 @@ module RecorderLifecycle {
     // token, and which engine ended, so two ends are two callbacks.
     speechEnds: Set[SpeechEnd],
     micLosses: Set[int],
-    sysLoss: bool,
+    // The system-audio losses that wait. A loss carries nothing, so they are a count.
+    sysLosses: int,
     retries: Set[Retry],
   }
 
   type Note =
     | Listening | Stopped | PermissionDenied | StartFailed | Recovered | RecoveryFailed
     | MicRestarted | SysRestarted | RestartRefused | RestartRetried | SupersededStart
-    | StopDuringStart | SysStartFailed
+    | StopDuringStart | SysStartFailed | StaleMicLoss
 
   type Abstract = { wanted: bool, gaveUp: bool, seen: Set[Note] }
 
@@ -229,9 +249,32 @@ module RecorderLifecycle {
     val token = rec.speechRunToken + 1
     val w1 = stopMicSource({ ...w,
       r: { ...rec, desiredRunning: true, recoveryInFlight: false, lifecycleEpoch: epoch,
-           speechRunToken: token, samplesEnabled: false },
+           speechRunToken: token, samplesEnabled: false, micRestarts: 0, sysRestarts: 0 },
       abs: { ...w.abs, wanted: true, gaveUp: false } })
     enqueue({ ...w1, r: { ...w1.r, listening: false } }, op(OpStart, epoch, token, withSystem, Mic))
+  }
+
+  /// `performStart` from `await stopSinksIfNeeded()` to the permission request.
+  pure def startSinks(useEpoch: bool, w: World, ok: bool): World = {
+    val o = w.chain[0]
+    val w1 = stopSinks(w)
+    // guard isCurrent; await requestMicPermission()
+    if (not(isCurrent(useEpoch, w1.r, o.epoch))) note(finish(w1), SupersededStart)
+    else resumeAt(w1, 2, ok)
+  }
+
+  /// The end of `performStart`, with the microphone start result `ok`: guard
+  /// isCurrent; samplesEnabled = true; try startMicrophoneSource; guard
+  /// isCurrent; listening = true.
+  pure def startCapture(useEpoch: bool, w: World, ok: bool): World = {
+    val o = w.chain[0]
+    if (not(isCurrent(useEpoch, w.r, o.epoch))) note(finish(w), SupersededStart)
+    else {
+      val w1 = startMicSource({ ...w, r: { ...w.r, samplesEnabled: true } }, ok)
+      if (not(ok)) note(finish(requestStop({ ...w1, r: { ...w1.r, samplesEnabled: false } }, false)), StartFailed)
+      else if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
+      else note(finish({ ...w1, r: { ...w1.r, listening: true } }), Listening)
+    }
   }
 
   /// One segment of `performStart`.
@@ -239,14 +282,11 @@ module RecorderLifecycle {
     val o = w.chain[0]
     val current = isCurrent(useEpoch, w.r, o.epoch)
     if (o.pc == 0)
-      // await stopSystem()
-      resumeAt(stopSystem(w), 1, true)
-    else if (o.pc == 1)
-      // await stopSinksIfNeeded(); guard isCurrent; await requestMicPermission()
-      (if (not(isCurrent(useEpoch, stopSinks(w).r, o.epoch))) note(finish(stopSinks(w)), SupersededStart)
-       else resumeAt(stopSinks(w), 2, ok))
+      // await stopSystem(), which waits only when the system capture runs
+      (if (w.r.systemActive) resumeAt(stopSystem(w), 1, true) else startSinks(useEpoch, w, ok))
+    else if (o.pc == 1) startSinks(useEpoch, w, ok)
     else if (o.pc == 2)
-      // the permission answer: `ok` of segment 1
+      // the permission answer: `ok` of the segment before
       (if (not(o.ok))
          (if (not(current)) finish(w)
           else note(finish({ ...w,
@@ -270,30 +310,19 @@ module RecorderLifecycle {
          val w1 = { ...w, r: { ...w.r, systemActive: false } }
          // try await systemCapture.start(), when capture of system audio is asked for
          if (o.withSystem) resumeAt({ ...w1, env: { ...w1.env, sysRunning: ok } }, 5, ok)
-         else resumeAt(w1, 6, true)
+         else startCapture(useEpoch, w1, ok)
        })
-    else if (o.pc == 5)
-      // the system capture answer: systemActive = true; or a note on failure
-      (if (o.ok) resumeAt({ ...w, r: { ...w.r, systemActive: true } }, 6, true)
-       else note(resumeAt(w, 6, true), SysStartFailed))
-    else {
-      // pc 6, with the mic start result `ok`: guard isCurrent;
-      // samplesEnabled = true; try startMicrophoneSource; guard isCurrent; listening = true
-      if (not(current)) note(finish(w), SupersededStart)
-      else {
-        val w1 = startMicSource({ ...w, r: { ...w.r, samplesEnabled: true } }, ok)
-        if (not(ok)) note(finish(requestStop({ ...w1, r: { ...w1.r, samplesEnabled: false } }, false)), StartFailed)
-        else if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
-        else note(finish({ ...w1, r: { ...w1.r, listening: true } }), Listening)
-      }
-    }
+    // pc 5, the system capture answer: systemActive = true; or a note on failure
+    else if (o.ok) startCapture(useEpoch, { ...w, r: { ...w.r, systemActive: true } }, ok)
+    else startCapture(useEpoch, note(w, SysStartFailed), ok)
   }
 
   /// One segment of `performStop`.
   pure def stopSegment(w: World): World = {
     val o = w.chain[0]
-    if (o.pc == 0) resumeAt(stopSystem(w), 1, true)
-    else if (o.pc == 1) resumeAt(stopSinks(w), 2, true)
+    // await stopSystem(), which waits only when the system capture runs
+    if (o.pc == 0 and w.r.systemActive) resumeAt(stopSystem(w), 1, true)
+    else if (o.pc <= 1) resumeAt(stopSinks(w), 2, true)
     // await drainTranscripts(); stopQueued = false
     else note(finish({ ...w, r: { ...w.r, stopQueued: false } }), Stopped)
   }
@@ -311,19 +340,38 @@ module RecorderLifecycle {
       enqueue(w1, op(OpRecover, epoch, restartToken, w.r.systemActive, Mic))
     }
 
+  /// `performRecovery` from `await stopSinksIfNeeded()` to the start of the
+  /// microphone engine: guard isCurrent; sinksMayBeActive = true; try await
+  /// appleMic.start.
+  pure def recoverSinks(useEpoch: bool, w: World, ok: bool): World = {
+    val o = w.chain[0]
+    val w1 = stopSinks(w)
+    if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
+    else resumeAt({ ...w1, r: { ...w1.r, sinksMayBeActive: true },
+                    env: { ...w1.env, micEngine: ok, engineToken: if (ok) o.token else w1.env.engineToken } }, 2, ok)
+  }
+
+  /// The end of `performRecovery`, with the microphone start result `ok`:
+  /// guard isCurrent; samplesEnabled = true; try startMicrophoneSource; guard
+  /// isCurrent; recoveryInFlight = false.
+  pure def recoverCapture(useEpoch: bool, w: World, ok: bool): World = {
+    val o = w.chain[0]
+    if (not(isCurrent(useEpoch, w.r, o.epoch))) finish(w)
+    else {
+      val w1 = startMicSource({ ...w, r: { ...w.r, samplesEnabled: true } }, ok)
+      if (not(ok)) note(finish(requestStop({ ...w1, r: { ...w1.r, samplesEnabled: false } }, false)), RecoveryFailed)
+      else if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
+      else note(finish({ ...w1, r: { ...w1.r, recoveryInFlight: false } }), Recovered)
+    }
+  }
+
   /// One segment of `performRecovery`.
   pure def recoverySegment(useEpoch: bool, w: World, ok: bool): World = {
     val o = w.chain[0]
     val current = isCurrent(useEpoch, w.r, o.epoch)
-    if (o.pc == 0) resumeAt(stopSystem(w), 1, true)
-    else if (o.pc == 1)
-      // await stopSinksIfNeeded(); guard isCurrent; sinksMayBeActive = true; try await appleMic.start
-      (if (not(isCurrent(useEpoch, stopSinks(w).r, o.epoch))) finish(stopSinks(w))
-       else {
-         val w1 = stopSinks(w)
-         resumeAt({ ...w1, r: { ...w1.r, sinksMayBeActive: true },
-                    env: { ...w1.env, micEngine: ok, engineToken: if (ok) o.token else w1.env.engineToken } }, 2, ok)
-       })
+    if (o.pc == 0)
+      (if (w.r.systemActive) resumeAt(stopSystem(w), 1, true) else recoverSinks(useEpoch, w, ok))
+    else if (o.pc == 1) recoverSinks(useEpoch, w, ok)
     else if (o.pc == 2)
       (if (not(o.ok)) (if (not(current)) finish(w) else note(finish(requestStop(w, false)), RecoveryFailed))
        else if (not(current)) finish(w)
@@ -332,21 +380,10 @@ module RecorderLifecycle {
       (if (not(o.ok)) (if (not(current)) finish(w) else note(finish(requestStop(w, false)), RecoveryFailed))
        else if (not(current)) finish(w)
        else if (o.withSystem) resumeAt({ ...w, env: { ...w.env, sysRunning: ok } }, 4, ok)
-       else resumeAt(w, 5, true))
-    else if (o.pc == 4)
-      (if (o.ok) resumeAt({ ...w, r: { ...w.r, systemActive: true } }, 5, true)
-       else note(resumeAt(w, 5, true), SysStartFailed))
-    else {
-      // pc 5: guard isCurrent; samplesEnabled = true; try startMicrophoneSource;
-      // guard isCurrent; recoveryInFlight = false
-      if (not(current)) finish(w)
-      else {
-        val w1 = startMicSource({ ...w, r: { ...w.r, samplesEnabled: true } }, ok)
-        if (not(ok)) note(finish(requestStop({ ...w1, r: { ...w1.r, samplesEnabled: false } }, false)), RecoveryFailed)
-        else if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
-        else note(finish({ ...w1, r: { ...w1.r, recoveryInFlight: false } }), Recovered)
-      }
-    }
+       else recoverCapture(useEpoch, w, ok))
+    // pc 4, the system capture answer: systemActive = true; or a note on failure
+    else if (o.ok) recoverCapture(useEpoch, { ...w, r: { ...w.r, systemActive: true } }, ok)
+    else recoverCapture(useEpoch, note(w, SysStartFailed), ok)
   }
 
   /// One segment of `restartSource(_:epoch:lastError:)`. `allowed` is the
@@ -354,25 +391,31 @@ module RecorderLifecycle {
   pure def restartSegment(useEpoch: bool, w: World, allowed: bool, ok: bool): World = {
     val o = w.chain[0]
     val current = isCurrent(useEpoch, w.r, o.epoch)
-    val retry = { ...w, env: { ...w.env, retries: w.env.retries.union(Set({ source: o.source, epoch: o.epoch })) } }
+    // `scheduleSourceRestart` after the failed attempt that the budget counted last.
+    pure def retryLater(failed: World): World = {
+      val attempt = if (o.source == Mic) failed.r.micRestarts else failed.r.sysRestarts
+      val retry = { source: o.source, epoch: o.epoch, attempt: attempt }
+      note(finish({ ...failed, env: { ...failed.env, retries: failed.env.retries.union(Set(retry)) } }), RestartRetried)
+    }
     if (o.pc == 0)
       (if (not(current)) finish(w)
        else if (o.source == Mic and w.r.micCaptureActive) finish(w)
        else if (o.source == Sys and w.r.systemActive) finish(w)
        else if (not(allowed)) note(finish(w), RestartRefused)
        else if (o.source == Mic) {
-         val w1 = startMicSource(w, ok)
+         val w1 = startMicSource({ ...w, r: { ...w.r, micRestarts: w.r.micRestarts + 1 } }, ok)
          if (ok) note(finish(w1), MicRestarted)
          else if (not(isCurrent(useEpoch, w1.r, o.epoch))) finish(w1)
-         else note(finish({ ...w1, env: retry.env }), RestartRetried)
+         else retryLater(w1)
        }
        // try await systemCapture.start()
-       else resumeAt({ ...w, env: { ...w.env, sysRunning: ok } }, 1, ok))
+       else resumeAt({ ...w, r: { ...w.r, sysRestarts: w.r.sysRestarts + 1 },
+                       env: { ...w.env, sysRunning: ok } }, 1, ok))
     else
       // the system capture answer: systemActive = true; guard isCurrent
       (if (o.ok) note(finish({ ...w, r: { ...w.r, systemActive: true } }), SysRestarted)
        else if (not(current)) finish(w)
-       else note(finish(retry), RestartRetried))
+       else retryLater(w))
   }
 
   // ---------------------------------------------------------------- state machine
@@ -381,12 +424,12 @@ module RecorderLifecycle {
     r' = {
       desiredRunning: false, lifecycleEpoch: 0, stopQueued: false, recoveryInFlight: false,
       sinksMayBeActive: false, micCaptureActive: false, systemActive: false, samplesEnabled: false,
-      listening: false, speechRunToken: 0, micRun: 0,
+      listening: false, speechRunToken: 0, micRun: 0, micRestarts: 0, sysRestarts: 0,
     },
     chain' = List(),
     env' = {
       micRunning: false, sysRunning: false, micEngine: false, sysEngine: false, engineToken: 0,
-      captureRun: 0, speechEnds: Set(), micLosses: Set(), sysLoss: false, retries: Set(),
+      captureRun: 0, speechEnds: Set(), micLosses: Set(), sysLosses: 0, retries: Set(),
     },
     abs' = { wanted: false, gaveUp: false, seen: Set() },
     quiet' = {
@@ -409,16 +452,17 @@ module RecorderLifecycle {
   def callbackWaits: bool = or {
     env.speechEnds != Set(),
     env.micLosses != Set(),
-    env.sysLoss,
+    env.sysLosses > 0,
     env.retries != Set(),
   }
 
   def anyTaskCanRun: bool = canRunSegment or (callbackWaits and chain.length() < MAX_CHAIN)
 
   /// The budget allows a restart of `s`. Before the quiet point, `roll` is
-  /// its answer; after it, the limit counts too.
+  /// its answer (ROLL_BUDGET); after it, the limit counts too.
   def budgetAllows(s: Source, roll: bool): bool =
-    if (not(quiet.on)) roll
+    if (not(ROLL_BUDGET)) (if (s == Mic) r.micRestarts else r.sysRestarts) < RESTART_LIMIT
+    else if (not(quiet.on)) roll
     else if (not(USE_BUDGET)) true
     else roll and quiet.restarts.get(s) < RESTART_LIMIT
 
@@ -502,6 +546,7 @@ module RecorderLifecycle {
       become(
         if (r.desiredRunning and r.listening and r.micCaptureActive and lostRun == r.micRun)
           enqueue(stopMicSource(w), op(OpRestart, r.lifecycleEpoch, 0, false, Mic))
+        else if (r.listening and r.micCaptureActive and lostRun != r.micRun) note(w, StaleMicLoss)
         else w),
     }
   }
@@ -511,14 +556,14 @@ module RecorderLifecycle {
     outside,
     env.sysRunning,
     r.systemActive,
-    become({ ...world, r: { ...r, systemActive: false }, env: { ...env, sysRunning: false, sysLoss: true } }),
+    become({ ...world, r: { ...r, systemActive: false }, env: { ...env, sysRunning: false, sysLosses: env.sysLosses + 1 } }),
   }
 
   /// `systemAudioStopped(_:)`.
   action onSysStopped: bool = {
-    val w = { ...world, env: { ...env, sysLoss: false } }
+    val w = { ...world, env: { ...env, sysLosses: env.sysLosses - 1 } }
     all {
-      env.sysLoss,
+      env.sysLosses > 0,
       countStep,
       chain.length() < MAX_CHAIN,
       become(
@@ -548,7 +593,7 @@ module RecorderLifecycle {
       ...quiet, on: true, broken: broken,
       stopping: chain.select(o => o.kind == OpStop).length() > 0,
       starting: chain.length() > 0 and chain[chain.length() - 1].kind == OpStart,
-      sourceLost: env.micLosses != Set() or env.sysLoss or env.retries != Set()
+      sourceLost: env.micLosses != Set() or env.sysLosses > 0 or env.retries != Set()
         or chain.select(o => o.kind == OpRestart).length() > 0,
     },
     become(world),
@@ -576,19 +621,20 @@ module RecorderLifecycle {
     // that some starts complete without a stop in between.
     nondet userActs = 1.to(10).oneOf()
     nondet hardwareActs = 1.to(10).oneOf()
+    nondet reportActs = 1.to(REPORT_ODDS).oneOf()
     nondet ended = (if (env.speechEnds == Set()) Set({ token: -1, micSide: true }) else env.speechEnds).oneOf()
     nondet lostRun = (if (env.micLosses == Set()) Set(-1) else env.micLosses).oneOf()
-    nondet retry = (if (env.retries == Set()) Set({ source: Mic, epoch: -1 }) else env.retries).oneOf()
+    nondet retry = (if (env.retries == Set()) Set({ source: Mic, epoch: -1, attempt: 0 }) else env.retries).oneOf()
     any {
       all { userActs == 1, start(withSystem) },
       all { userActs == 2, stop },
       runSegment(allowed, ok),
       all { hardwareActs == 1, engineEnds(micSide) },
       onSpeechEnd(ended),
-      all { hardwareActs == 2, micLost },
-      onMicStopped(lostRun),
-      all { hardwareActs == 3, sysLost },
-      onSysStopped,
+      all { hardwareActs > 1 and hardwareActs <= 1 + LOSS_PICKS, micLost },
+      all { reportActs == 1, onMicStopped(lostRun) },
+      all { hardwareActs > 1 + LOSS_PICKS and hardwareActs <= 1 + 2 * LOSS_PICKS, sysLost },
+      all { reportActs == 1, onSysStopped },
       onRetry(retry),
       all { quietPick == 1, goQuiet(broken) },
       tick,
@@ -602,7 +648,7 @@ module RecorderLifecycle {
     chain.length() == 0,
     env.speechEnds == Set(),
     env.micLosses == Set(),
-    not(env.sysLoss),
+    env.sysLosses == 0,
     env.retries == Set(),
   }
 
@@ -690,23 +736,36 @@ module RecorderLifecycle {
 /// The real code: every `guard isCurrent(epoch)` is there.
 module RecorderLifecycleGuarded {
   import RecorderLifecycle(
-    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 0, SETTLE_STEPS = 18).*
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 0, SETTLE_STEPS = 18).*
+}
+
+/// The instance of the replay (RecorderLifecycleTraceTests.swift): the
+/// restart budget of the real code answers, so it counts and does not roll.
+/// More sources are lost, so that runs spend the budget. Their reports wait
+/// longer, so that one also comes after a newer start.
+module RecorderLifecycleReplay {
+  import RecorderLifecycle(
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = false, RESTART_LIMIT = 3,
+    ENGINES_ANSWER = true, LOSS_PICKS = 4, REPORT_ODDS = 3, QUIET_ODDS = 0, SETTLE_STEPS = 18).*
+
+  /// A loss report of an earlier capture came while a newer one runs.
+  observation staleMicLoss: bool = saw(StaleMicLoss)
 }
 
 /// Counterexample demo: the same code without the epoch checks.
 module RecorderLifecycleUnguarded {
   import RecorderLifecycle(
-    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 0, SETTLE_STEPS = 18).*
+    USE_EPOCH = false, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 0, SETTLE_STEPS = 18).*
 }
 
 /// The instance of the liveness invariants: runs go quiet, and most of them
 /// reach the bound.
 module RecorderLifecycleLive {
   import RecorderLifecycle(
-    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 15, SETTLE_STEPS = 18).*
 
   /// A stop waited or ran at the quiet point, and completed.
   observation quietStopCompleted: bool = quiet.stopping and settleDue and not(r.desiredRunning)
@@ -723,14 +782,14 @@ module RecorderLifecycleLive {
 /// again for ever.
 module RecorderLifecycleNoBudget {
   import RecorderLifecycle(
-    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = false, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
-    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = false, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = true,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 15, SETTLE_STEPS = 18).*
 }
 
 /// Counterexample demo: an awaited call of an engine never returns. The stop
 /// behind it never runs.
 module RecorderLifecycleWedged {
   import RecorderLifecycle(
-    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = false,
-    QUIET_ODDS = 15, SETTLE_STEPS = 18).*
+    USE_EPOCH = true, MAX_CHAIN = 4, USE_BUDGET = true, ROLL_BUDGET = true, RESTART_LIMIT = 3, ENGINES_ANSWER = false,
+    LOSS_PICKS = 1, REPORT_ODDS = 1, QUIET_ODDS = 15, SETTLE_STEPS = 18).*
 }
