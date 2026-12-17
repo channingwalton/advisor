@@ -34,8 +34,8 @@ Read the document that matches the task:
   a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
   `*TraceTests.swift` in the app) replay the spec's traces on the real code.
   See *Spec-first changes* below.
-- `.agents/skills/`: copies of the official Quint skills, with links in
-  `.claude/skills/`.
+- `.agents/skills/`: copies of the official Quint skills. `.claude/skills` is
+  a link to this folder.
 - `protocol/examples.json`: one example frame for each message type in each
   direction. Both test suites load it (`sidecar/src/protocol.test.ts`,
   `App/Tests/AdvisorTests/ProtocolContractTests.swift`), so a field renamed on
@@ -96,7 +96,7 @@ red, make the spec pass, and change the code last. Follow *Work spec-first* in
 A plan or an issue for such a change names the spec, and the property that
 goes red first.
 
-Use the Quint skills in `.agents/skills/` (linked from `.claude/skills/`):
+Use the Quint skills in `.agents/skills/` (linked from `.claude/skills`):
 `quint-lang` for the syntax, the CLI and counterexample traces,
 `quint-modeling` to write or review a spec, and `quint-verification` only for a
 check that goes further than simulation. Where a skill differs from

@@ -419,7 +419,7 @@ flowchart LR
 ### Quint skills for coding agents
 
 The repository holds the official Quint skills in `.agents/skills/`. Codex
-reads that folder, and Claude Code reads the links in `.claude/skills/`.
+reads that folder, and Claude Code reads it through the link `.claude/skills`.
 
 | Skill | Use it to |
 | --- | --- |
