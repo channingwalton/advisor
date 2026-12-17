@@ -31,6 +31,13 @@ enforces observation coverage so a live seed can explore different paths.
 Each live run adds its seed, its time and its result to
 `build/quint-report/live-runs.tsv`, and the report shows the last 20.
 
+Each night, `.github/workflows/nightly.yml` does a live replay of `main` in
+GitHub Actions, on both sides. The summary of the run shows its seed and the
+command that repeats it. To start one by hand, run `gh workflow run
+nightly.yml` (with `-f seed=7` for a seed of your choice). When a run fails
+because the code and a spec disagree, add a scenario test or a unit test for
+the case: the fixed corpus does not contain it.
+
 The settings of the checks are in `settings.sh`: the miss chance, the seed
 (1, so that the result does not change from one run to the next), the number
 and length of the simulation runs of `check.sh` (`SIMULATION_SAMPLES`,

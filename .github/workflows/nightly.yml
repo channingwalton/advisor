@@ -1,0 +1,100 @@
+name: Nightly replay
+
+# Replays new random traces of the Quint specs on the code. CI uses the fixed
+# seed, so it replays the same traces on each push. This run takes a new seed
+# each night, as `mise run quint-live-test` does on a Mac. See
+# quint/README.md, "Run the checks".
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The seed of a run to repeat (empty for a new seed)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  traces:
+    name: Quint traces
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+      - uses: ./.github/actions/quint
+      - name: Choose the seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          seed=${INPUT_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d '[:space:]')}
+          [[ $seed =~ ^[0-9]+$ ]] || { echo "The seed must be a number: $seed"; exit 1; }
+          echo "SEED=$seed" >> "$GITHUB_ENV"
+          {
+            echo "Seed: $seed"
+            echo
+            echo "To repeat this run on a Mac, check out \`$GITHUB_SHA\` and run:"
+            echo
+            echo "    QUINT_SEED=$seed mise run quint-live-test"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # A new seed can miss a rare observation by chance. That is no fault, so
+      # the coverage check is off, as in quint/live-replay.sh. A broken
+      # invariant still fails the run.
+      - name: Write the traces
+        env:
+          CHECK_REPLAY_COVERAGE: "0"
+          # A seed can need more traces than the fixed one, up to MAX_TRACES.
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: bash quint/generate-traces.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quint-traces
+          path: |
+            App/Tests/Traces
+            sidecar/test/traces
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  app:
+    name: App (Swift)
+    needs: traces
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: App
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: quint-traces
+      - name: Replay
+        run: bash ../quint/verify-replay.sh Tests/Traces/manifest.txt sh xcode.sh swift test -Xswiftc -warnings-as-errors --filter TraceTests
+
+  sidecar:
+    name: Sidecar (Node)
+    needs: traces
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sidecar
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: quint-traces
+      - name: Install
+        run: npm ci --include=dev
+      - name: Build
+        run: npm run build
+      - name: Replay
+        run: bash ../quint/verify-replay.sh test/traces/manifest.txt node --test dist/*.trace.test.js
