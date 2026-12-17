@@ -14,7 +14,7 @@ runs:
   using: composite
   steps:
     # Quint downloads its Rust evaluator to ~/.quint on its first run.
-    - uses: actions/cache@v4
+    - uses: actions/cache@v6
       with:
         path: ~/.quint
         key: quint-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quint-version }}

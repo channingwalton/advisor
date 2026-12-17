@@ -17,10 +17,10 @@ jobs:
       run:
         working-directory: App
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Quint runs on Node. The replay tests in `swift test` then read traces
       # that agree with the specs of this commit.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
       - uses: ./.github/actions/quint-traces
@@ -40,8 +40,8 @@ jobs:
       run:
         working-directory: sidecar
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # The Node the app bundles (package.sh checks it against this file).
           node-version-file: .tool-versions
