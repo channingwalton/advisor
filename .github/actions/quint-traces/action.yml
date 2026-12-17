@@ -24,4 +24,8 @@ runs:
     - name: Write the traces
       shell: bash
       working-directory: ${{ github.workspace }}
+      env:
+        # Node limits its heap to about 2 GB on the macOS runner, and Quint
+        # needs more to write the traces of SidecarSupervisor.
+        NODE_OPTIONS: --max-old-space-size=4096
       run: bash quint/generate-traces.sh
