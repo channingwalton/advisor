@@ -1,0 +1,20 @@
+name: Quint
+description: >
+  Install Quint (quint/README.md). Run it after actions/setup-node.
+inputs:
+  quint-version:
+    description: >
+      The Quint that checks the specs and writes the traces. Keep it exact, as
+      every pin: another version may write other traces from the same seed.
+    default: "0.35.0"
+runs:
+  using: composite
+  steps:
+    # Quint downloads its Rust evaluator to ~/.quint on its first run.
+    - uses: actions/cache@v6
+      with:
+        path: ~/.quint
+        key: quint-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quint-version }}
+    - name: Install Quint
+      shell: bash
+      run: npm install -g "@informalsystems/quint@${{ inputs.quint-version }}"

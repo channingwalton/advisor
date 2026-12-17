@@ -12,7 +12,7 @@ Tools: Quint 0.35.0 (`quint`), `jq` for the traces, and Node.js for the
 report. Install Quint with `npm install -g @informalsystems/quint@0.35.0`; its
 first run downloads its Rust evaluator to `~/.quint`. Run the scripts with
 bash. CI pins this version of Quint in
-`.github/actions/quint-traces/action.yml`; another version may write other
+`.github/actions/quint/action.yml`; another version may write other
 traces from the same seed.
 
 | Command | What it does |
@@ -63,9 +63,10 @@ can reach is declared in the module of that instance, for example
 `queueOverflowed` in `AutoPipelineLocked`. A counterexample instance names the
 invariants that it must break, and its run checks only those.
 
-CI (`.github/workflows/ci.yml`) installs the same Quint. Each job writes the
-traces before its tests, so the replay tests always read traces that agree
-with the specs of the commit. The sidecar job also runs `check.sh`.
+CI (`.github/workflows/ci.yml`) installs the same Quint. The `traces` job
+writes the traces once, on Linux, and the app and sidecar jobs download them
+before their tests. So the replay tests always read traces that agree with the
+specs of the commit. The sidecar job also runs `check.sh`.
 
 ## How the replay works
 

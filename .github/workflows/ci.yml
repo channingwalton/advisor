@@ -10,20 +10,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Git ignores the replay traces, so this job writes them from the specs of
+  # this commit, and the replay tests of the other two jobs read them. It runs
+  # on Linux: a macOS runner is often hard to get, and has less memory. When
+  # one of the other jobs runs again, it downloads the same traces.
+  traces:
+    name: Quint traces
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+      - uses: ./.github/actions/quint
+      - name: Write the traces
+        run: bash quint/generate-traces.sh
+      # The artifact keeps the paths from the repository root. GitHub can
+      # repeat a run for 30 days.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quint-traces
+          path: |
+            App/Tests/Traces
+            sidecar/test/traces
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   app:
     name: App (Swift)
+    needs: traces
     runs-on: macos-26
     defaults:
       run:
         working-directory: App
     steps:
       - uses: actions/checkout@v7
-      # Quint runs on Node. The replay tests in `swift test` then read traces
-      # that agree with the specs of this commit.
-      - uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v8
         with:
-          node-version-file: .tool-versions
-      - uses: ./.github/actions/quint-traces
+          name: quint-traces
       # Every swift step runs under the Xcode .xcode-version pins (xcode.sh),
       # as locally, not the image's default.
       - name: Swift version
@@ -35,6 +60,7 @@ jobs:
 
   sidecar:
     name: Sidecar (Node)
+    needs: traces
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -47,9 +73,10 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
           cache-dependency-path: sidecar/package-lock.json
-      # The replay tests in `npm test` then read traces that agree with the
-      # specs of this commit.
-      - uses: ./.github/actions/quint-traces
+      - uses: ./.github/actions/quint
+      - uses: actions/download-artifact@v8
+        with:
+          name: quint-traces
       - name: Quint checks
         run: bash ../quint/check.sh
       - name: Install
