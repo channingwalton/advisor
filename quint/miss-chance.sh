@@ -19,11 +19,16 @@ awk -v samples="$1" -v traces="$2" -v limit="$MISS_CHANCE" '
     z2 = 1.96 * 1.96
     return (p + z2 / (2 * samples) - sqrt(z2) * sqrt(p * (1 - p) / samples + z2 / (4 * samples * samples))) / (1 + z2 / samples)
   }
-  function chance(n,   i, s) {
+  # exp(-746) and below is 0 in a double, and gawk (on the CI runner) warns
+  # about each one, so a term below exp(-700) is left out of the sum.
+  function chance(n,   i, s, x) {
     s = 0
     for (i = 1; i <= m; i++) {
       if (rate[i] <= 0) return 1
-      if (rate[i] < 1) s += exp(n * log(1 - rate[i]))
+      if (rate[i] < 1) {
+        x = n * log(1 - rate[i])
+        if (x > -700) s += exp(x)
+      }
     }
     return s < 1 ? s : 1
   }
