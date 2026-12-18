@@ -129,6 +129,10 @@
  * - USE_FAIL_RESEARCHING = false removes `failResearchingCards` from
  *   `handleTermination` and from the replacement in `sendSessionStart`. A
  *   card of a crashed or replaced sidecar then researches for ever (#49).
+ * - USE_PROCESS_CHECK = false removes `process != nil` from the output
+ *   handler. A crash leaves the generation as it is until the restart, so
+ *   output that comes after the termination handler still passes the
+ *   generation check, and opens a card that researches for ever.
  * - SIDECAR_ANSWERS = false: after the quiet point the running sidecar
  *   sends no card, and its request never settles.
  *
@@ -171,6 +175,8 @@ module SidecarSupervisor {
   /// `failResearchingCards` in `handleTermination` and in the replacement of
   /// `sendSessionStart`.
   const USE_FAIL_RESEARCHING: bool
+  /// The output handler drops output when no process is there.
+  const USE_PROCESS_CHECK: bool
   /// The assumption: a running sidecar answers each request that it got, and
   /// ends each card that it runs.
   const SIDECAR_ANSWERS: bool
@@ -212,6 +218,9 @@ module SidecarSupervisor {
   type Environment = {
     // The generations of the sidecar processes that run.
     alive: Set[int],
+    // The processes that started. Output that the app read before a process
+    // ended can reach the main queue after its termination handler.
+    launched: Set[int],
     // The processes whose stdin `discardProcess` closed.
     stdinClosed: Set[int],
     // The processes that ignore the close of their stdin.
@@ -240,7 +249,7 @@ module SidecarSupervisor {
   /// Things that happened, for the observations.
   type Note =
     | Launched | SpawnFailed | Crashed | Restarted | Exhausted | Resumed | HealthyReset
-    | StaleCallback | StaleFrame | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
+    | StaleCallback | StaleFrame | LateFrame | AuthReplaced | CardShown | LostFailed | NotSentFailed | GaveUp
     | CardRefused | AutoAccepted | AutoRefused | SessionEnded | Stopped
     // The session end reached a running sidecar.
     | SessionEndSent
@@ -342,7 +351,7 @@ module SidecarSupervisor {
     if (ok)
       { ...w1,
         m: { ...w1.m, generation: gen, process: Some(gen), downAfterFailure: false, spawnedAuth: w1.e.auth },
-        e: { ...w1.e, alive: w1.e.alive.union(Set(gen)) },
+        e: { ...w1.e, alive: w1.e.alive.union(Set(gen)), launched: w1.e.launched.union(Set(gen)) },
         a: { ...w1.a, knowsSession: false } }
     else
       note({ ...w1,
@@ -484,6 +493,10 @@ module SidecarSupervisor {
     not(x.e.ignoresClose.contains(g)),
   }
 
+  /// The output handler drops a frame: the current sidecar crashed, and no
+  /// other one runs yet.
+  pure def droppedAfterCrash(x: World): bool = USE_PROCESS_CHECK and x.m.process == None
+
   /// A frame of the sidecar of `r.gen` can come. The output handler drops a
   /// frame of an old generation. After the quiet point, only the current
   /// sidecar sends, while it runs, and only if SIDECAR_ANSWERS.
@@ -537,7 +550,7 @@ module SidecarSupervisor {
   action init = all {
     m' = INITIAL_MANAGER,
     e' = {
-      alive: Set(), stdinClosed: Set(), ignoresClose: Set(),
+      alive: Set(), launched: Set(), stdinClosed: Set(), ignoresClose: Set(),
       terminations: Set(), spawnFailures: Set(), backoffs: Set(), exitTimers: Set(), writeFailures: Set(),
       auth: 0, sidecarRequests: Set(), sidecarCards: Set(),
     },
@@ -578,7 +591,8 @@ module SidecarSupervisor {
 
   /// Take the next state. A step after the quiet point counts. `cause` is
   /// the reason that the action has to reset the restart budget, and
-  /// `stale` says that the action is a callback of an old generation.
+  /// `stale` says that the action is a callback of an old generation, or
+  /// a frame of a sidecar that crashed.
   action settle(w: World, cause: ResetCause, stale: bool): bool = {
     val reset = w.m.restartAttempts < m.restartAttempts
     all {
@@ -728,6 +742,7 @@ module SidecarSupervisor {
       canCardFrame(world, r),
       settle(
         if (not(current(world, r.gen))) note(w, StaleFrame)
+        else if (droppedAfterCrash(world)) note(w, LateFrame)
         else if (m.awaitedCards.indices().exists(i => m.awaitedCards[i] == r.id))
           note({ ...w,
             m: { ...m,
@@ -739,19 +754,20 @@ module SidecarSupervisor {
               cardsShown: a.cardsShown.set(r.id, a.cardsShown.get(r.id) + 1),
               cardGen: a.cardGen.put(r.id, r.gen) } }, CardShown)
         else note(sendFrame(w), CardRefused),
-        NoReason, r.gen != m.generation),
+        NoReason, r.gen != m.generation or m.process == None),
     }
   }
 
   /// A `card` frame with no request: an automatic card from the current
-  /// sidecar. An accepted one researches.
+  /// sidecar, also just after its crash. An accepted one researches.
   action autoCardFrame: bool = {
     val card = { gen: m.generation, id: a.nextAuto }
     all {
       not(a.quiet),
-      m.process != None,
-      become(
-        if (m.acceptsAutomaticCards)
+      e.launched.contains(m.generation),
+      settle(
+        if (droppedAfterCrash(world)) note(world, LateFrame)
+        else if (m.acceptsAutomaticCards)
           note({ ...world,
             m: { ...m, researching: m.researching.union(Set(card.id)) },
             e: { ...e, sidecarCards: e.sidecarCards.union(Set(card)) },
@@ -760,7 +776,8 @@ module SidecarSupervisor {
               cardGen: a.cardGen.put(card.id, card.gen),
               nextAuto: a.nextAuto + 1 } },
             AutoAccepted)
-        else note(sendFrame(world), AutoRefused)),
+        else note(sendFrame(world), AutoRefused),
+        NoReason, m.process == None),
     }
   }
 
@@ -772,10 +789,11 @@ module SidecarSupervisor {
       canCardEnd(world, r),
       settle(
         if (not(current(world, r.gen))) note(w, StaleFrame)
+        else if (droppedAfterCrash(world)) note(w, LateFrame)
         else if (m.researching.contains(r.id))
           note({ ...w, m: { ...m, researching: m.researching.exclude(Set(r.id)) } }, CardEnded)
         else w,
-        NoReason, r.gen != m.generation),
+        NoReason, r.gen != m.generation or m.process == None),
     }
   }
 
@@ -1043,7 +1061,8 @@ module SidecarSupervisor {
   /// `#sidecar-auth-generation`: a callback of an old generation (a
   /// termination handler, a spawn-failure task, a backoff timer, a
   /// write-failure task, a frame, an exit timer) changes nothing in the
-  /// manager.
+  /// manager, and neither does a frame that comes after the crash of its
+  /// sidecar.
   invariant staleCallbackChangesNothing: bool = a.staleCall implies m == a.before
 
   /// No sidecar starts while the app wants none: none before the launch,
@@ -1106,6 +1125,8 @@ module SidecarSupervisor {
   observation staleCallback: bool = saw(StaleCallback)
   /// A frame of an old sidecar came, and the app dropped it.
   observation staleFrame: bool = saw(StaleFrame)
+  /// A frame came after the crash of its sidecar, and the app dropped it.
+  observation lateFrame: bool = saw(LateFrame)
   observation authReplaced: bool = saw(AuthReplaced)
   observation cardShown: bool = saw(CardShown)
   observation lostFailed: bool = saw(LostFailed)
@@ -1158,7 +1179,8 @@ module SidecarSupervisorSmall {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).*
 }
 
@@ -1169,7 +1191,8 @@ module SidecarSupervisorLive {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 
   /// A request that waited at the quiet point got its card from the running sidecar.
@@ -1202,7 +1225,8 @@ module SidecarSupervisorNoFailOnExit {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = false, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1212,7 +1236,8 @@ module SidecarSupervisorNoFailOnDiscard {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = false, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1222,7 +1247,8 @@ module SidecarSupervisorNoFailUnsent {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = false,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1232,7 +1258,8 @@ module SidecarSupervisorNoSpawnRetry {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = false, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1242,7 +1269,8 @@ module SidecarSupervisorNoBackoff {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = false, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1253,7 +1281,8 @@ module SidecarSupervisorNoBudget {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = false,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1265,7 +1294,8 @@ module SidecarSupervisorNoGeneration {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = false, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = false, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).*
 }
 
@@ -1276,7 +1306,8 @@ module SidecarSupervisorNoExitBackstop {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = false, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = false, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1287,7 +1318,20 @@ module SidecarSupervisorNoFailResearching {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = false, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = false,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
+    QUIET_ODDS = 2, SETTLE_STEPS = 5).*
+}
+
+/// Counterexample demo: the output handler checks only the generation. A card
+/// that comes after the crash of its sidecar researches for ever.
+module SidecarSupervisorNoProcessCheck {
+  import SidecarSupervisor(
+    MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
+    USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
+    USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = false, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }
 
@@ -1298,6 +1342,7 @@ module SidecarSupervisorSilent {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = false,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = false,
     QUIET_ODDS = 2, SETTLE_STEPS = 5).*
 }

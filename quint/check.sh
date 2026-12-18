@@ -100,6 +100,7 @@ COUNTEREXAMPLES=(
   SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:staleCallbackChangesNothing,noSpawnAfterAStop
   SidecarSupervisor.qnt:SidecarSupervisorNoExitBackstop:discardedLeaveInTime
   SidecarSupervisor.qnt:SidecarSupervisorNoFailResearching:noCardOnAGoneSidecar,cardsSettleInTime
+  SidecarSupervisor.qnt:SidecarSupervisorNoProcessCheck:noCardOnAGoneSidecar,cardsSettleInTime,staleCallbackChangesNothing
   RecordingClose.qnt:RecordingCloseUncancelled:endOnlyOwnNote,endedOnce
   RecordingClose.qnt:RecordingCloseNoGeneration:storeHoldsCurrentLines,notesHoldOwnLines
   RecordingClose.qnt:RecordingCloseUnreleased:noSilentLoss
@@ -192,7 +193,7 @@ COUNTEREXAMPLES=(
   RecordingClose.qnt:RecordingCloseUnshared:keptNoteIsEnded
   SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:noLostChange
   SessionWriter.qnt:SessionWriterUnchecked:diskHasIntent
-  SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:managerConsistent
+  SidecarSupervisor.qnt:SidecarSupervisorNoProcessCheck:managerConsistent
   SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:noWaitWithoutSidecar
   SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:awaitedAreWaiting
   SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:liveSidecarUsesItsAuth
@@ -206,7 +207,7 @@ COUNTEREXAMPLES=(
   SessionFlow.qnt:SessionFlowNoReplyLock:noAnswerLost
   SessionFlow.qnt:SessionFlowQuickFollowUp:noAnswerLost
   SessionFlow.qnt:SessionFlowQuickFollowUp:closeStopsCards
-  SessionFlow.qnt:SessionFlowLateFrame:nothingWaitsForEver
+  SessionFlow.qnt:SessionFlowNoProcessCheck:nothingWaitsForEver
 )
 
 fail() {

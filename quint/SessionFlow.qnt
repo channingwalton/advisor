@@ -49,18 +49,18 @@
  * - USE_LOCAL_CANCEL = false: a stream frame changes a card that the close
  *   cancelled (the code before 2026-12-08).
  * - USE_REPLY_LOCK = false: a card takes a follow-up while it answers one.
+ * - USE_PROCESS_CHECK = false: a frame that the app read from the pipe reaches
+ *   the main queue after the termination handler. Until the restart, its
+ *   generation is still the current one, so a stream frame makes a failed card
+ *   research again, and nothing ends it.
  *
- * Two constants are assumptions about time, which the code does not enforce.
- * An instance without one shows what goes wrong:
+ * One constant is an assumption about time, which the code does not enforce.
+ * An instance without it shows what goes wrong:
  * - SKIP_SETTLES_FIRST = false: the user skips a card whose answer is already
  *   on its way, and sends a follow-up before the `cancelled` frame of the skip
  *   comes back. That frame then ends the follow-up in the app, but not in the
  *   sidecar. A second follow-up runs beside the first, and the later answer
  *   replaces the earlier one.
- * - CRASH_ENDS_FRAMES = false: a frame that the app read from the pipe reaches
- *   the main queue after the termination handler. Until the restart, its
- *   generation is still the current one, so a stream frame makes a failed card
- *   research again, and nothing ends it.
  *
  * Left out: the audio and the transcript, the automatic cards
  * (AutoPipeline.qnt), the summary, the right-click actions (they run as an
@@ -89,11 +89,11 @@ module SessionFlow {
   const USE_LOCAL_CANCEL: bool
   /// The reply field is hidden while a card answers a follow-up.
   const USE_REPLY_LOCK: bool
+  /// The app drops a frame that comes after the crash of its sidecar.
+  const USE_PROCESS_CHECK: bool
   /// The assumption: the `cancelled` frame of a Skip comes before the user
   /// sends a follow-up in the same card.
   const SKIP_SETTLES_FIRST: bool
-  /// The assumption: no frame of a process comes after its termination handler.
-  const CRASH_ENDS_FRAMES: bool
 
   type CardState = Researching | ADone | AFailed | ACancelled
 
@@ -165,7 +165,7 @@ module SessionFlow {
   }
 
   type Event =
-    | FollowUpAnswered | FollowUpCutOff | RefusedCard | QuerySkipped | LateCancel | OverCap
+    | FollowUpAnswered | FollowUpCutOff | RefusedCard | QuerySkipped | LateFrame | LateCancel | OverCap
     | AnsweredWhileStopped | ResumeRestarted | StreamAfterClose | AskedBeforeListen
 
   var app: App
@@ -488,8 +488,9 @@ module SessionFlow {
     },
     side' = side,
     toSidecar' = List(),
-    // The frames that the app did not read are lost.
-    toApp' = if (CRASH_ENDS_FRAMES) List() else toApp,
+    // A frame that the app read before the crash can still come, until the
+    // restart changes the generation.
+    toApp' = toApp,
     model' = if (USE_FAIL_AWAITED) { ...model, home: homes(model.home, app.awaited) } else model,
     seen' = if (researching.exists(id => app.cards.get(id).replying)) seen.union(Set(FollowUpCutOff)) else seen,
   }
@@ -632,7 +633,12 @@ module SessionFlow {
 
   action appReceives: bool = all {
     canAppReceive,
-    if (toApp[0].open) receiveCard(toApp[0]) else receiveUpdate(toApp[0]),
+    if (USE_PROCESS_CHECK and not(app.up)) all {
+      app' = app,
+      toSidecar' = toSidecar,
+      model' = model,
+      seen' = seen.union(Set(LateFrame)),
+    } else if (toApp[0].open) receiveCard(toApp[0]) else receiveUpdate(toApp[0]),
     side' = side,
     toApp' = toApp.slice(1, toApp.length()),
   }
@@ -715,6 +721,8 @@ module SessionFlow {
   observation querySkipped: bool = seen.contains(QuerySkipped)
   /// A cancel found no run: the answer was on its way.
   observation lateCancel: bool = seen.contains(LateCancel)
+  /// A frame came after the crash of its sidecar, and the app dropped it.
+  observation lateFrame: bool = seen.contains(LateFrame)
   observation overCap: bool = seen.contains(OverCap)
   observation answeredWhileStopped: bool = seen.contains(AnsweredWhileStopped)
   observation resumeRestarted: bool = seen.contains(ResumeRestarted)
@@ -732,7 +740,7 @@ module SessionFlowSmall {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a hung agent never ends its run. Its card researches for ever.
@@ -741,7 +749,7 @@ module SessionFlowNoTimeout {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = false, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a card whose request the close gave up shows in
@@ -751,7 +759,7 @@ module SessionFlowNoRequestCheck {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = false, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a crash drops a question that waits for its card, and
@@ -761,7 +769,7 @@ module SessionFlowNoFailAwaited {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = false,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a crash leaves the cards of the process as they
@@ -771,7 +779,7 @@ module SessionFlowNoFailResearching {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = false, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a restarted sidecar does not know the session, so
@@ -781,7 +789,7 @@ module SessionFlowNoSessionReplay {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = false, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a stream frame on its way at the close shows the
@@ -791,7 +799,7 @@ module SessionFlowNoLocalCancel {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = false,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo: a second follow-up starts while the first runs, and
@@ -801,7 +809,7 @@ module SessionFlowNoReplyLock {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = false, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = false, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
 }
 
 /// Counterexample demo of an assumption: a follow-up overtakes the `cancelled`
@@ -811,15 +819,15 @@ module SessionFlowQuickFollowUp {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = false, CRASH_ENDS_FRAMES = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = false).*
 }
 
-/// Counterexample demo of an assumption: a frame comes after the termination
-/// handler of its process.
-module SessionFlowLateFrame {
+/// Counterexample demo: a stream frame that comes after the crash of its
+/// sidecar makes a failed card research again.
+module SessionFlowNoProcessCheck {
   import SessionFlow(
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = false).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = false, SKIP_SETTLES_FIRST = true).*
 }

@@ -350,7 +350,10 @@ final class SidecarManager {
             let data = handle.availableData
             guard !data.isEmpty else { return }
             tasks.report {
-                guard let self, self.generation == generation else { return }
+                // A crash leaves the generation as it is until the next spawn,
+                // and this output can come after the termination handler. A
+                // card that it opened or updated would research for ever.
+                guard let self, self.generation == generation, self.process != nil else { return }
                 self.consume(data)
             }
         }

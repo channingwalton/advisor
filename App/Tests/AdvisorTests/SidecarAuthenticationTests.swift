@@ -383,6 +383,41 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     #expect(start?["context"] as? String == "the context")
 }
 
+/// Output that the app read before a crash can reach the main actor after the
+/// termination handler. It must not open a card, or make a failed card
+/// research again: no sidecar would ever end it (SidecarSupervisor.qnt,
+/// USE_PROCESS_CHECK).
+@MainActor
+@Test func req_sidecar_crash_outputThatComesAfterTheCrashIsDropped() async throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.restartDelay = 600 // no restart in this test
+    h.manager.start()
+    h.manager.sendSessionStart("s1")
+    h.store.cards = [Card(id: "c1", created: Date(), kind: "answer", title: "t", body: "…", state: "streaming")]
+    let child = h.children[0]
+    let output = try #require((child.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler)
+    func send(_ frames: String) throws {
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data(frames.utf8))
+        output(pipe.fileHandleForReading)
+    }
+    // The handler works before the crash.
+    try send("{\"type\":\"card\",\"id\":\"c2\",\"kind\":\"answer\"}\n")
+    #expect(await waitFor(seconds: 5) { h.store.cards.count == 2 })
+
+    child.terminate()
+    #expect(await waitFor(seconds: 5) { h.store.status.contains("restarting") })
+    try send("""
+        {"type":"card_update","id":"c1","body":"more","state":"streaming"}
+        {"type":"card","id":"c3","kind":"answer"}
+
+        """)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(h.store.cards.count == 2)
+    #expect(h.store.cards.allSatisfy { $0.state == "failed" })
+}
+
 /// A frame still in the write queue at a crash is written to the dead sidecar
 /// and fails. That failure must not replace the restart status (issue #150).
 @MainActor

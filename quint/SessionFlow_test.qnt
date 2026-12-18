@@ -7,7 +7,7 @@ module SessionFlow_test {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = true, CRASH_ENDS_FRAMES = true).* from "./SessionFlow"
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).* from "./SessionFlow"
 
   def card(id: int): Card = app.cards.get(id)
 
@@ -83,6 +83,15 @@ module SessionFlow_test {
       .then(restart)
       .expect(toSidecar == [SessionStart(1)])
 
+  /// A stream frame that the app read before the crash comes after it.
+  run aFrameAfterTheCrashIsDroppedTest =
+    init
+      .then(listen).then(ask).then(sidecarReceives).then(sidecarReceives).then(appReceives)
+      .then(stream(runOf(1)))
+      .then(crash).then(seeCrash)
+      .then(appReceives)
+      .expect(card(1).state == AFailed and toApp == List() and rulesHold)
+
   /// "Stop and Close" while a question waits: its card comes late, in the next
   /// window, which refuses it and cancels it.
   run aLateCardIsRefusedInTheNextWindowTest =
@@ -129,7 +138,7 @@ module SessionFlowQuickFollowUp_test {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, SKIP_SETTLES_FIRST = false, CRASH_ENDS_FRAMES = true).* from "./SessionFlow"
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = false).* from "./SessionFlow"
 
   run aLateCancelledFrameEndsAFollowUpTest =
     init

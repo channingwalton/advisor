@@ -7,7 +7,8 @@ module SidecarSupervisor_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run budgetAssumptionTest = assert(MAX_RESTARTS > 0)
@@ -479,6 +480,18 @@ module SidecarSupervisor_test {
       .then(sendSessionStart(true))
       .expect(and { m.researching == Set(), researchFailedAtReplacement, m.process == Some(3) })
 
+  /// Output that the app read before the crash comes after the termination
+  /// handler: an automatic card, and the card of a request that failed.
+  run aFrameAfterTheCrashIsDroppedTest =
+    init
+      .then(start(true))
+      .then(sendSessionStart(true))
+      .then(sendQuery)
+      .then(crash(1, false))
+      .then(autoCardFrame)
+      .then(cardFrame({ gen: 1, id: 0 }))
+      .expect(lateFrame and not(autoAccepted) and m.researching == Set() and a.status.get(0) == FailedCard)
+
   /// A card ends with its terminal frame. After Stop and Close, its frame
   /// changes nothing.
   run aCardEndsWithItsTerminalFrameTest =
@@ -517,7 +530,8 @@ module SidecarSupervisorNoFailOnExit_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = false, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aRequestOfACrashedSidecarNeverSettlesTest =
@@ -541,7 +555,8 @@ module SidecarSupervisorNoFailOnDiscard_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = false, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   /// Listen after an authentication change: the new sidecar never got the
@@ -584,7 +599,8 @@ module SidecarSupervisorNoFailUnsent_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = false,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aQueryWhileDownIsLostTest =
@@ -607,7 +623,8 @@ module SidecarSupervisorNoSpawnRetry_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = false, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aFailedSpawnIsNotRetriedTest =
@@ -627,7 +644,8 @@ module SidecarSupervisorNoBackoff_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = false, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aCrashIsNotRestartedTest =
@@ -648,7 +666,8 @@ module SidecarSupervisorNoBudget_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = false,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aBrokenSpawnIsRestartedWithNoEndTest =
@@ -668,7 +687,8 @@ module SidecarSupervisorSilent_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = false,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = false,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aSilentSidecarHoldsTheRequestTest =
@@ -688,7 +708,8 @@ module SidecarSupervisorNoGeneration_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = false, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = false, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   action crash(g: int, healthy: bool): bool = processExits(g).then(onTermination(g, healthy))
@@ -727,7 +748,8 @@ module SidecarSupervisorNoExitBackstop_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = false, USE_FAIL_RESEARCHING = true, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = false, USE_FAIL_RESEARCHING = true,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aSidecarThatIgnoresTheCloseRunsForEverTest =
@@ -749,7 +771,8 @@ module SidecarSupervisorNoFailResearching_test {
     MAX_RESTARTS = 2, MAX_REQUEST = 4, MAX_GENERATION = 12,
     USE_FAIL_ON_EXIT = true, USE_FAIL_ON_DISCARD = true, USE_FAIL_UNSENT = true,
     USE_SPAWN_RETRY = true, USE_BACKOFF = true, USE_BUDGET = true,
-    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = false, SIDECAR_ANSWERS = true,
+    USE_GENERATION = true, USE_EXIT_BACKSTOP = true, USE_FAIL_RESEARCHING = false,
+    USE_PROCESS_CHECK = true, SIDECAR_ANSWERS = true,
     QUIET_ODDS = 0, SETTLE_STEPS = 5).* from "./SidecarSupervisor"
 
   run aCardOfACrashedSidecarResearchesForEverTest =

@@ -318,6 +318,7 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `SidecarSupervisorNoGeneration` | The generation checks of the callbacks (termination, spawn failure, backoff, write failure, frames) | The termination handler of a replaced sidecar clears the new one, and a backoff timer from before a stop starts a sidecar after it |
 | `SidecarSupervisorNoExitBackstop` | The exit timer of `discardProcess` | A discarded sidecar that ignores the close of its stdin runs for ever |
 | `SidecarSupervisorNoFailResearching` | `failResearchingCards` at a crash and at a replacement (#49) | A card of a crashed or replaced sidecar researches for ever |
+| `SidecarSupervisorNoProcessCheck` | `process != nil` in the output handler | A card that comes just after the crash of its sidecar researches for ever |
 | `RecordingCloseUncancelled` | The end task's `Task.isCancelled` check | A stop that completes after the close's deadline ends the next session's note (#140) |
 | `RecordingCloseNoGeneration` | The generation check of the store write | A late final of the old session reaches the next session's note |
 | `RecordingCloseUnreleased` | The reset of `fileURL` and `started` in `releaseNote` | A write after the close puts the cleared store over the saved note |
@@ -373,7 +374,7 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `SessionFlowNoLocalCancel` | `cancelledLocally` in `Card.apply` | A stream frame on its way at the close shows a card as researching again |
 | `SessionFlowNoReplyLock` | The hidden reply field while a card answers a follow-up | Two follow-ups run on one card, and the later answer replaces the earlier one |
 | `SessionFlowQuickFollowUp` | The assumption that the `cancelled` frame of a skip comes before the user sends a follow-up in that card | The frame ends the follow-up in the app but not in the sidecar, and a second follow-up can replace its answer |
-| `SessionFlowLateFrame` | The assumption that no frame of a process comes after its termination handler | A stream frame makes a failed card research again, for ever |
+| `SessionFlowNoProcessCheck` | `process != nil` in the output handler | A stream frame that comes just after a crash makes a failed card research again, for ever |
 | `RestartBudgetNoLimit` | The limit of `take` | A source that fails at once starts again without end |
 | `RestartBudgetCountsRefusals` | The rule that a refusal uses no attempt | Calls that come often keep the window full |
 | `WriteDebounceNoMaximum` | The maximum wait | Changes that keep coming put the write off without end |
