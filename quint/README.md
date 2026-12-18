@@ -512,6 +512,8 @@ Claude part of it; no SDK test checks the Codex part.
    liveness invariant and a `<Spec>Live` instance (see *Bounded liveness*).
 4. Add the instances to `check.sh`, with the invariants that each
    counterexample instance must break, and a row to the table in *The specs*.
+   Give each invariant its own entry: an entry that names several passes when
+   the run breaks any one of them.
 5. To replay the spec, add a `generate` line for its instance to
    `generate-traces.sh`, with a folder that starts with `app/` or `sidecar/`,
    and write a `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the

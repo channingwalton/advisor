@@ -26,6 +26,11 @@ module WriteDebounce {
   const MAXIMUM: int
   /// The largest step of the clock between two calls.
   const MAX_TICK: int
+  /// The wait ends at MAXIMUM after the first change. False is a plain
+  /// debounce, which each change starts again.
+  const CAPS_WAIT: bool
+  /// `written()` clears `firstChange`.
+  const WRITE_CLEARS: bool
 
   /// Swift's `Optional<Instant>`.
   type OptInt = None | Some(int)
@@ -103,13 +108,13 @@ module WriteDebounce {
     firstChange' = applyDelay(firstChange, now),
     now' = now,
     changes' = changes.append(now),
-    lastDelay' = delayFor(firstChange, now, MAXIMUM, QUIET),
+    lastDelay' = if (CAPS_WAIT) delayFor(firstChange, now, MAXIMUM, QUIET) else QUIET,
     writes' = writes,
   }
 
   /// `written()`.
   action written: bool = all {
-    firstChange' = applyWritten,
+    firstChange' = if (WRITE_CLEARS) applyWritten else firstChange,
     now' = now,
     changes' = List(),
     lastDelay' = lastDelay,
@@ -168,5 +173,18 @@ module WriteDebounce {
 
 /// The instance that `quint run` uses: the Swift defaults (2 s and 10 s).
 module WriteDebounceSmall {
-  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3).*
+  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3, CAPS_WAIT = true, WRITE_CLEARS = true).*
+}
+
+/// A counterexample instance: changes that keep coming put the write off
+/// without end. `quint run` must find a violation of `writeByDeadline`.
+module WriteDebounceNoMaximum {
+  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3, CAPS_WAIT = false, WRITE_CLEARS = true).*
+}
+
+/// A counterexample instance: the maximum counts from a change that is
+/// already written. `quint run` must find a violation of
+/// `firstChangeIsOldestPending` and of `delayAgrees`.
+module WriteDebounceNoClear {
+  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3, CAPS_WAIT = true, WRITE_CLEARS = false).*
 }

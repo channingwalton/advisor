@@ -109,6 +109,9 @@
  * - USE_CANCEL_STANDS = false: the app applies a `pending` or `streaming`
  *   frame to a card that it cancelled (the code before 2026-12-08). A frame in
  *   flight at Stop and Close then shows the card as streaming again.
+ * - USE_INTERVAL = false: the throttle sends a frame for each event at once.
+ * - USE_TRAILING = false: the throttle sets no trailing timer. The text of an
+ *   event within the interval then waits for the next event.
  *
  * Measurement of the bound (CardFramesLive): in 60,000 runs of 60 steps
  * (seeds 1, 7 and 11), the longest settle after the quiet point took
@@ -146,6 +149,10 @@ module CardFrames {
   /// `Card.apply` keeps a card that the app cancelled from a `pending` or
   /// `streaming` frame, until a terminal frame.
   const USE_CANCEL_STANDS: bool
+  /// The throttle waits INTERVAL between two frames.
+  const USE_INTERVAL: bool
+  /// The throttle sets a trailing timer for an event within the interval.
+  const USE_TRAILING: bool
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
   /// The bound of the liveness invariants: the steps after the quiet point,
@@ -406,7 +413,7 @@ module CardFrames {
     val r0 = runs.get(id)
     val r = { ...r0, text: if (text) r0.text + 1 else r0.text, activity: not(text) }
     val coalesce = r.timer != NONE
-    val fireNow = not(coalesce) and r.last + INTERVAL - now <= 0
+    val fireNow = not(coalesce) and (not(USE_INTERVAL) or r.last + INTERVAL - now <= 0)
     val send = fireNow and not(cancelledCards.contains(id))
     all {
       not(quiet.on),
@@ -417,7 +424,8 @@ module CardFrames {
       runs' = runs.set(id,
         if (coalesce) r
         else if (fireNow) { ...r, last: now, pendingSince: NONE }
-        else { ...r, timer: r.last + INTERVAL, pendingSince: now }),
+        else if (USE_TRAILING) { ...r, timer: r.last + INTERVAL, pendingSince: now }
+        else { ...r, pendingSince: if (r.pendingSince == NONE) now else r.pendingSince }),
       now' = now,
       toApp' = if (send) toApp.append((id, throttleMsg(r))) else toApp,
       toSidecar' = toSidecar,
@@ -921,7 +929,7 @@ module CardFramesSmall {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 12,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }
 
 /// The instance of the liveness invariants: runs go quiet, often early, so
@@ -935,7 +943,7 @@ module CardFramesLive {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 
   /// A card ran at the quiet point, and its hung run ended by the timeout and
   /// settled in the app.
@@ -960,7 +968,7 @@ module CardFramesNoTimeout {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = false, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: a run that fails sends no `failed` frame. A card whose
@@ -970,7 +978,7 @@ module CardFramesNoFailedFrame {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = false, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: the end of a run does not cancel the throttle. A
@@ -980,7 +988,7 @@ module CardFramesNoThrottleCancel {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = false,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: `handleCancel` sends no `cancelled` frame. A card that
@@ -990,7 +998,7 @@ module CardFramesNoCancelFrame {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = false, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: runCard's `finally` keeps a cancelled card in
@@ -1000,7 +1008,7 @@ module CardFramesNoCleanup {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = false, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo of the assumption: an interrupt does not end the run.
@@ -1010,7 +1018,7 @@ module CardFramesNoInterrupt {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = false, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).*
 }
 
 /// Counterexample demo: the app applies a stream frame to a card that it
@@ -1021,5 +1029,25 @@ module CardFramesStreamAfterCancel {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 12,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = false,
-    QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+}
+
+/// Counterexample demo: the throttle has no interval. A frame goes to the app
+/// for each piece of text.
+module CardFramesNoInterval {
+  import CardFrames(
+    LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 12,
+    USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
+    USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
+    USE_INTERVAL = false, USE_TRAILING = true, QUIET_ODDS = 0, SETTLE_STEPS = 20).*
+}
+
+/// Counterexample demo: the throttle sets no trailing timer. The last text
+/// before a pause of the agent does not show.
+module CardFramesNoTrailing {
+  import CardFrames(
+    LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 12,
+    USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
+    USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
+    USE_INTERVAL = true, USE_TRAILING = false, QUIET_ODDS = 0, SETTLE_STEPS = 20).*
 }

@@ -62,7 +62,7 @@
  * empty and `cancelledCards` is empty. A hang makes `tick` fire until the
  * count passes the bound. Only the instances with QUIET_ODDS > 0 go quiet.
  *
- * Five constants take out a guard; each instance without one is a
+ * Six constants take out a guard; each instance without one is a
  * counterexample demo:
  * - USE_LANE_GUARD = false is the code before 2026-12-04: the reply and
  *   document paths took the slot, then made the lane, outside the
@@ -80,6 +80,8 @@
  *   `reply` and `documentTask`. A run that ended then keeps its
  *   slot, and when every slot is taken, each later request of its kind
  *   fails at once.
+ * - USE_CAP = false removes the check of the cap. Each request then starts an
+ *   agent, however many run.
  *
  * Left out: the bodies, the throttle, the interrupt itself (a cancelled run
  * still ends with `finish`, or with `timeOut` when its agent hangs), the
@@ -99,6 +101,8 @@ module OneShotLanes {
   const USE_TIMEOUT: bool
   /// true models `release()` of the slot in each `finally`.
   const USE_SLOT_RELEASE: bool
+  /// true models the check of the cap in `OneShotSlots.take`.
+  const USE_CAP: bool
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
   /// The bound of the liveness invariant: the steps after the quiet point.
@@ -258,7 +262,7 @@ module OneShotLanes {
       nextRun <= MAX_REQUESTS,
       nextRun' = nextRun + 1,
       quiet' = quiet,
-      if (k != Summary and active.get(k) >= cap(k)) all {
+      if (USE_CAP and k != Summary and active.get(k) >= cap(k)) all {
         refusals' = refusals + 1,
         silent' = silent,
         active' = active,
@@ -485,7 +489,7 @@ module OneShotLanes {
 module OneShotLanesSmall {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
@@ -495,7 +499,7 @@ module OneShotLanesSmall {
 module OneShotLanesLive {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 2, SETTLE_STEPS = 6).*
 
@@ -519,7 +523,7 @@ module OneShotLanesLive {
 module OneShotLanesUnregistered {
   import OneShotLanes(
     USE_REGISTRY = false, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
@@ -528,7 +532,7 @@ module OneShotLanesUnregistered {
 module OneShotLanesNoCleanup {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = false,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
@@ -538,7 +542,7 @@ module OneShotLanesNoCleanup {
 module OneShotLanesUnguardedLane {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = false, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }
@@ -548,7 +552,7 @@ module OneShotLanesUnguardedLane {
 module OneShotLanesNoTimeout {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = false, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = false, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 2, SETTLE_STEPS = 6).*
 }
@@ -558,7 +562,17 @@ module OneShotLanesNoTimeout {
 module OneShotLanesNoSlotRelease {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = false, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = false, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 2, SETTLE_STEPS = 6).*
+}
+
+/// Counterexample demo: no check of the cap. More replies or document tasks
+/// run at the same time than the cap allows.
+module OneShotLanesNoCap {
+  import OneShotLanes(
+    USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = false, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
+    MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).*
 }

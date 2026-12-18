@@ -23,6 +23,10 @@
 module AsyncQueue {
   /// The values that a client can push.
   const VALUES: Set[int]
+  /// `push` gives the value to a waiting call. False always keeps it in `items`.
+  const PUSH_SERVES_WAITER: bool
+  /// `end()` releases the waiting calls.
+  const END_RELEASES: bool
 
   type WaiterId = int
 
@@ -91,32 +95,33 @@ module AsyncQueue {
   }
 
   action push(v: int): bool = {
-    val q2 = applyPush(queue, v)
+    val serves = PUSH_SERVES_WAITER and pushGoesToWaiter(queue)
+    val q2 = if (PUSH_SERVES_WAITER) applyPush(queue, v) else { ...queue, items: items.append(v) }
     all {
       items' = q2.items,
       resolvers' = q2.resolvers,
       done' = q2.done,
       pushed' = pushed.append(v),
-      delivered' = if (pushGoesToWaiter(queue)) delivered.append(v) else delivered,
-      results' = if (pushGoesToWaiter(queue)) results.put(resolvers[0], Value(v)) else results,
+      delivered' = if (serves) delivered.append(v) else delivered,
+      results' = if (serves) results.put(resolvers[0], Value(v)) else results,
       nextWaiter' = nextWaiter,
-      handedOver' = if (pushGoesToWaiter(queue)) handedOver + 1 else handedOver,
+      handedOver' = if (serves) handedOver + 1 else handedOver,
       releasedByEnd' = releasedByEnd,
     }
   }
 
   action end: bool = {
-    val q2 = applyEnd(queue)
+    val q2 = if (END_RELEASES) applyEnd(queue) else { ...queue, done: true }
     all {
       items' = q2.items,
       resolvers' = q2.resolvers,
       done' = q2.done,
       pushed' = pushed,
       delivered' = delivered,
-      results' = resolvers.foldl(results, (m, w) => m.put(w, Done)),
+      results' = if (END_RELEASES) resolvers.foldl(results, (m, w) => m.put(w, Done)) else results,
       nextWaiter' = nextWaiter,
       handedOver' = handedOver,
-      releasedByEnd' = (releasedByEnd or resolvers.length() > 0),
+      releasedByEnd' = (releasedByEnd or (END_RELEASES and resolvers.length() > 0)),
     }
   }
 
@@ -193,5 +198,18 @@ module AsyncQueue {
 
 /// The instance that `quint run` uses.
 module AsyncQueueSmall {
-  import AsyncQueue(VALUES = Set(1, 2, 3)).*
+  import AsyncQueue(VALUES = Set(1, 2, 3), PUSH_SERVES_WAITER = true, END_RELEASES = true).*
+}
+
+/// A counterexample instance: a call that waits never gets a value, and a
+/// later call takes it. `quint run` must find a violation of `noOvertake`.
+module AsyncQueueNoHandOver {
+  import AsyncQueue(VALUES = Set(1, 2, 3), PUSH_SERVES_WAITER = false, END_RELEASES = true).*
+}
+
+/// A counterexample instance: a call still waits after `end()`, so the SDK
+/// never sees the end of its prompts. `quint run` must find a violation of
+/// `noValueAndWaiterTogether`.
+module AsyncQueueNoRelease {
+  import AsyncQueue(VALUES = Set(1, 2, 3), PUSH_SERVES_WAITER = true, END_RELEASES = false).*
 }

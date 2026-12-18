@@ -2,7 +2,7 @@
 /// Scenario tests for WriteDebounce.qnt. They follow
 /// App/Tests/AdvisorTests/WriteDebounceTests.swift (whole seconds only).
 module WriteDebounce_test {
-  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3).* from "./WriteDebounce"
+  import WriteDebounce(QUIET = 2, MAXIMUM = 10, MAX_TICK = 3, CAPS_WAIT = true, WRITE_CLEARS = true).* from "./WriteDebounce"
 
   /// The design needs a maximum of at least the quiet period.
   run settingsAssumptionTest = assert(QUIET > 0 and MAXIMUM >= QUIET)

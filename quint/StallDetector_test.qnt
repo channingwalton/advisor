@@ -2,7 +2,7 @@
 /// Scenario tests for StallDetector.qnt. They follow
 /// App/Tests/AdvisorTests/StallDetectorTests.swift, in whole units.
 module StallDetector_test {
-  import StallDetector(THRESHOLD = 5, MAX_TICK = 3).* from "./StallDetector"
+  import StallDetector(THRESHOLD = 5, MAX_TICK = 3, REPORTS_ONCE = true, REPLY_RESETS = true).* from "./StallDetector"
 
   run thresholdAssumptionTest = assert(THRESHOLD > 0)
 

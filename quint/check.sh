@@ -147,6 +147,53 @@ COUNTEREXAMPLES=(
   SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:browserSettlesInTime
   SessionFolderWatch.qnt:SessionFolderWatchNoConfigReload:browserSettlesInTime
   MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:stallReportedInTime
+  RestartBudget.qnt:RestartBudgetNoLimit:windowBound
+  RestartBudget.qnt:RestartBudgetCountsRefusals:attemptsAreRecentGrants
+  RestartBudget.qnt:RestartBudgetCountsRefusals:resultAgrees
+  WriteDebounce.qnt:WriteDebounceNoMaximum:writeByDeadline
+  WriteDebounce.qnt:WriteDebounceNoClear:firstChangeIsOldestPending
+  WriteDebounce.qnt:WriteDebounceNoClear:delayAgrees
+  StallDetector.qnt:StallDetectorRepeats:oneReportPerStall
+  StallDetector.qnt:StallDetectorNoReset:reportedNeedsPending
+  StallDetector.qnt:StallDetectorNoReset:fieldsAgree
+  AsyncQueue.qnt:AsyncQueueNoHandOver:noOvertake
+  AsyncQueue.qnt:AsyncQueueNoRelease:noValueAndWaiterTogether
+  Transcript.qnt:TranscriptClearKeepsCursors:cursorsInRange
+  Transcript.qnt:TranscriptClearKeepsCursors:resultsAgree
+  Transcript.qnt:TranscriptForgetKeepsCursor:cursorsCountReceived
+  Transcript.qnt:TranscriptForgetKeepsCursor:resultsAgree
+  OneShotLanes.qnt:OneShotLanesNoCap:capHolds
+  CardFrames.qnt:CardFramesNoInterval:throttleSpacing
+  CardFrames.qnt:CardFramesNoTrailing:textFramedInTime
+  AutoPipeline.qnt:AutoPipelineNoQueueBound:queueBounded
+  AutoPipeline.qnt:AutoPipelineNoWarmUpHold:noCardBehindWarmUp
+  AutoPipeline.qnt:AutoPipelineNoWarmUpHold:lanesAgree
+  AgentSession.qnt:AgentSessionWarmUp:ownResult
+  AgentSession.qnt:AgentSessionWarmUp:ownText
+  AutoPipeline.qnt:AutoPipelineNoCardDrain:queueOnlyWhenLanesBusy
+  CardFrames.qnt:CardFramesNoFailedFrame:finishedHasTerminal
+  CardFrames.qnt:CardFramesNoFailedFrame:appSettles
+  CardFrames.qnt:CardFramesNoThrottleCancel:timerOnlyWhileRunning
+  CardFrames.qnt:CardFramesNoThrottleCancel:terminalIsFinal
+  CardFrames.qnt:CardFramesNoThrottleCancel:appShowsWholeAnswer
+  CardFrames.qnt:CardFramesNoCancelFrame:cancelWins
+  CardFrames.qnt:CardFramesNoCleanup:cancelledOnlyRunning
+  ClassifierSession.qnt:ClassifierSessionLostColdTurn:okPassSawContext
+  CodexSession.qnt:CodexSessionUnlocked:activeConsistent
+  CodexSession.qnt:CodexSessionUnlocked:firstTurnCarriesPrompt
+  CodexSession.qnt:CodexSessionUnlocked:threadIsLive
+  LanePool.qnt:LanePoolNoReleaseTrim:excessLanesAreBusy
+  MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:oneBlockQueued
+  QueryLanes.qnt:QueryLanesNoReleaseDrop:transientAreBusy
+  RecordingClose.qnt:RecordingCloseUnreleased:releasedAfterFinalSave
+  RecordingClose.qnt:RecordingCloseUnshared:fieldsAgree
+  RecordingClose.qnt:RecordingCloseUnshared:keptNoteIsEnded
+  SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:noLostChange
+  SessionWriter.qnt:SessionWriterUnchecked:diskHasIntent
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:managerConsistent
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:noWaitWithoutSidecar
+  SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:awaitedAreWaiting
+  SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:liveSidecarUsesItsAuth
 )
 
 fail() {

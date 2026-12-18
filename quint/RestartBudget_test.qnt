@@ -3,7 +3,7 @@
 /// in App/Tests/AdvisorTests/CaptureRecoveryTests.swift, with the window
 /// scaled from 60 s to 6 s.
 module RestartBudget_test {
-  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4).* from "./RestartBudget"
+  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4, CHECKS_LIMIT = true, REFUSAL_IS_FREE = true).* from "./RestartBudget"
 
   run budgetAssumptionTest = assert(LIMIT > 0 and WINDOW > 0)
 

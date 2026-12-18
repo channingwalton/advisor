@@ -8,7 +8,7 @@ module CardFrames_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   /// "guardedRun streams then sends the terminal outcome (issue #66)": the
   /// second chunk arrives within the interval, so the terminal frame carries
@@ -404,7 +404,7 @@ module CardFramesNoTimeout_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = false, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aHungAgentHoldsTheCardTest =
     init
@@ -424,7 +424,7 @@ module CardFramesNoFailedFrame_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = false, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aTimedOutCardKeepsItsSpinnerTest =
     init
@@ -447,7 +447,7 @@ module CardFramesNoThrottleCancel_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = false,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aTrailingFrameAfterTheAnswerTest =
     init
@@ -477,7 +477,7 @@ module CardFramesNoCancelFrame_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = false, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aSkippedCardKeepsItsSpinnerTest =
     init
@@ -503,7 +503,7 @@ module CardFramesNoCleanup_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = false, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aCancelledCardStaysInTheSetTest =
     init
@@ -527,7 +527,7 @@ module CardFramesNoInterrupt_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 4,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = false, USE_CANCEL_STANDS = true,
-    QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 1, SETTLE_STEPS = 12).* from "./CardFrames"
 
   run aStoppedRunWaitsForTheTimeoutTest =
     init
@@ -549,7 +549,7 @@ module CardFramesStreamAfterCancel_test {
     LANES = Set(1, 2), MAX_CARDS = 3, INTERVAL = 2, TIMEOUT = 12,
     USE_TIMEOUT = true, USE_FAILED_FRAME = true, USE_THROTTLE_CANCEL = true,
     USE_CANCEL_FRAME = true, USE_CLEANUP = true, INTERRUPT_ENDS_RUN = true, USE_CANCEL_STANDS = false,
-    QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./CardFrames"
+    USE_INTERVAL = true, USE_TRAILING = true, QUIET_ODDS = 0, SETTLE_STEPS = 20).* from "./CardFrames"
 
   run aStreamFrameAfterStopAndCloseShowsStreamingTest =
     init

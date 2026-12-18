@@ -63,6 +63,11 @@
  * - USE_WARMUP_DRAIN = false removes the `drain()` at the end of a warm-up
  *   (#168). Queued research then waits for ever on a free lane.
  *
+ * Two more constants take out a guard of the safety invariants:
+ * - USE_QUEUE_BOUND = false: `enqueue` never drops the oldest trigger.
+ * - USE_WARMUP_HOLD = false: a warm-up does not mark its lane as busy (the
+ *   code before #168). A card can then start on that lane.
+ *
  * Left out: the text of the lines, the merge of lines into the window and
  * the recap (`mergedLines`, `classifierRecap`), the session prompt, the
  * subject normalisation (the subjects here are already keys), the log lines
@@ -89,6 +94,10 @@ module AutoPipeline {
   const USE_CARD_DRAIN: bool
   /// true models `drain()` at the end of a warm-up.
   const USE_WARMUP_DRAIN: bool
+  /// true models the bound of the research queue in `enqueue`.
+  const USE_QUEUE_BOUND: bool
+  /// true models a warm-up that marks its lane as busy.
+  const USE_WARMUP_HOLD: bool
   /// The run goes quiet on one pick in QUIET_ODDS + 1 (0: never).
   const QUIET_ODDS: int
   /// The bound of the liveness invariants: the steps after the quiet point.
@@ -197,7 +206,7 @@ module AutoPipeline {
   /// `enqueue(item)`: a bounded push; a dropped trigger is not covered.
   pure def enqueue(w: World, q0: Queued): World = {
     val q = w.st.queue.append(q0)
-    if (q.length() <= QMAX) { ...w, st: { ...w.st, queue: q } }
+    if (not(USE_QUEUE_BOUND) or q.length() <= QMAX) { ...w, st: { ...w.st, queue: q } }
     else {
       val oldest = q[0]
       {
@@ -307,7 +316,7 @@ module AutoPipeline {
   pure def warmUp(s: State): State = {
     val lane = lowestFreeLane(s)
     if (lane < 0) s
-    else { ...s, busy: s.busy.replaceAt(lane, true), warming: s.warming.union(Set(lane)) }
+    else { ...s, busy: if (USE_WARMUP_HOLD) s.busy.replaceAt(lane, true) else s.busy, warming: s.warming.union(Set(lane)) }
   }
 
   /// main.ts `session_start`: `live.start` clears the transcript, then
@@ -582,7 +591,8 @@ module AutoPipelineLocked {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 
   /// The queue overflowed. AutoPipelineReplay, with the bound of the code, does not reach it.
@@ -594,7 +604,8 @@ module AutoPipelineUnlocked {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 }
 
@@ -605,7 +616,8 @@ module AutoPipelineReplay {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("c", "d"), List("d", "a")),
     LANES = 2, QMAX = 20, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 }
 
@@ -615,7 +627,8 @@ module AutoPipelineLive {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
   ).*
 
   /// Lines waited at the quiet point, and every one was judged, given up or skipped.
@@ -632,7 +645,8 @@ module AutoPipelineNoRerun {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = false, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+    USE_RERUN = false, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
   ).*
 }
 
@@ -641,7 +655,8 @@ module AutoPipelineNoCardDrain {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = false, USE_WARMUP_DRAIN = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = false, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
   ).*
 }
 
@@ -650,6 +665,28 @@ module AutoPipelineNoWarmUpDrain {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = false, QUIET_ODDS = 15, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = false,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 15, SETTLE_STEPS = 12
+  ).*
+}
+
+/// Counterexample demo: the research queue has no bound.
+module AutoPipelineNoQueueBound {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = false, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+  ).*
+}
+
+/// Counterexample demo: a warm-up does not hold its lane (#168). A card starts
+/// on that lane, and waits behind the turn of the warm-up.
+module AutoPipelineNoWarmUpHold {
+  import AutoPipeline(
+    TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
+    LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = false, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).*
 }

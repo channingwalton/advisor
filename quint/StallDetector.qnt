@@ -33,6 +33,10 @@ module StallDetector {
   const THRESHOLD: int
   /// The largest step of the clock between two calls.
   const MAX_TICK: int
+  /// `check` reports a stall only when `reported` is false.
+  const REPORTS_ONCE: bool
+  /// `replied` sets `reported` to false.
+  const REPLY_RESETS: bool
 
   /// Swift's `Optional`.
   type OptInt = None | Some(int)
@@ -153,7 +157,7 @@ module StallDetector {
 
   /// `check(at: now)`.
   action check: bool = {
-    val stall = checkResult(pending, reported, now, THRESHOLD)
+    val stall = checkResult(pending, REPORTS_ONCE and reported, now, THRESHOLD)
     all {
       pending' = pending,
       reported' = (reported or stall != None),
@@ -172,7 +176,7 @@ module StallDetector {
   /// `replied(at: now)`.
   action replied: bool = all {
     pending' = None,
-    reported' = false,
+    reported' = (reported and not(REPLY_RESETS)),
     now' = now,
     history' = history.append(Answered(now)),
     lastPinged' = lastPinged,
@@ -263,7 +267,7 @@ module StallDetector {
 
 /// The instance that `quint run` uses.
 module StallDetectorSmall {
-  import StallDetector(THRESHOLD = 5, MAX_TICK = 3).*
+  import StallDetector(THRESHOLD = 5, MAX_TICK = 3, REPORTS_ONCE = true, REPLY_RESETS = true).*
 }
 
 /// The instance that the trace replay uses (App/Tests/AdvisorTests/
@@ -271,5 +275,18 @@ module StallDetectorSmall {
 /// StallDetectorSmall, so that more random runs report a stall and check
 /// again after the report.
 module StallDetectorReplay {
-  import StallDetector(THRESHOLD = 3, MAX_TICK = 3).*
+  import StallDetector(THRESHOLD = 3, MAX_TICK = 3, REPORTS_ONCE = true, REPLY_RESETS = true).*
+}
+
+/// A counterexample instance: each check reports the same stall again.
+/// `quint run` must find a violation of `oneReportPerStall`.
+module StallDetectorRepeats {
+  import StallDetector(THRESHOLD = 3, MAX_TICK = 3, REPORTS_ONCE = false, REPLY_RESETS = true).*
+}
+
+/// A counterexample instance: the detector reports the first stall only.
+/// `quint run` must find a violation of `reportedNeedsPending` and of
+/// `fieldsAgree`.
+module StallDetectorNoReset {
+  import StallDetector(THRESHOLD = 3, MAX_TICK = 3, REPORTS_ONCE = true, REPLY_RESETS = false).*
 }

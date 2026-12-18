@@ -2,7 +2,7 @@
 /// Scenario tests for Transcript.qnt. They follow the #context-lane-recycle
 /// tests in sidecar/src/lanes.test.ts.
 module Transcript_test {
-  import Transcript(READERS = Set("classifier", "research0")).* from "./Transcript"
+  import Transcript(READERS = Set("classifier", "research0"), CLEAR_DROPS_CURSORS = true, FORGET_DROPS_CURSOR = true).* from "./Transcript"
 
   /// A warm lane is sent only what it has not seen.
   run warmLaneGetsOnlyNewEntriesTest =

@@ -5,7 +5,7 @@
 module OneShotLanes_test {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 
@@ -156,7 +156,7 @@ module OneShotLanes_test {
 module OneShotLanesUnregistered_test {
   import OneShotLanes(
     USE_REGISTRY = false, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 
@@ -173,7 +173,7 @@ module OneShotLanesUnregistered_test {
 module OneShotLanesNoCleanup_test {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = false,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 
@@ -204,7 +204,7 @@ module OneShotLanesNoCleanup_test {
 module OneShotLanesUnguardedLane_test {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = false, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 
@@ -233,7 +233,7 @@ module OneShotLanesUnguardedLane_test {
 module OneShotLanesNoTimeout_test {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = false, USE_SLOT_RELEASE = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = false, USE_SLOT_RELEASE = true, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 
@@ -259,7 +259,7 @@ module OneShotLanesNoTimeout_test {
 module OneShotLanesNoSlotRelease_test {
   import OneShotLanes(
     USE_REGISTRY = true, USE_LANE_GUARD = true, USE_CLEANUP = true,
-    USE_TIMEOUT = true, USE_SLOT_RELEASE = false, REPLY_CAP = 3, DOCUMENT_CAP = 2,
+    USE_TIMEOUT = true, USE_SLOT_RELEASE = false, USE_CAP = true, REPLY_CAP = 3, DOCUMENT_CAP = 2,
     REPLY_IDS = Set(1, 2, 3, 4), DOCUMENT_IDS = Set(11, 12, 13), SUMMARY_IDS = Set(21),
     MAX_REQUESTS = 12, QUIET_ODDS = 0, SETTLE_STEPS = 6).* from "./OneShotLanes"
 

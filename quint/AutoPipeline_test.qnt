@@ -5,7 +5,8 @@ module AutoPipeline_test {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a"), List("b", "c"), List("d", "e"), List("e", "a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = true,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).* from "./AutoPipeline"
 
   /// One classify pass that the classifier answers with `ts`.
@@ -259,7 +260,8 @@ module AutoPipelineRace_test {
   import AutoPipeline(
     TRIGGER_LISTS = Set(List(), List("a")),
     LANES = 2, QMAX = 2, RETRIES = 3, TTL = 2, USE_LOCK = false,
-    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
+    USE_RERUN = true, USE_CARD_DRAIN = true, USE_WARMUP_DRAIN = true,
+    USE_QUEUE_BOUND = true, USE_WARMUP_HOLD = true, QUIET_ODDS = 0, SETTLE_STEPS = 12
   ).* from "./AutoPipeline"
 
   /// A second pass starts while the first runs, from the same cursor, so the

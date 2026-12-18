@@ -27,6 +27,10 @@
 module Transcript {
   /// The reader names: the classifier and the lane names.
   const READERS: Set[str]
+  /// `clear` drops the cursors.
+  const CLEAR_DROPS_CURSORS: bool
+  /// `forget` drops the cursor of the reader.
+  const FORGET_DROPS_CURSOR: bool
 
   type EntryId = int
 
@@ -109,7 +113,7 @@ module Transcript {
   /// A new session: no conversation, nothing sent.
   action clear: bool = all {
     items' = List(),
-    cursors' = Map(),
+    cursors' = if (CLEAR_DROPS_CURSORS) Map() else cursors,
     conversation' = List(),
     received' = Map(),
     nextId' = nextId,
@@ -132,7 +136,7 @@ module Transcript {
   /// The reader's session was dropped: it has had nothing.
   action forget(r: str): bool = all {
     items' = items,
-    cursors' = without(cursors, r),
+    cursors' = if (FORGET_DROPS_CURSOR) without(cursors, r) else cursors,
     conversation' = conversation,
     received' = withoutList(received, r),
     nextId' = nextId,
@@ -243,5 +247,25 @@ module Transcript {
 
 /// The instance that `quint run` uses.
 module TranscriptSmall {
-  import Transcript(READERS = Set("classifier", "research0")).*
+  import Transcript(
+    READERS = Set("classifier", "research0"), CLEAR_DROPS_CURSORS = true, FORGET_DROPS_CURSOR = true
+  ).*
+}
+
+/// A counterexample instance: after a new session, a reader skips the first
+/// entries. `quint run` must find a violation of `cursorsInRange` and of
+/// `resultsAgree`.
+module TranscriptClearKeepsCursors {
+  import Transcript(
+    READERS = Set("classifier", "research0"), CLEAR_DROPS_CURSORS = false, FORGET_DROPS_CURSOR = true
+  ).*
+}
+
+/// A counterexample instance: a new agent session never gets the entries that
+/// the dropped session had. `quint run` must find a violation of
+/// `cursorsCountReceived` and of `resultsAgree`.
+module TranscriptForgetKeepsCursor {
+  import Transcript(
+    READERS = Set("classifier", "research0"), CLEAR_DROPS_CURSORS = true, FORGET_DROPS_CURSOR = false
+  ).*
 }

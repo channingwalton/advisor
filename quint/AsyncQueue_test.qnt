@@ -3,7 +3,7 @@
 /// own; the scenarios follow its use as the prompt stream in agent.ts and as
 /// the fake event streams in agent.test.ts and codex.test.ts.
 module AsyncQueue_test {
-  import AsyncQueue(VALUES = Set(1, 2, 3)).* from "./AsyncQueue"
+  import AsyncQueue(VALUES = Set(1, 2, 3), PUSH_SERVES_WAITER = true, END_RELEASES = true).* from "./AsyncQueue"
 
   /// A value that waits goes to the next call.
   run bufferedValueTest =

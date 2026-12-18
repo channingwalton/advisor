@@ -28,6 +28,10 @@ module RestartBudget {
   const WINDOW: int
   /// The largest step of the clock between two calls.
   const MAX_TICK: int
+  /// `take` refuses when the window is full. False is the code without the limit.
+  const CHECKS_LIMIT: bool
+  /// A refusal does not use an attempt. False records the time of each call.
+  const REFUSAL_IS_FREE: bool
 
   type Take = { at: int, granted: bool }
 
@@ -84,9 +88,12 @@ module RestartBudget {
 
   /// `take(at: now)`.
   action take: bool = {
-    val granted = canGrant(attempts, now, WINDOW, LIMIT)
+    val granted = not(CHECKS_LIMIT) or canGrant(attempts, now, WINDOW, LIMIT)
+    val uses = granted or not(REFUSAL_IS_FREE)
     all {
-      attempts' = applyTake(attempts, now, WINDOW, LIMIT),
+      attempts' =
+        if (uses) pruned(attempts, now, WINDOW).append(now)
+        else applyTake(attempts, now, WINDOW, LIMIT),
       now' = now,
       history' = history.append({ at: now, granted: granted }),
       lastGranted' = granted,
@@ -154,5 +161,19 @@ module RestartBudget {
 
 /// The instance that `quint run` uses.
 module RestartBudgetSmall {
-  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4).*
+  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4, CHECKS_LIMIT = true, REFUSAL_IS_FREE = true).*
+}
+
+/// A counterexample instance: `take` grants every attempt, so a source that
+/// fails at once starts again without end. `quint run` must find a violation
+/// of `windowBound`.
+module RestartBudgetNoLimit {
+  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4, CHECKS_LIMIT = false, REFUSAL_IS_FREE = true).*
+}
+
+/// A counterexample instance: a refusal uses an attempt, so calls that come
+/// often keep the window full. `quint run` must find a violation of
+/// `attemptsAreRecentGrants` and of `resultAgrees`.
+module RestartBudgetCountsRefusals {
+  import RestartBudget(LIMIT = 2, WINDOW = 6, MAX_TICK = 4, CHECKS_LIMIT = true, REFUSAL_IS_FREE = false).*
 }
