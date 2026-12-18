@@ -50,11 +50,11 @@ private let note = """
 func outlineFollowsTheFeed() {
     let outline = SessionOutline.entries(for: feed(note))
     #expect(outline.map(\.kind) == [
-        .heading, .transcript(time: "10:00"), .card("context"), .transcript(time: "10:05"), .note,
+        .heading, .transcript(time: "10:00"), .card("context"), .transcript(time: "10:04"), .note,
         .heading, .card("question"),
     ])
     #expect(outline.map(\.title) == [
-        "Summary", "Welcome to the meeting.", "OCaml effects", "The second topic starts.",
+        "Summary", "Welcome to the meeting.", "OCaml effects", "Still inside five minutes.",
         "Ask Sam about this", "Follow-ups", "Who decided?",
     ])
 }
@@ -74,6 +74,71 @@ func outlineEntriesNameFeedRows() {
 func outlineFollowsHideTranscript() {
     let outline = SessionOutline.entries(for: feed(note, hideTranscript: true))
     #expect(outline.map(\.title) == ["Summary", "OCaml effects", "Ask Sam about this", "Who decided?"])
+}
+
+@Test("The transcript has an entry where it starts again after a card, a note or a heading #session-outline")
+func outlineListsEachStretchOfTranscript() {
+    let outline = SessionOutline.entries(for: feed("""
+        # Transcript
+
+        - 10:00:00 Before the card.
+
+        > **CONTEXT · One**
+        >
+        > Body.
+
+        > **CONTEXT · Two**
+        >
+        > Body.
+
+        - 10:00:10 After both cards.
+
+        - 10:00:20 In the same stretch.
+
+        > **NOTE**
+        >
+        > Mine
+
+        - 10:00:30 After the note.
+
+        # Later
+
+        - 10:00:40 After the heading.
+        """))
+    #expect(outline.map(\.title) == [
+        "Before the card.", "One", "Two", "After both cards.", "Mine", "After the note.", "Later", "After the heading.",
+    ])
+}
+
+@Test("The five-minute points count from the last transcript entry #session-outline")
+func outlinePointsCountFromTheStartOfTheStretch() {
+    let outline = SessionOutline.entries(for: feed("""
+        - 10:00:00 Start.
+
+        > **CONTEXT · One**
+        >
+        > Body.
+
+        - 10:04:00 Again.
+
+        - 10:06:00 Two minutes on.
+
+        - 10:09:00 Five minutes on.
+        """))
+    #expect(outline.map(\.title) == ["Start.", "One", "Again.", "Five minutes on."])
+}
+
+@Test("A stretch that begins with no time is listed at its first timed paragraph #session-outline")
+func outlineStretchWaitsForATimedParagraph() {
+    let items: [FeedItem] = [
+        .transcript([FeedParagraph(id: "0", lines: [FeedLine(id: "0", text: "Start.")], time: "10:00")]),
+        .note(id: "n", text: "Mine"),
+        .transcript([
+            FeedParagraph(id: "2", lines: [FeedLine(id: "2", text: "No time.")], time: nil),
+            FeedParagraph(id: "3", lines: [FeedLine(id: "3", text: "Timed.")], time: "10:01"),
+        ]),
+    ]
+    #expect(SessionOutline.entries(for: items).map(\.title) == ["Start.", "Mine", "Timed."])
 }
 
 @Test func outlineTranscriptPointsCrossMidnight() {
@@ -136,6 +201,6 @@ func outlineOfTheLiveFeedNamesLazyRows() {
 
     let outline = SessionOutline.entries(for: items)
 
-    #expect(outline.map(\.title) == ["line 0", "line 10", "T", "line 20", "line 30"])
+    #expect(outline.map(\.title) == ["line 0", "line 10", "T", "line 14", "line 24", "line 34"])
     #expect(Set(items.map(\.id)).isSuperset(of: outline.map(\.id)))
 }

@@ -4935,9 +4935,12 @@ Decisions inside it:
   in flight is listed.
 - **Transcript points.** A saved session of 738 lines had 7 cards, so cards
   alone leave long parts with no entry. The outline adds the first timed
-  paragraph, then the next one that starts five minutes or more after the last
-  point. No model writes topic titles: the entry shows the paragraph's first
-  words.
+  paragraph of each stretch of transcript, then the next one in that stretch
+  that starts five minutes or more after the last point. A card, a note or a
+  heading ends a stretch. At first they did not (changed 2026-12-18, issue
+  #178): the transcript between two cards could have no entry, and a session
+  of less than five minutes showed one line and then only cards. No model
+  writes topic titles: the entry shows the paragraph's first words.
 - **Paragraph views have an id with a prefix** (`FeedParagraph.scrollId`),
   because the bare id is a number that a tag's name can equal.
 - **A popover in a narrow window.** At the window's minimum of 860 pt, the

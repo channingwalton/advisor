@@ -25,15 +25,18 @@ enum SessionOutline {
     /// window's minimum of 860 pt, the three columns clip.
     static func fitsBeside(windowWidth: CGFloat) -> Bool { windowWidth >= 1120 }
 
-    /// The minutes between transcript points. Cards can be far apart, so the
-    /// transcript needs points of its own.
+    /// The minutes between transcript points in one stretch. Cards can be far
+    /// apart, so a long stretch needs points of its own.
     static let transcriptStep = 5
     static let titleLimit = 80
 
     static func entries(for items: [FeedItem]) -> [Entry] {
         var out: [Entry] = []
+        // The last transcript point of this stretch. A card, a note or a heading
+        // ends the stretch, so the next timed paragraph gets an entry (issue #178).
         var lastPoint: Int?
         for item in items {
+            if case .transcript = item {} else { lastPoint = nil }
             switch item {
             case .heading(_, let title):
                 out.append(Entry(id: item.id, kind: .heading, title: title))

@@ -289,11 +289,13 @@ The right-click menu of each list row has the same actions.
 ### Outline
 
 The outline on the right of the detail lists the parts of the session: its
-headings, its cards, your notes, and a point in the transcript about every five
-minutes, with its time. Click an entry to scroll to it. With **Hide
-Transcript** on, it lists only the cards and notes. The last button of the
-toolbar hides or shows the outline, and Advisor remembers the choice. In a
-narrow window, the button opens the outline in a popover instead.
+headings, its cards, your notes, and points in the transcript with their times.
+The transcript has a point where it starts, where it starts again after a card,
+a note or a heading, and about every five minutes in a long stretch. Click an
+entry to scroll to it. With **Hide Transcript** on, it lists only the cards and
+notes. The last button of the toolbar hides or shows the outline, and Advisor
+remembers the choice. In a narrow window, the button opens the outline in a
+popover instead.
 
 The recording window has the same outline, with its own button at the end of the
 toolbar (in the `…` menu when the window is narrow). When you click an entry, the
