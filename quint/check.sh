@@ -14,9 +14,10 @@
 #    state. A run of state 0 fails when an observation holds there: it would
 #    be reached in every trace, so it shows no branch. `quint run` exits with
 #    0 for most of these failures, so the script reads its output.
-# 4. Simulate each instance in COUNTEREXAMPLES with only the named invariants.
-#    The run fails when the output has no `[violation]` line. A non-zero exit
-#    is not enough: a wrong invariant or module name also exits with 1.
+# 4. Simulate each instance in COUNTEREXAMPLES once for each named invariant,
+#    with only that invariant, so that the instance must break each one. A run
+#    fails when the output has no `[violation]` line. A non-zero exit is not
+#    enough: a wrong invariant or module name also exits with 1.
 #
 # Every spec file (a .qnt file that is not a *_test.qnt file) needs at least
 # one entry in INSTANCES.
@@ -80,7 +81,7 @@ INSTANCES=(
 )
 
 # The instances that must break invariants, as FILE:MODULE:INVARIANT[,INVARIANT...].
-# The run checks only the invariants that are named.
+# Each named invariant has its own run, and the instance must break it.
 # shellcheck disable=SC2054 # the commas separate the invariants of one entry
 COUNTEREXAMPLES=(
   AutoPipeline.qnt:AutoPipelineUnlocked:noDoubleJudge,linesAccounted,currentPassAtCursor
@@ -292,19 +293,24 @@ simulate() {
   fi
 }
 
-# counterexample FILE MODULE INVARIANTS (comma-separated)
+# counterexample FILE MODULE INVARIANTS (comma-separated): one run for each
+# invariant, which must break it.
 counterexample() {
-  local file=$1 main=$2 invariants=$3 output
-  echo "== simulate $main (expect a violation of $invariants)"
-  # shellcheck disable=SC2086 # split the invariant names into arguments
-  output=$(quint run "$file" --main="$main" --seed="$SEED" --max-steps="$SIMULATION_STEPS" --max-samples="$SIMULATION_SAMPLES" \
-    --invariants ${invariants//,/ } 2>&1) || true
-  if ! grep -q '^\[violation\]' <<<"$output"; then
-    echo "$output"
-    fail "$main: expected a violation of $invariants, but found none"
-  fi
-  echo "[ok] Violation found, as expected."
-  printf '# counterexample %s %s %s\n%s\n' "$file" "$main" "$invariants" "$output" | keep "counterexample.$main.${invariants//,/-}.txt"
+  local file=$1 main=$2 invariant output
+  local -a names
+  IFS=, read -r -a names <<<"$3"
+  if (( ${#names[@]} == 0 )); then fail "$main: COUNTEREXAMPLES names no invariant"; fi
+  for invariant in ${names[@]+"${names[@]}"}; do
+    echo "== simulate $main (expect a violation of $invariant)"
+    output=$(quint run "$file" --main="$main" --seed="$SEED" --max-steps="$SIMULATION_STEPS" --max-samples="$SIMULATION_SAMPLES" \
+      --invariants "$invariant" 2>&1) || true
+    if ! grep -q '^\[violation\]' <<<"$output"; then
+      echo "$output"
+      fail "$main: expected a violation of $invariant, but found none"
+    fi
+    echo "[ok] Violation found, as expected."
+    printf '# counterexample %s %s %s\n%s\n' "$file" "$main" "$invariant" "$output" | keep "counterexample.$main.$invariant.txt"
+  done
 }
 
 for i in ${INSTANCES[@]+"${INSTANCES[@]}"}; do

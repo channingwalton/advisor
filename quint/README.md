@@ -463,7 +463,7 @@ flowchart LR
 
 ### Quint skills for coding agents
 
-The repository holds the official Quint skills in `.agents/skills/`. Codex
+The repository holds Quint skills in `.agents/skills/`. Codex
 reads that folder, and Claude Code reads it through the link `.claude/skills`.
 
 | Skill | Use it to |
@@ -471,6 +471,7 @@ reads that folder, and Claude Code reads it through the link `.claude/skills`.
 | `quint-lang` | Look up the syntax, an operator or a CLI flag, fix a typecheck error, or read a counterexample trace |
 | `quint-modeling` | Write a new spec, or review one |
 | `quint-verification` | Plan a check that goes further than simulation: model checking, induction or a Lean proof |
+| `quint-mbd` | Choose between a spec and simpler tests for a rule, review the evidence for a rule, or connect a spec to the real code. In Claude Code, only the user can start it, with `/quint-mbd` |
 
 The skills are general. Where they differ from this README, follow this README:
 
@@ -485,12 +486,15 @@ The skills are general. Where they differ from this README, follow this README:
   proof to them unless you are asked to.
 - For liveness, use a quiet point (see *Bounded liveness*), not a `temporal`
   property.
+- The scripts in this folder were adapted to the two sides of Advisor. Do not
+  replace them with the templates of `quint-mbd`.
 
-The skills are unchanged copies from
+`quint-mbd` is not an official skill: it is a copy of the user's own. The other
+three are unchanged copies from
 [quint-co/quint](https://github.com/quint-co/quint) at commit `42c827c`, under
-the Apache License 2.0 (a `LICENSE` file is in each folder). Do not edit them.
-To update them, copy the folders `skills/quint-*` and `LICENSE` from a newer
-commit, and change the commit here.
+the Apache License 2.0 (a `LICENSE` file is in each folder). To update them,
+copy the folders `skills/quint-*` and `LICENSE` from a newer commit, and change
+the commit here. Do not edit any of the four here, which are all copies.
 
 ### Update a spec
 
@@ -546,8 +550,7 @@ Claude part of it; no SDK test checks the Codex part.
    liveness invariant and a `<Spec>Live` instance (see *Bounded liveness*).
 4. Add the instances to `check.sh`, with the invariants that each
    counterexample instance must break, and a row to the table in *The specs*.
-   Give each invariant its own entry: an entry that names several passes when
-   the run breaks any one of them.
+   An entry can name several invariants: the instance must break each one.
 5. To replay the spec, add a `generate` line for its instance to
    `generate-traces.sh`, with a folder that starts with `app/` or `sidecar/`,
    and write a `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the

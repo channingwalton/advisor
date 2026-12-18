@@ -34,8 +34,8 @@ Read the document that matches the task:
   a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
   `*TraceTests.swift` in the app) replay the spec's traces on the real code.
   See *Spec-first changes* below.
-- `.agents/skills/`: copies of the official Quint skills. `.claude/skills` is
-  a link to this folder.
+- `.agents/skills/`: copies of the official Quint skills, and of `quint-mbd`.
+  `.claude/skills` is a link to this folder.
 - `protocol/examples.json`: one example frame for each message type in each
   direction. Both test suites load it (`sidecar/src/protocol.test.ts`,
   `App/Tests/AdvisorTests/ProtocolContractTests.swift`), so a field renamed on
@@ -100,7 +100,8 @@ goes red first.
 Use the Quint skills in `.agents/skills/` (linked from `.claude/skills`):
 `quint-lang` for the syntax, the CLI and counterexample traces,
 `quint-modeling` to write or review a spec, and `quint-verification` only for a
-check that goes further than simulation. Where a skill differs from
+check that goes further than simulation. `quint-mbd` helps to choose between a
+spec and simpler tests, and in Claude Code only the user can start it. Where a skill differs from
 [quint/README.md](quint/README.md), follow the README: *Quint skills for coding
 agents* there lists the differences. Do not edit the skills, which are copies.
 
