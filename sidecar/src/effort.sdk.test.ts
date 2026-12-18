@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { EffortLevel } from "@anthropic-ai/claude-agent-sdk";
 import { AgentSession } from "./agent.js";
-import { fakeModelQuery, sse } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, sse } from "./fakeModel.js";
 
 // The effort preference against the real bundled Claude CLI: what effort the
 // Messages API request actually carries. The card lanes load the user's own
@@ -41,7 +41,7 @@ before(async () => {
 
 after(() => {
   server.close();
-  fs.rmSync(home, { recursive: true, force: true });
+  removeHome(home);
 });
 
 /// Run one turn on `model` and return the effort its request carried.

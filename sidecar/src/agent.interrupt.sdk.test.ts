@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentSession } from "./agent.js";
-import { fakeModelQuery, sse, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, sse, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
 // What the real bundled Claude CLI does with a turn that is interrupted or
 // that fails. The sidecar relies on it in two places, and the Quint specs
@@ -81,7 +81,7 @@ function withSession(
     } finally {
       session.reset();
       api.close();
-      fs.rmSync(home, { recursive: true, force: true });
+      removeHome(home);
     }
   };
 }

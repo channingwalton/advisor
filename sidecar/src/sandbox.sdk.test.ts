@@ -7,7 +7,7 @@ import path from "node:path";
 import { AgentSession, type AgentSessionOptions } from "./agent.js";
 import { claudeWriteFolders } from "./claudeSandbox.js";
 import { loadPastSessionsFolder, loadReadableFolders } from "./config.js";
-import { fakeModelQuery, sse, stubMcp, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, sse, stubMcp, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
 // The sandbox against the real bundled Claude CLI, not just the policy
 // predicates. The SDK approves some calls before `canUseTool` is ever asked —
@@ -226,7 +226,7 @@ before(async () => {
 after(() => {
   for (const s of sessions) s.reset();
   server.close();
-  fs.rmSync(home, { recursive: true, force: true });
+  removeHome(home);
 });
 
 /// A session whose CLI runs in the synthetic home against the fake endpoint.

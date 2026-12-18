@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +15,12 @@ let messages = 0;
 /// folder (`writableTemps`), and the CLI needs its `TMPDIR` as in production.
 /// Linux (CI) has no `/private/var/tmp` and no profile.
 export const SYNTHETIC_HOME_ROOT = process.platform === "darwin" ? "/private/var/tmp" : os.tmpdir();
+
+/// Delete a test's home. A CLI that the test closed can still write to it as
+/// it leaves, so a folder that is not empty is tried again (for 5.5 s in all).
+export function removeHome(home: string): void {
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
 
 /// Answer one Messages API request as a server-sent event stream of `content`
 /// blocks (text or tool_use), ending with `stop`. Each response is a new

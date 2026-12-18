@@ -14,7 +14,7 @@ import {
   filesServer, filesServerReads, installCodexSandbox, realpathOrSelf, vendoredCodexPath, vendoredCodexRoot,
 } from "./codexSandbox.js";
 import { mergeConfig } from "./config.js";
-import { STUB_MCP, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
+import { removeHome, STUB_MCP, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 import { cardLaneOptions } from "./lanes.js";
 import { classifierOptions } from "./trigger.js";
 
@@ -321,7 +321,7 @@ before(async () => {
 after(() => {
   if (darwin.skip) return;
   server.close();
-  fs.rmSync(home, { recursive: true, force: true });
+  removeHome(home);
 });
 
 /// Run one turn with `opts` and return what it could use. The profile lets the

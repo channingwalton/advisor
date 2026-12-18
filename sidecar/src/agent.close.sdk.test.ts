@@ -6,7 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentSession } from "./agent.js";
-import { fakeModelQuery, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
 // #142 against the real bundled Claude CLI: a reset during a turn that never
 // gets an answer must end the CLI process. The fake endpoint takes the
@@ -101,6 +101,6 @@ test("#142 reset() during a blocked turn ends the CLI process", async () => {
     session.reset();
     for (const res of held) res.destroy();
     server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    removeHome(home);
   }
 });

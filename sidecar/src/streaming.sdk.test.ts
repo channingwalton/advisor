@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { AgentSession } from "./agent.js";
-import { fakeModelQuery, sse } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, sse } from "./fakeModel.js";
 
 // Card streaming against the real bundled Claude CLI: the text deltas and tool
 // calls the SDK actually delivers, not a hand-built message sequence. The fake
@@ -61,7 +61,7 @@ const documents = (): string[] => [path.join(home, "Documents")];
 
 after(() => {
   server.close();
-  fs.rmSync(home, { recursive: true, force: true });
+  removeHome(home);
 });
 
 test("#card-token-stream #card-activity the real CLI streams text word by word and reports the call it ran", async () => {

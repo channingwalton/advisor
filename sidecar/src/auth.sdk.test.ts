@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AgentSession } from "./agent.js";
-import { fakeModelQuery } from "./fakeModel.js";
+import { fakeModelQuery, removeHome } from "./fakeModel.js";
 
 // The real bundled Claude CLI with no credentials at all — no login in the
 // synthetic home, no API key in the environment. It does not call the API: it
@@ -17,7 +17,7 @@ import { fakeModelQuery } from "./fakeModel.js";
 test("#result-error a logged-out CLI's result is a failure, not an answer", async (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "advisor-sdk-auth-")));
   fs.mkdirSync(path.join(home, ".claude"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => removeHome(home));
   // Port 9 (discard): nothing answers, so the test fails loudly if the CLI does try the API.
   const session = new AgentSession(
     { name: "auth", systemPrompt: "", allowedTools: [], home, noTools: true, settingSources: [] },

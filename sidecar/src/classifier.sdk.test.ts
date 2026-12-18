@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { AgentSession, type AgentSessionOptions } from "./agent.js";
 import { mergeConfig } from "./config.js";
-import { fakeModelQuery, sse, STUB_MCP, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
+import { fakeModelQuery, removeHome, sse, STUB_MCP, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 import { cardLaneOptions } from "./lanes.js";
 import { classifierOptions } from "./trigger.js";
 
@@ -61,7 +61,7 @@ before(async () => {
 
 after(() => {
   server.close();
-  fs.rmSync(home, { recursive: true, force: true });
+  removeHome(home);
 });
 
 /// Run one turn with `opts` and return the tool names its request offered.
