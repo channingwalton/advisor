@@ -1,9 +1,24 @@
 name: CI
 
+# Only a change to a file that the jobs use starts a run. So a change to the
+# documentation or to VERSION alone starts none, and does not cancel the run
+# of an earlier commit. Add a new folder or root file here when a job uses it.
 on:
   push:
     branches: [main]
+    paths: &paths
+      - "App/**"
+      - "sidecar/**"
+      - "quint/**"
+      - "protocol/**"
+      - ".github/**"
+      - ".tool-versions"
+      - ".xcode-version"
+      # AboutCreditsTests reads it.
+      - "LICENSE"
+      - "!**/*.md"
   pull_request:
+    paths: *paths
 
 concurrency:
   group: ci-${{ github.ref }}

@@ -72,11 +72,12 @@ Resolve runtime resources through `AppResources` (the bundle when packaged,
 `repoRoot` in a dev checkout).
 
 CI (`.github/workflows/ci.yml`) builds and tests both sides on each push to
-`main` and on each PR: the app on `macos-26` under the pinned Xcode, the
-sidecar on `ubuntu-latest`. A `traces` job first writes the Quint traces from
-the specs on Linux, and both jobs download them. The sidecar job also runs
-`quint/check.sh`. Each night, `nightly.yml` replays new traces with a new
-seed. Build both sides locally before you commit. The
+`main` and on each PR that changes a file in its `paths` list, which leaves
+out the documentation and `VERSION`: the app on `macos-26` under the pinned
+Xcode, the sidecar on `ubuntu-latest`. A `traces` job first writes the Quint
+traces from the specs on Linux, and both jobs download them. The sidecar job
+also runs `quint/check.sh`. Each night, `nightly.yml` replays new traces with a
+new seed. Build both sides locally before you commit. The
 `commit-check` task and CI compile Swift with `-warnings-as-errors`, but a
 plain `swift build` does not. So a warning that a plain build accepts fails
 the commit check and CI.
