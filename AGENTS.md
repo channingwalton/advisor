@@ -30,8 +30,8 @@ Read the document that matches the task:
   lines, drives automatic cards (`autoPipeline.ts`). `lanes.ts` holds the
   pooled research and query lanes, and `oneShot.ts` the one-shot reply, document
   and summary lanes. NDJSON over stdio to the app (`src/protocol.ts`, both directions).
-- `quint/`: a Quint spec of each stateful component, with a check script and
-  a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
+- `quint/`: Quint specs of components whose order of events matters, with a
+  check script and a trace script. The trace-replay tests (`*.trace.test.ts` in the sidecar,
   `*TraceTests.swift` in the app) replay the spec's traces on the real code.
   See *Spec-first changes* below.
 - `.agents/skills/`: copies of the official Quint skills, and of `quint-mbd`.
@@ -83,19 +83,23 @@ the commit check and CI.
 
 ## Spec-first changes
 
-The Quint specs in `quint/` state what the stateful components do, and the
-code follows them. Work spec-first: add the property to the spec and see it go
+The Quint specs in `quint/` state what their components do, and the code
+follows them. Work spec-first: add the property to the spec and see it go
 red, make the spec pass, and change the code last. Follow *Work spec-first* in
 [quint/README.md](quint/README.md) before you write code when you:
 
 - change what a component with a spec does, or fix a bug in one (the README
   lists the specs);
-- add a component that holds state, such as a queue, a pool, a lifecycle or a
-  lock;
+- add a behaviour whose correctness depends on an order of events, such as
+  concurrent tasks, callbacks, a crash or a late effect;
 - make the code rely on a behaviour of the Claude or Codex CLI.
 
 A plan or an issue for such a change names the spec, and the property that
 goes red first.
+
+State alone is no reason for a new spec. When no spec covers a behaviour,
+follow *Choose the method* in the README: write the claim, choose the simplest
+check that can show its fault, and give the reason.
 
 Use the Quint skills in `.agents/skills/` (linked from `.claude/skills`):
 `quint-lang` for the syntax, the CLI and counterexample traces,

@@ -1,7 +1,7 @@
 # Quint specs
 
-This folder holds an executable [Quint](https://quint-lang.org) spec of each
-stateful component of Advisor. Each spec models the fields of the code and an
+This folder holds executable [Quint](https://quint-lang.org) specs of
+components of Advisor. Each spec models the fields of the code and an
 abstract model of what the component must do, and its invariants say that the
 two agree. Random runs of eighteen of the specs are replayed on the real
 code, so that a test fails when the code and its spec disagree.
@@ -497,12 +497,39 @@ the Apache License 2.0 (a `LICENSE` file is in each folder). To update them,
 copy the folders `skills/quint-*` and `LICENSE` from a newer commit, and change
 the commit here. Do not edit any of the four here, which are all copies.
 
+### Choose the method
+
+Do these steps when no spec covers the behaviour. Start from the claim, not
+from the code: a component that holds state does not need a spec for that
+reason alone.
+
+1. Write the claim in one sentence, and a sequence or an input that breaks it.
+2. Choose the simplest check that can show that fault.
+   [DECISIONS.md](../.agents/skills/quint-mbd/DECISIONS.md) compares the
+   methods.
+   - Add a spec when the claim depends on an order of events that the code
+     does not control: concurrent tasks, callbacks, a crash, a late effect or
+     a rule over a history. See *Add a spec*.
+   - Use unit or property tests when one input gives one result, or when one
+     caller makes a sequence of local calls.
+   - Use a temporary model when the question is which rule to choose. Keep it
+     in `quint/experiments/`, where `check.sh` does not look, and delete it
+     when the decision has its tests.
+3. Give the method and the reason in the plan, the issue or the commit message.
+   If you choose tests for a claim that depends on an order of events, say why
+   they are enough.
+
+The specs in the table stay in force, with their replay. To remove one, first
+show that other checks cover its invariants, its scenarios and its
+counterexample instances.
+
 ### Update a spec
 
-Do these steps for a new behaviour and for a bug fix.
+Do these steps for a new behaviour and for a bug fix in a component with a
+spec.
 
-1. Find the spec of the component in the table above. If the component holds
-   state and has no spec, add one first (see *Add a spec*).
+1. Find the spec of the component in the table above. If the component has no
+   spec, choose the method first (see *Choose the method*).
 2. Write the property: an invariant, an observation or a scenario test that
    states the intended behaviour. For a bug, the property states what the bug
    breaks. Run `bash quint/check.sh`, and make sure that it fails. If it
@@ -540,11 +567,16 @@ Claude part of it; no SDK test checks the Codex part.
 
 ### Add a spec
 
-1. Write `<Spec>.qnt` and `<Spec>_test.qnt` on the pattern of the others: the
-   fields of the code, an abstract model, and `invariant` definitions that
-   compare the two.
-2. Give each action an `observation`. Declare an observation that only one
-   instance reaches in the module of that instance.
+Add a spec only when *Choose the method* leads to one.
+
+1. Write `<Spec>.qnt` and `<Spec>_test.qnt` on the pattern of the others. Take
+   the `invariant` definitions from the requirement, not from the code. Keep
+   only the state that the claim needs, and include each party that can change
+   the result, such as the user, the sidecar or a CLI. Mirror the fields of the
+   code only when the claim is about them.
+2. Give each important precondition, order, failure and edge state an
+   `observation`. Declare an observation that only one instance reaches in the
+   module of that instance.
 3. Model each lock or guard as a `const`, and add an instance without it. That
    instance must find a violation.
    If the component must reach a state, such as the end of a close, add a
@@ -552,8 +584,10 @@ Claude part of it; no SDK test checks the Codex part.
 4. Add the instances to `check.sh`, with the invariants that each
    counterexample instance must break, and a row to the table in *The specs*.
    An entry can name several invariants: the instance must break each one.
-5. To replay the spec, add a `generate` line for its instance to
-   `generate-traces.sh`, with a folder that starts with `app/` or `sidecar/`,
+5. Decide whether to replay the spec, and give the reason in its header.
+   Replay it when a change to the code can break the rule across calls, and a
+   test can drive the real code. To replay it, add a `generate` line for its
+   instance to `generate-traces.sh`, with a folder that starts with `app/` or `sidecar/`,
    and write a `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the
    pattern of the others. The line must meet the miss chance with at most
    `MAX_TRACES` traces (see *The miss chance*).
