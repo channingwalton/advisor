@@ -76,6 +76,7 @@ INSTANCES=(
   SessionFolderWatch.qnt:SessionFolderWatchLive
   OneShotLanes.qnt:OneShotLanesSmall
   OneShotLanes.qnt:OneShotLanesLive
+  SessionFlow.qnt:SessionFlowSmall
 )
 
 # The instances that must break invariants, as FILE:MODULE:INVARIANT[,INVARIANT...].
@@ -194,6 +195,17 @@ COUNTEREXAMPLES=(
   SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:noWaitWithoutSidecar
   SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:awaitedAreWaiting
   SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:liveSidecarUsesItsAuth
+  SessionFlow.qnt:SessionFlowNoTimeout:nothingWaitsForEver
+  SessionFlow.qnt:SessionFlowNoRequestCheck:noCardOfAnotherWindow
+  SessionFlow.qnt:SessionFlowNoFailAwaited:everyAskShows
+  SessionFlow.qnt:SessionFlowNoFailResearching:nothingWaitsForEver
+  SessionFlow.qnt:SessionFlowNoFailResearching:noCardOnAGoneSidecar
+  SessionFlow.qnt:SessionFlowNoSessionReplay:questionSeesItsSession
+  SessionFlow.qnt:SessionFlowNoLocalCancel:closeStopsCards
+  SessionFlow.qnt:SessionFlowNoReplyLock:noAnswerLost
+  SessionFlow.qnt:SessionFlowQuickFollowUp:noAnswerLost
+  SessionFlow.qnt:SessionFlowQuickFollowUp:closeStopsCards
+  SessionFlow.qnt:SessionFlowLateFrame:nothingWaitsForEver
 )
 
 fail() {

@@ -241,6 +241,7 @@ later step of the component:
 | WriteDebounce | It calculates a delay, and `writeByDeadline` bounds it in time |
 | StallDetector | It only answers calls. `stallReportedAtCheck` says that the first check past the threshold reports, and MainThreadWatchdog says that the checks come |
 | RestartBudget, Transcript | Each call returns its result at once, and nothing waits |
+| SessionFlow | Without the user, its reactions come to an end. `nothingWaitsForEver` says that nothing waits when no reaction can run, so no quiet point is needed |
 | ClassifierSession | Each pass is one turn of the agent session, and AgentSession and CodexSession check that the turn ends |
 | TranscriptAutoScroll | Its invariants hold after each event, and nothing waits |
 
@@ -285,6 +286,12 @@ The replayed specs are marked "yes" in the last column.
 | SessionWriter | `App/Sources/Advisor/SessionWriter.swift` (the title fields), the toolbar's handlers in `TranscriptView.swift`, `renameSession`, `applyTags` | The title that the user gave the session | `writerHoldsIntent`, `diskHasIntent`, `browserAgrees` | yes |
 | TranscriptAutoScroll | `App/Sources/Advisor/TranscriptAutoScroll.swift`, and its calls in `TranscriptView.swift` | The user's intent: follow the tail or not, from the cause of each change; whether the user reads a card that they opened or closed | `followAgrees`, `holdAgrees`, `holdIsAwayFromBottom`, `scrollUpStops`, `restAtBottomFollows`, `restAwayKeepsOff`, `fitFollows`, `layoutKeepsFollow`, `contentChangeEndsAtBottom`, `interimChangeEndsAtBottom`, `interimLeavesOpenedCard`, `jumpStaysOnEntry`, `entryKeepsOff` | yes |
 | SessionFolderWatch | `App/Sources/Advisor/SessionFolderWatch.swift`, and its use in `SessionsView.swift` | The changes by another app that the browser owes the user | `noLostChange`, `noStopInsideCallback`, `watchesListed`; liveness: `browserSettlesInTime` | no |
+| SessionFlow | Both sides: the window's actions in `TranscriptView.swift`, `AppServices.swift` and `SidecarManager.swift`, and `main.ts`, `lanes.ts`, `oneShot.ts`, `guardedRun.ts` and `cancel.ts` in the sidecar | Each question: the card, the window and the session that it belongs to | `nothingWaitsForEver`, `noCardOnAGoneSidecar`, `everyAskShows`, `answersOnOwnCard`, `noAnswerLost`, `noCardOfAnotherWindow`, `questionSeesItsSession`, `closeStopsCards` | no |
+
+SessionFlow is the integration spec. The other specs each check one component
+and assume what its neighbours do. SessionFlow models each component in little
+detail, and checks that they fit together: Listen, an Ask, a follow-up, Stop,
+Resume, the close, and a crash of the sidecar.
 
 Each spec's header gives its full scope. Each test file (`<Spec>_test.qnt`)
 follows the unit tests of its component.
@@ -358,6 +365,30 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `SessionFolderWatchNoReportReload` | The reload for a report of the watch | A change by another app never reaches the browser |
 | `SessionFolderWatchNoConfigReload` | The reload for a new session folder (#159) | The browser keeps the old folder |
 | `MainThreadWatchdogRepeatedPing` | `guard pending == nil` in `ping` | Each tick measures from a new ping, and no stall is reported |
+| `SessionFlowNoTimeout` | The timeout of a run | A hung agent never answers, and its card researches for ever |
+| `SessionFlowNoRequestCheck` | `acceptsCard` | A card whose request the close gave up shows in the next window |
+| `SessionFlowNoFailAwaited` | `failAwaitedCards` at a crash | A question that waits for its card disappears |
+| `SessionFlowNoFailResearching` | `failResearchingCards` at a crash (#49) | A card of the crashed sidecar researches for ever |
+| `SessionFlowNoSessionReplay` | The session start that `restart` sends | The new sidecar answers the next question without the session |
+| `SessionFlowNoLocalCancel` | `cancelledLocally` in `Card.apply` | A stream frame on its way at the close shows a card as researching again |
+| `SessionFlowNoReplyLock` | The hidden reply field while a card answers a follow-up | Two follow-ups run on one card, and the later answer replaces the earlier one |
+| `SessionFlowQuickFollowUp` | The assumption that the `cancelled` frame of a skip comes before the user sends a follow-up in that card | The frame ends the follow-up in the app but not in the sidecar, and a second follow-up can replace its answer |
+| `SessionFlowLateFrame` | The assumption that no frame of a process comes after its termination handler | A stream frame makes a failed card research again, for ever |
+| `RestartBudgetNoLimit` | The limit of `take` | A source that fails at once starts again without end |
+| `RestartBudgetCountsRefusals` | The rule that a refusal uses no attempt | Calls that come often keep the window full |
+| `WriteDebounceNoMaximum` | The maximum wait | Changes that keep coming put the write off without end |
+| `WriteDebounceNoClear` | The reset of `firstChange` in `written()` | The maximum counts from a change that is already written |
+| `StallDetectorRepeats` | The `reported` check of `check` | Each check reports the same stall again |
+| `StallDetectorNoReset` | The reset of `reported` in `replied` | Only the first stall is reported |
+| `AsyncQueueNoHandOver` | The waiting call that `push` serves | A later call takes the value before the call that waits |
+| `AsyncQueueNoRelease` | The release of the waiting calls in `end()` | A call waits after the end of the queue |
+| `TranscriptClearKeepsCursors` | The reset of the cursors in `clear` | A reader skips the first lines of a new session |
+| `TranscriptForgetKeepsCursor` | The reset of the cursor in `forget` | A new agent session never gets the lines that the dropped one had |
+| `OneShotLanesNoCap` | The check of the cap | More replies or document tasks run at the same time than the cap allows |
+| `CardFramesNoInterval` | The interval of the throttle | A frame goes to the app for each piece of text |
+| `CardFramesNoTrailing` | The trailing timer of the throttle | The last text before a pause of the agent does not show |
+| `AutoPipelineNoQueueBound` | The bound of the research queue | The queue grows without end |
+| `AutoPipelineNoWarmUpHold` | The warm-up that marks its lane as busy (#168) | A card starts on the lane of the warm-up, and waits behind its turn |
 
 `ClassifierSessionLostColdTurn` and `AgentSessionWarmUp` show what goes wrong
 without a behaviour of the Claude CLI, not without a guard in the code.
@@ -396,6 +427,9 @@ the sidecar: a running sidecar answers each request that it got.
   *Bounded liveness*) in the specs that have a `<Spec>Live` instance. Without
   a quiet point, no check says that a step happens.
 - Real time in a liveness bound: the bound counts steps, not seconds.
+- The links between the specs. Where a spec assumes what another one checks,
+  only its comments say so. SessionFlow checks the path of a question, not the
+  automatic cards, the summary or the audio.
 - In RecordingClose, a final that a speech engine emits after the drain
   starts: a slow engine can still miss the deadline with it.
   `#close-mic-delay` covers the finals that already wait in the echo delay.
