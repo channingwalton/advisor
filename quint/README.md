@@ -1,10 +1,11 @@
 # Quint specs
 
-This folder holds executable [Quint](https://quint-lang.org) specs of
-components of Advisor. Each spec models the fields of the code and an
-abstract model of what the component must do, and its invariants say that the
-two agree. Random runs of eighteen of the specs are replayed on the real
-code, so that a test fails when the code and its spec disagree.
+Advisor uses executable [Quint](https://quint-lang.org) specs to explore
+orders of events that can change an outcome. For each rule, choose how to
+check it before deciding to model it (see *Choose the method*). We simulate
+20 specs and replay traces from 15 on the code, including the sidecar half
+of CardFrames. These are bounded samples. A replay checks only the actions
+and effects the test can drive and observe.
 
 ## Run the checks
 
@@ -106,11 +107,16 @@ the replay tests. Before a plain `npm test` or `swift test`, run
 `bash quint/generate-traces.sh`. Without traces, each replay suite fails with
 that instruction.
 
-A replay test reads the traces in order. For each state, it calls the same
-operation on the real object, with the picked values. Then it compares the
-private fields of the object, and the value that the call returned, with the
-state of the spec. A test that finds no trace files fails. A complete generation
-writes a manifest for each of Swift and the sidecar. The commit check, CI and
+A replay calls the real object with the values picked in each step. Compare
+the result and observable effects against the abstract history. For example,
+Transcript checks that each reader's previous and unseen entries together
+cover the conversation. DocumentRequestHandlers checks which captures are
+still alive and the frames they received. Inspect private state only where
+the relevant claim would otherwise be invisible, such as a bound on retained
+work. A test that finds no trace files fails.
+
+A complete generation writes a manifest for each of Swift and the sidecar.
+The commit check, CI and
 replay tasks run the tests through `verify-replay.sh`. Each replay leaves one
 receipt after its checks. The wrapper uses a new receipt folder on every run
 and compares it with the manifest only if the test runner passes. A filtered-out
@@ -128,7 +134,7 @@ flowchart LR
   traces --> replay["Replay test<br/>*.trace.test.ts<br/>*TraceTests.swift"]
   tmp -.-> replay
   code["Real code<br/>(TypeScript, Swift)"] --> replay
-  replay -->|"for each state: call the action,<br/>then compare fields and results"| verdict{Equal?}
+  replay -->|"for each state: call the action,<br/>then compare results and effects"| verdict{Equal?}
   verdict -->|yes| pass[Pass]
   verdict -->|no| fail["Fail: names the trace,<br/>the state and the action"]
 ```
@@ -157,7 +163,7 @@ flowchart LR
 
 Some instances exist only for the replay. Their constants are the constants of
 the code (`AutoPipelineReplay`), or they make a rare state more frequent
-(`StallDetectorReplay`, `RecordingCloseReplay`, `RecorderLifecycleReplay`).
+(`RecordingCloseReplay`, `RecorderLifecycleReplay`).
 
 ## The miss chance
 
@@ -218,8 +224,8 @@ do not depend on the quiet point. A guard that a liveness invariant depends on
 is a constant, and an instance without it must break the invariant (see
 *Counterexample instances*).
 
-Where a component relies on another one, its spec assumes what the other one
-proves: AutoPipeline, LanePool and QueryLanes assume that each card and each
+A component can assume a rule that another spec checks under its own
+assumptions. AutoPipeline, LanePool and QueryLanes assume that each card and each
 agent turn ends, which CardFrames, AgentSession and CodexSession check.
 RecordingControl assumes that each start operation ends, which
 RecorderLifecycle checks, and RecorderLifecycle assumes that each call of a
@@ -238,9 +244,7 @@ later step of the component:
 | Spec | Why |
 | --- | --- |
 | AsyncQueue | `push` gives its value to a waiting call in the same step, and `end` releases every waiting call (`noValueAndWaiterTogether`) |
-| WriteDebounce | It calculates a delay, and `writeByDeadline` bounds it in time |
-| StallDetector | It only answers calls. `stallReportedAtCheck` says that the first check past the threshold reports, and MainThreadWatchdog says that the checks come |
-| RestartBudget, Transcript | Each call returns its result at once, and nothing waits |
+| Transcript | Each call returns its result at once, and nothing waits |
 | SessionFlow | Without the user, its reactions come to an end. `nothingWaitsForEver` says that nothing waits when no reaction can run, so no quiet point is needed |
 | ClassifierSession | Each pass is one turn of the agent session, and AgentSession and CodexSession check that the turn ends |
 | TranscriptAutoScroll | Its invariants hold after each event, and nothing waits |
@@ -274,9 +278,6 @@ The replayed specs are marked "yes" in the last column.
 | CodexSession | `sidecar/src/codex.ts` (`CodexAgentSession`) | The queued tasks in run order, and the turns that started | `atMostOneRunning`, `startsInRunOrder`, `firstTurnCarriesPrompt`, `threadIsLive`; liveness: `tasksResolveInTime`, `queuedTasksStartInTime` | no |
 | CardFrames | `sidecar/src/lanes.ts` (`runCard`), `guardedRun.ts`, `cancel.ts`, `Card.apply` in `SidecarManager.swift`, `stopAgents` in `AppServices.swift`, and `onCancelCard` and `onDeleteCard` in `TranscriptView.swift` | The frames that each card sent, with their bodies, the cards that the user stopped, and what the app shows | `openFirst`, `terminalIsFinal`, `terminalHoldsWholeText`, `throttleSpacing`, `textFramedInTime`, `cancelWins`, `localCancelStands`, `activityOnlyWhileResearching`; liveness: `runsEndInTime`, `cardsSettleInTime`, `stoppedRunsEndInTime` | the sidecar's half |
 | OneShotLanes | `sidecar/src/oneShot.ts` (`OneShotLanes`), `lanes.ts` (`OneShotSlots`), `cancel.ts`, `guardedRun.ts` | The frames of each request, and the cancels that reached it | `capHolds`, `everyRequestAnswered`, `cancelledBounded`, `noFrameAfterCancel`, `endedRunAnswered`; liveness: `requestsSettleInTime` | yes |
-| WriteDebounce | `App/Sources/Advisor/WriteDebounce.swift` | The changes since the last write | `delayAgrees`, `writeByDeadline` | yes |
-| RestartBudget | `App/Sources/Advisor/CaptureRecovery.swift` (`RestartBudget`) | The `take` calls, with their times and results | `attemptsAreRecentGrants`, `resultAgrees`, `windowBound` | yes |
-| StallDetector | `App/Sources/Advisor/MainThreadWatchdog.swift` (`StallDetector`) | The pings, the answers and the reports | `oneReportPerStall`, `reportsPassThreshold`, `stallReportedAtCheck`, `repliedAgrees` | yes |
 | MainThreadWatchdog | `App/Sources/Advisor/MainThreadWatchdog.swift` (`MainThreadWatchdog`) | The main queue: the ping block that waits in it | `mutualExclusion`, `noFalseStall`, `oneReportPerStall`; liveness: `stallReportedInTime`, `stallEndsInTime` | no |
 | DocumentRequestHandlers | `App/Sources/Advisor/SidecarManager.swift` (`DocumentRequestHandlers`) | The status of each request, and the frames that it got | `handlersAreOpen`, `noFrameAfterTerminal`, `statusAgreesWithFrames`; liveness: `requestsSettleInTime` | yes |
 | SidecarSupervisor | `App/Sources/Advisor/SidecarManager.swift` (`SidecarManager`), `SidecarTasks.swift`, and `stopAgents` and `releaseRecording` in `AppServices.swift` | The history of each request, the live session, the generation that runs each card, and why the restart budget was reset | `oneCardPerRequest`, `noWaitWithoutSidecar`, `liveSessionReplayed`, `noSessionAfterItEnds`, `liveSidecarUsesItsAuth`, `staleCallbackChangesNothing`, `noSpawnAfterAStop`, `noCardOnAGoneSidecar`, `budgetResetsForAReason`, `crashStatusStays`, `noAutomaticCardOutsideASession`; liveness: `requestsSettleInTime`, `supervisorSettlesInTime`, `discardedLeaveInTime`, `cardsSettleInTime` | yes |
@@ -338,7 +339,7 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `CardFramesNoInterrupt` | The assumption that an interrupt that the agent answers ends the run (Codex stops the turn; Claude ends it with a `result`) | A card that the user stopped holds its lane until the task timeout |
 | `CardFramesStreamAfterCancel` | The check in `Card.apply` of a card that Stop and Close cancelled (the code before 2026-12-08) | A stream frame in flight at Stop and Close shows the card as streaming again |
 | `OneShotLanesUnregistered` | The reply and summary lanes in the lists that a cancel searches | A cancelled reply sends frames after its cancelled frame |
-| `OneShotLanesNoCleanup` | `cancelledCards.delete(id)` in the `finally` | The set grows (#55), and a re-summarise after a cancelled summary sends no frame |
+| `OneShotLanesNoCleanup` | `cancelledCards.delete(id)` in the `finally` | The set grows (#55). A test run that reuses a cancelled id sends no frame |
 | `OneShotLanesUnguardedLane` | `OneShotSlots.take`: the lane is made before the slot is taken, and a throw fails the request | A reply or a document task whose lane cannot be made keeps its slot, and gets no frame |
 | `OneShotLanesNoTimeout` | The 180 s timeout of an agent turn | A hung agent holds its slot, and its request is never answered |
 | `OneShotLanesNoSlotRelease` | `release()` of the slot in the `finally` | The slot stays taken after the run ends, and the cap refuses later requests |
@@ -372,15 +373,9 @@ These instances must find a violation. `check.sh` fails if one does not.
 | `SessionFlowNoFailResearching` | `failResearchingCards` at a crash (#49) | A card of the crashed sidecar researches for ever |
 | `SessionFlowNoSessionReplay` | The session start that `restart` sends | The new sidecar answers the next question without the session |
 | `SessionFlowNoLocalCancel` | `cancelledLocally` in `Card.apply` | A stream frame on its way at the close shows a card as researching again |
-| `SessionFlowNoReplyLock` | The hidden reply field while a card answers a follow-up | Two follow-ups run on one card, and the later answer replaces the earlier one |
-| `SessionFlowQuickFollowUp` | The assumption that the `cancelled` frame of a skip comes before the user sends a follow-up in that card | The frame ends the follow-up in the app but not in the sidecar, and a second follow-up can replace its answer |
+| `SessionFlowNoReplyLock` | The guard at submission and the hidden field while a card answers a follow-up | Two follow-ups run on one card, and the later answer replaces the earlier one |
+| `SessionFlowNoReplyId` | The fresh run id for a follow-up | An old Skip can unlock a second reply that displaces the first, or allow a late update to undo Stop and Close |
 | `SessionFlowNoProcessCheck` | `process != nil` in the output handler | A stream frame that comes just after a crash makes a failed card research again, for ever |
-| `RestartBudgetNoLimit` | The limit of `take` | A source that fails at once starts again without end |
-| `RestartBudgetCountsRefusals` | The rule that a refusal uses no attempt | Calls that come often keep the window full |
-| `WriteDebounceNoMaximum` | The maximum wait | Changes that keep coming put the write off without end |
-| `WriteDebounceNoClear` | The reset of `firstChange` in `written()` | The maximum counts from a change that is already written |
-| `StallDetectorRepeats` | The `reported` check of `check` | Each check reports the same stall again |
-| `StallDetectorNoReset` | The reset of `reported` in `replied` | Only the first stall is reported |
 | `AsyncQueueNoHandOver` | The waiting call that `push` serves | A later call takes the value before the call that waits |
 | `AsyncQueueNoRelease` | The release of the waiting calls in `end()` | A call waits after the end of the queue |
 | `TranscriptClearKeepsCursors` | The reset of the cursors in `clear` | A reader skips the first lines of a new session |
@@ -401,6 +396,19 @@ start, and its invariants hold. If a new CLI fails that test, these two
 instances show the faults that follow. In the same way,
 `SidecarSupervisorSilent` shows what goes wrong without an assumption about
 the sidecar: a running sidecar answers each request that it got.
+
+### Assumptions across components
+
+A counterexample can expose a real risk even when the script expected it.
+For each assumption, identify who enforces it, how to check that boundary
+and what happens if it fails. Bring unresolved trade-offs to the developer.
+
+| Claim under pressure | Evidence and decision |
+| --- | --- |
+| An old Skip can arrive during a follow-up | **Enforced.** SessionFlow allows that order. The app gives each new turn its own id. `AwaitedCardsTests.swift` drives the message handler and `protocol.test.ts` checks the sidecar's use of the id. Both cover repeated summaries too, outside SessionFlow. |
+| A running sidecar eventually answers | **Open.** `SidecarSupervisorSilent` and `DocumentRequestHandlersSilent` show a stuck request. The app handles process exit, but a live, silent process can still leave a request waiting. An app deadline would also have to handle slow, legitimate replies. |
+| Each speech engine operation returns | **Open.** `RecorderLifecycleWedged` and `RecordingControlWedged` show what can block. The close deadline limits waiting at close. Ordinary start and stop still depend on the engine. |
+| An acknowledged interrupt ends the run | **Partly checked.** `CardFramesNoInterrupt` shows why this matters. The Claude SDK test exercises the real CLI. The equivalent Codex contract still needs independent evidence. |
 
 ## What the specs do not cover
 
@@ -429,7 +437,7 @@ the sidecar: a running sidecar answers each request that it got.
   a quiet point, no check says that a step happens.
 - Real time in a liveness bound: the bound counts steps, not seconds.
 - The links between the specs. Where a spec assumes what another one checks,
-  only its comments say so. SessionFlow checks the path of a question, not the
+  the scripts do not check that implication. SessionFlow covers a question, not the
   automatic cards, the summary or the audio.
 - In RecordingClose, a final that a speech engine emits after the drain
   starts: a slow engine can still miss the deadline with it.
@@ -448,18 +456,22 @@ the sidecar: a running sidecar answers each request that it got.
 
 ## Work spec-first
 
-The spec states the behaviour, and the code follows it. A change goes red in
-the spec first, then in the code, and the code changes last.
+Start with the behaviour the user needs. For a modelled design change,
+check the rule in the model first. A local rule in the same file may need
+only a direct test.
 
 ```mermaid
-flowchart LR
-  prop["1. Find the spec"] --> write["2. Write the property"]
-  write --> check{"check.sh<br/>fails?"}
-  check -->|"no: model the cause"| write
-  check -->|yes| spec["3. Change the spec<br/>until check.sh passes"]
-  spec --> red["4. Replay or unit test<br/>fails on the code"]
-  red --> code["5. Change the code<br/>until it passes"]
-  code --> commit["6. Commit together"]
+flowchart TD
+  claim["Claim and failure example"] --> choice{"What could fail?"}
+  choice -->|Local rule| direct["Unit or property test"]
+  choice -->|External contract| boundary["Integration test"]
+  choice -->|Competing actions| design{"Would a model change the decision?"}
+  design -->|No| direct
+  design -->|Yes| model["Explore the orders in Quint"]
+  model --> witness["Replay or targeted regression"]
+  direct --> check["Check the real behaviour"]
+  boundary --> check
+  witness --> check
 ```
 
 ### Quint skills for coding agents
@@ -499,53 +511,83 @@ the commit here. Do not edit any of the four here, which are all copies.
 
 ### Choose the method
 
-Do these steps when no spec covers the behaviour. Start from the claim, not
-from the code: a component that holds state does not need a spec for that
-reason alone.
+Choose for each claim, including changes to components already in the table.
+[DECISIONS.md](../.agents/skills/quint-mbd/DECISIONS.md) compares the methods.
 
-1. Write the claim in one sentence, and a sequence or an input that breaks it.
-2. Choose the simplest check that can show that fault.
-   [DECISIONS.md](../.agents/skills/quint-mbd/DECISIONS.md) compares the
-   methods.
-   - Add a spec when the claim depends on an order of events that the code
-     does not control: concurrent tasks, callbacks, a crash, a late effect or
-     a rule over a history. See *Add a spec*.
-   - Use unit or property tests when one input gives one result, or when one
-     caller makes a sequence of local calls.
-   - Use a temporary model when the question is which rule to choose. Keep it
-     in `quint/experiments/`, where `check.sh` does not look, and delete it
-     when the decision has its tests.
-3. Give the method and the reason in the plan, the issue or the commit message.
-   If you choose tests for a claim that depends on an order of events, say why
-   they are enough.
+1. State the rule in one sentence. Give an input or a plausible history that
+   breaks it, who controls each event and what the user would observe.
+2. Choose the cheapest check that distinguishes the correct behaviour from
+   that fault. Try types or a unit test for a local invariant, generated
+   histories for one caller with an explicit clock, and a real integration
+   test for an API, file, process or SDK contract.
+3. Consider Quint when independent actors can reorder effects and a few
+   examples would leave a material question unanswered. Name the competing
+   orders, the decision the model informs and the gap in the simpler check.
+   Discuss consequential choices and assumptions with the developer before
+   settling on the approach. Include the cost of keeping the model and any
+   replay in step. Record the decision and reason in the plan, issue or
+   change description.
+4. For a one-off design question, try a small model in `quint/experiments/`
+   (outside `check.sh`). Record the finding, preserve the regression on real
+   code and remove the experiment. Retain a spec when it will keep testing a
+   risk as the design evolves. Decide separately whether replay can test the
+   implementation through an observable boundary.
+5. Reassess an existing model when its rule changes. Keep it in step while
+   it carries a distinct claim. Before retiring it, map its invariants,
+   scenarios and counterexamples to replacement checks and show those
+   checks catch the faults. Name any coverage lost.
 
-The specs in the table stay in force, with their replay. To remove one, first
-show that other checks cover its invariants, its scenarios and its
-counterexample instances.
+### Which histories to keep
+
+Keep a small model where the order of independent actions still matters.
+For example, AsyncQueue has producers, waiting readers and an end signal.
+Its replay checks which reads resolve and drains the queue to check the
+whole sequence. Transcript checks what happens when an earlier read is
+acknowledged after a new line arrives. DocumentRequestHandlers checks
+delivery and release when cancellation, terminal frames and process exit
+compete. Revisit these choices if a direct test covers the same orders at
+lower cost.
+
+### Local timing rules
+
+One caller supplies the events and clock to each of these policies. The
+Swift tests in `App/Tests/AdvisorTests/TimingPolicyTests.swift` enumerate
+all short histories over selected inputs. The existing example tests keep
+the named scenarios. The surrounding asynchronous protocols retain their
+own checks.
+
+| Retired spec | Swift evidence | Faults caught in trial changes |
+| --- | --- | --- |
+| WriteDebounce | `writeDelayFollowsThePendingChanges` computes the deadline from the oldest pending change and latest edit. `WriteDebounceTests` covers quiet periods, the cap and a new batch. | Omitting the maximum wait or the reset after a write |
+| RestartBudget | `restartGrantsFollowTheSlidingWindow` compares grants and retained attempts with the full history. `CaptureRecoveryTests` covers exhaustion, refill and refusals. | Removing the limit, counting refusals or expiring an attempt one tick late |
+| StallDetector | `stallReportsFollowTheUnansweredPings` checks ping admission, first report at or beyond the threshold, suppression and reply duration. `StallDetectorTests` covers healthy and repeated stalls. | Repeating a report or failing to reset on reply |
+
+The trials applied each fault separately to a temporary copy of the Swift
+policy. The tests cover the selected inputs through five calls or events
+(six for stalls), with an extra deadline probe for writes. For each set of
+inputs they also sample 128 reproducible histories of 40 steps. They no
+longer compare the internal flag and timestamp layout at every step. The
+budget still checks retained storage. Ordering between the watchdog thread
+and the main thread remains in MainThreadWatchdog.
 
 ### Update a spec
 
-Do these steps for a new behaviour and for a bug fix in a component with a
-spec.
-
-1. Find the spec of the component in the table above. If the component has no
-   spec, choose the method first (see *Choose the method*).
-2. Write the property: an invariant, an observation or a scenario test that
-   states the intended behaviour. For a bug, the property states what the bug
-   breaks. Run `bash quint/check.sh`, and make sure that it fails. If it
-   passes, the spec does not model the cause yet: add the missing action, or
-   the missing assumption about the environment, until it fails.
-3. Change the spec until `check.sh` passes.
-4. Make a test fail on the current code:
-   - For a replayed spec, write its traces again
-     (`bash quint/generate-traces.sh <Spec>`), and run its replay test. It
-     fails when the traces reach the changed behaviour.
-   - Otherwise, or if the replay passes, write a unit test that fails.
-5. Change the code until the replay and unit tests pass. Run the commit check.
-6. Commit the spec and the code together. Git ignores the traces.
-
-When a spec seems wrong, find out why before you change it. A spec changes to
-agree with the intended behaviour, not with the current code.
+1. Identify the relevant claim and the parties involved. If the existing
+   spec already covers it and the implementation diverges, reproduce that
+   divergence directly in a replay or regression test. Leave the correct
+   rule intact.
+2. For a design change, express the requirement as an invariant or scenario.
+   Include the relevant failure or interleaving. Show the old design failing
+   and keep a witness that the critical order remains reachable.
+3. Change the design and run `bash quint/check.sh`. If a counterexample
+   depends on an environment assumption, check whether the real system
+   enforces it. If it can occur, fix the design or document the remaining
+   risk and decision. A passing negative test alone cannot settle that.
+4. Exercise the same fault on the real code. For replay, regenerate with
+   `bash quint/generate-traces.sh <Spec>`. If the replay cannot drive that
+   order, add a targeted regression at the boundary.
+5. Change the code, run the checks and keep the spec, tests and decision
+   together. Git ignores the traces.
 
 ### Assumptions about the CLIs
 
@@ -585,8 +627,9 @@ Add a spec only when *Choose the method* leads to one.
    counterexample instance must break, and a row to the table in *The specs*.
    An entry can name several invariants: the instance must break each one.
 5. Decide whether to replay the spec, and give the reason in its header.
-   Replay it when a change to the code can break the rule across calls, and a
-   test can drive the real code. To replay it, add a `generate` line for its
+   Prefer replay when it can drive the relevant orders and observe a result
+   that distinguishes a faulty implementation. Otherwise name the targeted
+   test or the remaining gap. To replay it, add a `generate` line for its
    instance to `generate-traces.sh`, with a folder that starts with `app/` or `sidecar/`,
    and write a `<spec>.trace.test.ts` or a `<Spec>TraceTests.swift` on the
    pattern of the others. The line must meet the miss chance with at most

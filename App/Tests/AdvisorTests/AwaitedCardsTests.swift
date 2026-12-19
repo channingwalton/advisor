@@ -123,8 +123,9 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     #expect(h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "them: Cedar is the billing rewrite."))
     #expect(h.services.agentsInFlight, "a re-summarise is agent work before its first frame comes")
 
+    let run = try await h.runId("summarise_live")
     h.services.stopAgents()
-    #expect(await eventually { h.cancels() == ["c1"] }, "\(h.cancels())")
+    #expect(await eventually { h.cancels() == [run] }, "\(h.cancels())")
     #expect(h.services.store.cards.first?.body == "The call settled on Cedar.", "the last summary stands")
 }
 
@@ -243,4 +244,126 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     h.services.sidecar.sendAuto(true)
     #expect(await eventually { h.child.sent().contains { $0["type"] as? String == "config" } })
     #expect(h.cancels() == ["c1"], "only the card that still researches")
+}
+
+// SessionFlow: the original answer wins the race with Skip. Its acknowledgement
+// can be delivered after the user has already started another turn.
+private extension Harness {
+    func update(_ id: String, _ state: String, _ body: String) {
+        services.sidecar.handle(type: "card_update", ["id": id, "state": state, "body": body])
+    }
+
+    func skipBeforeAnswer(kind: String) {
+        services.store.cards = [Card(id: "c1", created: Date(), kind: kind, title: "Cedar", body: "…", state: "pending")]
+        services.sidecar.sendCancel("c1")
+        update("c1", "done", "Original")
+    }
+
+    func reply(_ question: String) -> Bool {
+        services.sidecar.submitReply(to: "c1", question: question, transcript: "")
+    }
+
+    func runId(_ type: String, number: Int = 1) async throws -> String {
+        func frames() -> [[String: Any]] { child.sent().filter { $0["type"] as? String == type } }
+        try #require(await eventually { frames().count >= number })
+        return try #require(frames()[number - 1]["cardId"] as? String)
+    }
+}
+
+@MainActor
+@Test func req_card_run_lateSkipCannotUnlockReply() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "query")
+    try #require(h.reply("Who?"))
+    let first = try await h.runId("card_reply")
+    #expect(first != "c1")
+    h.update("c1", "cancelled", "cancelled")
+    #expect(h.services.agentsInFlight)
+    #expect(h.services.store.cards[0].replying)
+    #expect(!h.reply("Too soon"))
+    let answer = SessionMarkdown.replyBody(base: "Original", question: "Who?", answer: "Priya")
+    h.update(first, "done", answer)
+    try #require(h.reply("When?"))
+    let second = try await h.runId("card_reply", number: 2)
+    #expect(second != first)
+    h.update(first, "cancelled", "cancelled")
+    #expect(h.services.agentsInFlight)
+    let final = SessionMarkdown.replyBody(base: answer, question: "When?", answer: "Monday")
+    h.update(second, "done", final)
+    #expect(h.services.store.cards.map(\.id) == ["c1"])
+    #expect(h.services.store.cards.first?.persisted?.body == final)
+    #expect(!h.services.agentsInFlight)
+}
+
+@MainActor
+@Test func req_card_run_lateSkipCannotUndoClose() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "answer")
+    try #require(h.reply("Who?"))
+    let reply = try await h.runId("card_reply")
+    h.services.stopAgents()
+    #expect(await eventually { h.cancels() == ["c1", reply] })
+    h.update("c1", "cancelled", "cancelled")
+    h.update(reply, "pending", "…")
+    #expect(!h.services.agentsInFlight)
+    #expect(h.services.store.cards.first?.body == "Original")
+    h.update(reply, "done", "Original and answer")
+    #expect(h.services.store.cards.first?.persisted?.body == "Original and answer")
+}
+
+@MainActor
+@Test func req_card_run_lateSkipCannotStopNewSummary() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "summary")
+    try #require(h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "them: Cedar"))
+    let next = try await h.runId("summarise_live")
+    #expect(next != "c1")
+    #expect(!h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "Busy"))
+    h.update("c1", "cancelled", "cancelled")
+    #expect(h.services.summaryInFlight)
+    h.update(next, "done", "New summary")
+    #expect(h.services.store.cards.map(\.id) == ["c1"])
+    #expect(h.services.store.cards.first?.persisted?.body == "New summary")
+    #expect(!h.services.summaryInFlight)
+}
+
+@MainActor
+@Test func req_card_run_closeBlocksSummaryUntilItsOwnTerminalFrame() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "summary")
+    try #require(h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "them: Cedar"))
+    let next = try await h.runId("summarise_live")
+    h.services.stopAgents()
+    h.update("c1", "cancelled", "cancelled")
+    #expect(!h.services.sidecar.sendSummariseLive(cardId: "c1", transcript: "Too late"))
+    h.update(next, "cancelled", "cancelled")
+    #expect(h.services.store.cards.first?.persisted?.body == "Original")
+}
+
+@MainActor
+@Test func req_card_run_deleteCancelsTheReply() async throws {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "query")
+    try #require(h.reply("Who?"))
+    let reply = try await h.runId("card_reply")
+    h.services.sidecar.deleteCard("c1")
+    #expect(await eventually { h.cancels() == ["c1", reply] })
+    h.update(reply, "done", "Too late")
+    #expect(h.services.store.cards.isEmpty)
+}
+
+@MainActor
+@Test func req_card_run_unsentReplyKeepsTheAnswer() {
+    let h = Harness()
+    defer { h.close() }
+    h.skipBeforeAnswer(kind: "query")
+    let before = h.services.store.cards
+    h.services.sidecar.stop()
+    #expect(!h.reply("Who?"))
+    #expect(h.services.store.cards == before)
 }

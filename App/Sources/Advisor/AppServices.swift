@@ -70,7 +70,7 @@ final class AppServices: ObservableObject {
     /// comes. The shared sidecar keeps running for the Sessions browser.
     func stopAgents() {
         for idx in store.cards.indices where store.cards[idx].isResearching {
-            sidecar.sendCancel(store.cards[idx].id)
+            sidecar.sendCancel(store.cards[idx].runId)
             store.cards[idx].cancel()
         }
         sidecar.abandonAwaitedCards()
@@ -136,7 +136,7 @@ final class AppServices: ObservableObject {
         // A card still on its way for this recording must not enter the
         // next, and one that still researches can land nowhere now.
         sidecar.closeRecording()
-        for card in store.cards where card.isResearching { sidecar.sendCancel(card.id) }
+        for card in store.cards where card.isResearching { sidecar.sendCancel(card.runId) }
         store.sessionGeneration += 1
         store.utterances = []
         store.cards = []

@@ -7,8 +7,8 @@
  *
  * Two threads share the `detector` struct: the watchdog queue (`tick`) and
  * the main thread (`answer`, the block that `tick` queues on the main
- * queue). The `NSLock` guards the struct. StallDetector.qnt specifies the
- * struct; this spec reuses its rules and checks the sharing.
+ * queue). The `NSLock` guards the struct. TimingPolicyTests.swift checks
+ * the detector in isolation. This spec checks the sharing.
  *
  * Granularity: each `lock.withLock { ... }` body is a read of the struct and
  * a write of the changed copy, two steps, so the steps of the two threads can

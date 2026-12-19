@@ -24,6 +24,14 @@ struct Card: Identifiable, Equatable {
     /// App-only (never from the protocol): suppresses the cancel button and the
     /// reply field so a card can't take a second follow-up mid-answer.
     var replying: Bool = false
+    /// The first run uses the stable card id. Each subsequent run keeps its
+    /// own address, even after local cancellation, so a late frame can only
+    /// reach the run it belongs to. Neither id changes the note's contents.
+    fileprivate(set) var subsequentRunId: String?
+    var runId: String { subsequentRunId ?? id }
+    var canReply: Bool {
+        state == "done" && !replying && !cancelledLocally && kind != "summary" && !kind.isEmpty
+    }
     /// The card's last completed answer. A follow-up or re-summarise replaces
     /// `body` while it runs; this keeps the answer that was there, so the note
     /// never loses it and a cancelled one (or a failed re-summarise) can put it
@@ -689,20 +697,19 @@ final class SidecarManager {
                 ["type": "summarise_live", "id": $0, "transcript": transcript]
             } != nil
         }
+        guard let idx = store.cards.firstIndex(where: { $0.id == cardId && $0.kind == "summary" }),
+            !store.cards[idx].isResearching, !store.cards[idx].cancelledLocally
+        else { return false }
+        let runId = UUID().uuidString
         guard send([
-            "type": "summarise_live", "id": UUID().uuidString, "cardId": cardId, "transcript": transcript,
+            "type": "summarise_live", "id": runId, "cardId": runId, "transcript": transcript,
         ]) else {
-            // Fail the card as the sidecar fails a re-summarise that cannot run.
-            if let idx = store.cards.firstIndex(where: { $0.id == cardId }) {
-                store.cards[idx].apply(body: "failed: \(Self.notRunning)", state: "failed")
-            }
+            store.cards[idx].apply(body: "failed: \(Self.notRunning)", state: "failed")
             return false
         }
-        // Mark the card as the sidecar's first frame will, so the close guard
-        // counts the re-summarise and Stop and Close cancels it from the send.
-        if let idx = store.cards.firstIndex(where: { $0.id == cardId }) {
-            store.cards[idx].apply(body: "…", state: "pending")
-        }
+        // The close guard counts the re-summarise from the send.
+        store.cards[idx].subsequentRunId = runId
+        store.cards[idx].apply(body: "…", state: "pending")
         return true
     }
 
@@ -813,28 +820,42 @@ final class SidecarManager {
         send(["type": "config", "auto": enabled])
     }
 
-    func sendCancel(_ cardId: String) {
-        send(["type": "cancel", "cardId": cardId])
+    func sendCancel(_ runId: String) {
+        send(["type": "cancel", "cardId": runId])
     }
 
-    /// Follow-up typed into an existing card. The sidecar holds no card state, so
-    /// we send the card's current body (original answer + any prior turns), the
-    /// new question, and a recent transcript slice for resolving referents.
-    /// Returns false if the message couldn't be sent (sidecar down) so the caller
-    /// can skip the optimistic in-card edit rather than leaving a stuck spinner.
-    func sendCardReply(
-        cardId: String, kind: String, title: String, base: String, replyText: String,
-        transcript: String
-    ) -> Bool {
-        send([
+    func deleteCard(_ id: String) {
+        if let card = store.cards.first(where: { $0.id == id }), card.isResearching {
+            sendCancel(card.runId)
+        }
+        store.dismissCard(id)
+    }
+
+    /// Check the live card again, since the view may still show a reply field
+    /// from an earlier turn. Send first so a failed send leaves the draft and
+    /// the completed answer alone. SessionFlow.qnt checks this handover.
+    func submitReply(to id: String, question: String, transcript: String) -> Bool {
+        guard let idx = store.cards.firstIndex(where: { $0.id == id }) else { return false }
+        let card = store.cards[idx]
+        guard card.canReply else { return false }
+        let runId = UUID().uuidString
+        guard send([
             "type": "card_reply",
-            "cardId": cardId,
-            "kind": kind,
-            "title": title,
-            "base": base,
-            "replyText": replyText,
+            "cardId": runId,
+            "kind": card.kind,
+            "title": card.title,
+            "base": card.body,
+            "replyText": question,
             "transcript": transcript,
-        ])
+        ]) else { return false }
+
+        var updated = card
+        updated.subsequentRunId = runId
+        updated.body = SessionMarkdown.replyBody(base: card.body, question: question, answer: "…")
+        updated.replying = true
+        updated.state = "streaming"
+        store.cards[idx] = updated
+        return true
     }
 
     func sendLanes(_ count: Int) {
@@ -928,7 +949,7 @@ final class SidecarManager {
             openCard(obj)
         case "card_update":
             guard let id = obj["id"] as? String,
-                let idx = store.cards.firstIndex(where: { $0.id == id })
+                let idx = store.cards.firstIndex(where: { $0.runId == id })
             else { return }
             store.cards[idx].apply(
                 body: obj["body"] as? String, state: obj["state"] as? String,

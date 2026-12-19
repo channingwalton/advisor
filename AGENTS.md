@@ -84,23 +84,24 @@ the commit check and CI.
 
 ## Spec-first changes
 
-The Quint specs in `quint/` state what their components do, and the code
-follows them. Work spec-first: add the property to the spec and see it go
-red, make the spec pass, and change the code last. Follow *Work spec-first* in
-[quint/README.md](quint/README.md) before you write code when you:
+For each change, follow *Choose the method* in
+[quint/README.md](quint/README.md), even in a component with a spec. State
+the claim, a plausible way it could fail and the simplest check that would
+catch it. Record the choice and why in the plan, issue or change description.
+Prefer direct tests for local rules, including histories a single caller
+controls. Use integration tests for contracts with a real dependency.
 
-- change what a component with a spec does, or fix a bug in one (the README
-  lists the specs);
-- add a behaviour whose correctness depends on an order of events, such as
-  concurrent tasks, callbacks, a crash or a late effect;
-- make the code rely on a behaviour of the Claude or Codex CLI.
+For competing actions, crashes and late effects, consider which orders a
+model could expose that those tests would miss. Discuss consequential design
+choices, unresolved assumptions and the cost of a permanent model with the
+developer while the approach is still open. Routine corrections can follow
+an agreed design.
 
-A plan or an issue for such a change names the spec, and the property that
-goes red first.
-
-State alone is no reason for a new spec. When no spec covers a behaviour,
-follow *Choose the method* in the README: write the claim, choose the simplest
-check that can show its fault, and give the reason.
+When a modelled rule changes, work spec-first. Show the fault in Quint, fix
+the design and reproduce it on the real code before changing that code. If
+the spec already states the right rule, start with the failing replay or
+direct test. Keep relevant specs and tests in step. Check assumptions about
+the Claude or Codex CLI against the real CLI.
 
 Use the Quint skills in `.agents/skills/` (linked from `.claude/skills`):
 `quint-lang` for the syntax, the CLI and counterexample traces,

@@ -151,8 +151,11 @@ answer is added to the card, so a card becomes a short thread. A question that
 is not sent, for example because the sidecar is not running, stays in the box.
 Summary cards take no follow-ups. While a card researches, it shows what the agent does, such
 as *Searching the web for “…”* or *Thinking…*, and the answer shows as it is
-written. The ✕ beside *Researching* (**Skip this card**) stops it. The card
-stays in the window, marked cancelled, but the saved note leaves it out.
+written. The ✕ beside *Researching* (**Skip this card**) asks the agent to
+stop. If the first answer is cancelled, the card stays in the window marked
+cancelled and the saved note leaves it out. If the answer finished just as
+you clicked Skip, you can follow up straight away. The earlier Skip cannot
+interrupt the new answer or a new summary.
 
 A card keeps the answer that it already has. While a follow-up or a
 re-summarise runs, the saved note keeps the previous answer, and a cancel puts

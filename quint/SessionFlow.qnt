@@ -6,10 +6,10 @@
  * one component and assume what its neighbours do. This one is small in each
  * component, and checks that they fit together.
  *
- * Source, in the app: TranscriptView.swift (`submitQuery`, `submitReply`,
+ * Source, in the app: TranscriptView.swift (`submitQuery`, `onReply`,
  * `stopRecording`, `resumeRecording`, `onCancelCard`, `onDeleteCard`),
  * AppServices.swift (`stopAgents`, `endRecording`, `finishClose`), and
- * SidecarManager.swift (`Card.apply`, `Card.cancel`, `acceptsCard`,
+ * SidecarManager.swift (`submitReply`, `Card.apply`, `Card.cancel`, `acceptsCard`,
  * `awaitCard`, `handleTermination`, `restart`, `sendSessionStart`). In the
  * sidecar: main.ts (`handle`), lanes.ts (`runCard`, `QueryLanes`), oneShot.ts
  * (`reply`), guardedRun.ts and cancel.ts.
@@ -53,14 +53,17 @@
  *   the main queue after the termination handler. Until the restart, its
  *   generation is still the current one, so a stream frame makes a failed card
  *   research again, and nothing ends it.
+ * - USE_REPLY_ID = false: a follow-up reuses the original card id. A late
+ *   Skip acknowledgement ends the reply in the app alone, so a second reply
+ *   can replace its answer or the card can reopen during close.
  *
- * One constant is an assumption about time, which the code does not enforce.
- * An instance without it shows what goes wrong:
- * - SKIP_SETTLES_FIRST = false: the user skips a card whose answer is already
- *   on its way, and sends a follow-up before the `cancelled` frame of the skip
- *   comes back. That frame then ends the follow-up in the app, but not in the
- *   sidecar. A second follow-up runs beside the first, and the later answer
- *   replaces the earlier one.
+ * The app keeps the original card key and routes updates and cancellations
+ * by the current run id. The sidecar echoes that opaque id. A fresh reply id
+ * is the negative of its question number here, distinct from sidecar ids
+ * and from failed Asks. No assumption bounds the delay of a Skip.
+ * AwaitedCardsTests exercises these schedules through SidecarManager.
+ * The two processes have separate schedulers, so we check selected histories
+ * at the boundary instead of replaying this whole model.
  *
  * Left out: the audio and the transcript, the automatic cards
  * (AutoPipeline.qnt), the summary, the right-click actions (they run as an
@@ -87,17 +90,17 @@ module SessionFlow {
   const USE_SESSION_REPLAY: bool
   /// `cancelledLocally` in `Card.apply`.
   const USE_LOCAL_CANCEL: bool
-  /// The reply field is hidden while a card answers a follow-up.
+  /// The view and the send path both reject overlapping replies.
   const USE_REPLY_LOCK: bool
   /// The app drops a frame that comes after the crash of its sidecar.
   const USE_PROCESS_CHECK: bool
-  /// The assumption: the `cancelled` frame of a Skip comes before the user
-  /// sends a follow-up in the same card.
-  const SKIP_SETTLES_FIRST: bool
+  /// A new wire id separates the reply from earlier turns of the same card.
+  const USE_REPLY_ID: bool
 
   type CardState = Researching | ADone | AFailed | ACancelled
 
   type Card = {
+    runId: int,
     state: CardState,
     // The questions in the body.
     thread: List[int],
@@ -165,7 +168,7 @@ module SessionFlow {
   }
 
   type Event =
-    | FollowUpAnswered | FollowUpCutOff | RefusedCard | QuerySkipped | LateFrame | LateCancel | OverCap
+    | FollowUpAnswered | FollowUpCutOff | RefusedCard | QuerySkipped | LateFrame | LateCancel | OldSkipDropped | OverCap
     | AnsweredWhileStopped | ResumeRestarted | StreamAfterClose | AskedBeforeListen
 
   var app: App
@@ -206,7 +209,7 @@ module SessionFlow {
 
   /// `openCard`.
   pure def opened(f: Frame): Card = {
-    state: if (f.state == Failed) AFailed else Researching,
+    runId: f.card, state: if (f.state == Failed) AFailed else Researching,
     thread: f.thread, settled: List(), replying: false, cancelledLocally: false,
   }
 
@@ -221,7 +224,7 @@ module SessionFlow {
   /// it the negative of the question's number: the card has the request's id.
   pure def failedCards(cards: int -> Card, lost: Set[int]): int -> Card =
     lost.fold(cards, (m, q) => m.put(-q, {
-      state: AFailed, thread: [q], settled: List(), replying: false, cancelledLocally: false,
+      runId: -q, state: AFailed, thread: [q], settled: List(), replying: false, cancelledLocally: false,
     }))
 
   pure def homes(m: int -> int, lost: Set[int]): int -> int = lost.fold(m, (h, q) => h.put(q, -q))
@@ -243,17 +246,10 @@ module SessionFlow {
 
   def canAsk: bool = open and model.questions < MAX_QUESTIONS
 
-  /// A cancel of card `id`, or its `cancelled` frame, is in a channel.
-  def cancelOnItsWay(id: int): bool = or {
-    toSidecar.select(m => cancelOf(m) == id).length() > 0,
-    toApp.select(f => f.card == id and f.state == Cancelled).length() > 0,
-  }
-
   /// The reply field shows on a done card that does not reply.
   def canFollowUp(id: int): bool = and {
     canAsk,
     app.up,
-    SKIP_SETTLES_FIRST implies not(cancelOnItsWay(id)),
     app.cards.keys().contains(id),
     {
       val c = app.cards.get(id)
@@ -364,10 +360,11 @@ module SessionFlow {
     {
       val q = model.questions + 1
       val c = app.cards.get(id)
+      val runId = if (USE_REPLY_ID) -q else id
       all {
         app' = { ...app, cards: app.cards.set(id,
-          { ...c, state: Researching, thread: c.thread.append(q), replying: true }) },
-        toSidecar' = sends([Reply({ card: id, base: c.thread, question: q })]),
+          { ...c, runId: runId, state: Researching, thread: c.thread.append(q), replying: true }) },
+        toSidecar' = sends([Reply({ card: runId, base: c.thread, question: q })]),
         model' = {
           ...model,
           questions: q,
@@ -387,7 +384,7 @@ module SessionFlow {
     canSkip(id),
     app' = app,
     side' = side,
-    toSidecar' = sends([Cancel(id)]),
+    toSidecar' = sends([Cancel(app.cards.get(id).runId)]),
     toApp' = toApp,
     model' = model,
     seen' = seen,
@@ -398,7 +395,7 @@ module SessionFlow {
     app.cards.keys().contains(id),
     app' = { ...app, cards: without(app.cards, id) },
     side' = side,
-    toSidecar' = if (app.cards.get(id).state == Researching) sends([Cancel(id)]) else toSidecar,
+    toSidecar' = if (app.cards.get(id).state == Researching) sends([Cancel(app.cards.get(id).runId)]) else toSidecar,
     toApp' = toApp,
     model' = { ...model, deleted: model.deleted.union(Set(id)) },
     seen' = seen,
@@ -447,7 +444,7 @@ module SessionFlow {
       }),
     },
     side' = side,
-    toSidecar' = sends(researching.fold(List(), (l, id) => l.append(Cancel(id))).append(SessionEnd)),
+    toSidecar' = sends(researching.fold(List(), (l, id) => l.append(Cancel(app.cards.get(id).runId))).append(SessionEnd)),
     toApp' = toApp,
     model' = model,
     seen' = seen,
@@ -459,7 +456,7 @@ module SessionFlow {
     app.closing,
     app' = { ...app, closing: false, capture: Idle, awaited: Set(), cards: Map() },
     side' = side,
-    toSidecar' = sends(researching.fold(List(), (l, id) => l.append(Cancel(id)))),
+    toSidecar' = sends(researching.fold(List(), (l, id) => l.append(Cancel(app.cards.get(id).runId)))),
     toApp' = toApp,
     model' = { ...model, windows: model.windows + 1 },
     seen' = seen,
@@ -612,17 +609,26 @@ module SessionFlow {
 
   /// A `card_update` frame. An unknown card changes nothing.
   action receiveUpdate(f: Frame): bool = {
-    val known = app.cards.keys().contains(f.card)
+    val matching = app.cards.keys().filter(id => app.cards.get(id).runId == f.card)
+    val known = matching != Set()
+    val id = if (known) matching.getOnlyElement() else 0
+    // A completed reply for a card still here must reach it even if another
+    // reply displaced its run. Look up the original question independently.
+    val missed = not(known) and f.state == Done and f.thread.length() > 1
+      and app.cards.keys().contains(model.home.get(f.thread[0]))
+    val staleSkip = not(known) and f.state == Cancelled and app.cards.keys().contains(f.card)
     all {
-      app' = if (known) { ...app, cards: app.cards.set(f.card, applyFrame(app.cards.get(f.card), f)) } else app,
+      app' = if (known) { ...app, cards: app.cards.set(id, applyFrame(app.cards.get(id), f)) } else app,
       toSidecar' = toSidecar,
       model' =
-        if (known and f.state == Done) {
-          val settled = app.cards.get(f.card).settled
+        if (missed) { ...model, lostAnswer: true }
+        else if (known and f.state == Done) {
+          val settled = app.cards.get(id).settled
           { ...model, lostAnswer: model.lostAnswer or settled.select(q => not(has(f.thread, q))).length() > 0 }
         } else model,
       seen' =
-        if (not(known)) seen
+        if (staleSkip) seen.union(Set(OldSkipDropped))
+        else if (not(known)) seen
         else seen
           .union(if (f.state == Done and f.thread.length() > 1) Set(FollowUpAnswered) else Set())
           .union(if (f.state == Done and app.capture == Stopped) Set(AnsweredWhileStopped) else Set())
@@ -740,7 +746,10 @@ module SessionFlowSmall {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
+
+  /// A Skip acknowledgement arrived after a follow-up took the card.
+  observation oldSkipDropped: bool = seen.contains(OldSkipDropped)
 }
 
 /// Counterexample demo: a hung agent never ends its run. Its card researches for ever.
@@ -749,7 +758,7 @@ module SessionFlowNoTimeout {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = false, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a card whose request the close gave up shows in
@@ -759,7 +768,7 @@ module SessionFlowNoRequestCheck {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = false, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a crash drops a question that waits for its card, and
@@ -769,7 +778,7 @@ module SessionFlowNoFailAwaited {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = false,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a crash leaves the cards of the process as they
@@ -779,7 +788,7 @@ module SessionFlowNoFailResearching {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = false, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a restarted sidecar does not know the session, so
@@ -789,7 +798,7 @@ module SessionFlowNoSessionReplay {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = false, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a stream frame on its way at the close shows the
@@ -799,7 +808,7 @@ module SessionFlowNoLocalCancel {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = false,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
 /// Counterexample demo: a second follow-up starts while the first runs, and
@@ -809,17 +818,16 @@ module SessionFlowNoReplyLock {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = false, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = false, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).*
 }
 
-/// Counterexample demo of an assumption: a follow-up overtakes the `cancelled`
-/// frame of a skip.
-module SessionFlowQuickFollowUp {
+/// Without independent run ids, a Skip can cancel the next reply in the app.
+module SessionFlowNoReplyId {
   import SessionFlow(
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = false).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = false).*
 }
 
 /// Counterexample demo: a stream frame that comes after the crash of its
@@ -829,5 +837,5 @@ module SessionFlowNoProcessCheck {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = false, SKIP_SETTLES_FIRST = true).*
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = false, USE_REPLY_ID = true).*
 }

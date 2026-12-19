@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { OneShotLanes } from "./oneShot.js";
 import { utteranceLogLine, type Inbound, type Outbound } from "./protocol.js";
 
 // The protocol is written down twice — `Inbound`/`Outbound` in protocol.ts and
@@ -125,4 +126,34 @@ test("an utterance's text stays on its log line, quotes and newlines escaped", (
     utteranceLogLine("them", 'it said "done"\n[sidecar +1.0s] classify', true),
     'utterance(them): "it said \\"done\\"\\n[sidecar +1.0s] classify"',
   );
+});
+
+// SessionFlow: the app can send the next turn before it receives the Skip
+// acknowledgement. Drive the real cancel and one-shot paths with the wire
+// examples, including the ids the Swift handler uses for routing.
+test("#card-run Skip and a new turn produce updates for different runs", async () => {
+  const inbound = examples.appToSidecar.frames as Inbound[];
+  const skip = inbound.find((f) => f.type === "cancel")!;
+  const reply = inbound.find((f) => f.type === "card_reply")!;
+  const summary = inbound.find((f) => f.type === "summarise_live")!;
+  const sent: Outbound[] = [];
+  const lanes = new OneShotLanes({
+    makeLane: (name) => ({
+      name, busy: true,
+      session: { run: async () => ({ text: "Yes" }), interrupt: async () => {}, reset: () => {} },
+    }),
+    nextCardId: () => assert.fail("a later turn must update the original card"),
+    sessionContext: () => "", cancelledCards: new Set(), send: (frame) => sent.push(frame),
+  });
+  assert.equal(new Set([skip.cardId, reply.cardId, summary.cardId]).size, 3);
+  lanes.cancel(skip.cardId, []);
+  await lanes.reply(reply);
+  await lanes.summariseLive(summary);
+  assert.deepEqual(sent.map((f) => {
+    assert.equal(f.type, "card_update");
+    return [f.id, f.state];
+  }), [
+    [skip.cardId, "cancelled"], [reply.cardId, "pending"], [reply.cardId, "done"],
+    [summary.cardId, "pending"], [summary.cardId, "done"],
+  ]);
 });

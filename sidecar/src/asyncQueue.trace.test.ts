@@ -1,6 +1,6 @@
 /// Replays the traces of quint/AsyncQueue.qnt on the real AsyncQueue. After
-/// each step it checks that the private fields and the result of each call of
-/// `next()` equal the state of the spec. `quint/generate-traces.sh` writes the
+/// each step it checks the result of each call of `next()`. A final drain
+/// checks for lost or duplicated values. `quint/generate-traces.sh` writes the
 /// traces (see quint/README.md).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,22 +21,6 @@ function specResults(state: ItfState): Result[] {
     });
 }
 
-function specQueue(state: ItfState) {
-  return {
-    items: itf.list(state.variable("items")).map(itf.int),
-    waiting: itf.list(state.variable("resolvers")).length,
-    done: itf.bool(state.variable("done")),
-  };
-}
-
-function realQueue(q: AsyncQueue<number>) {
-  return {
-    items: [...q["items"]],
-    waiting: q["resolvers"].length,
-    done: q["done"],
-  };
-}
-
 const traces = loadTraces(traceFolder("AsyncQueue"));
 
 test("the AsyncQueue traces exist", () => {
@@ -48,7 +32,14 @@ for (const { file, states, recordReplay } of traces) {
     const q = new AsyncQueue<number>();
     const it = q[Symbol.asyncIterator]();
     const results: Result[] = [];
-    assert.deepEqual(realQueue(q), specQueue(states[0]), "state 0");
+    function read() {
+      const slot = results.length;
+      results.push({ tag: "Waiting" });
+      void it.next().then((r) => {
+        results[slot] = r.done ? { tag: "Done" } : { tag: "Value", value: r.value };
+      });
+    }
+    assert.deepEqual(results, specResults(states[0]), "state 0");
 
     for (const state of states.slice(1)) {
       const clue = `${file}, state ${state.index}, after ${state.action}`;
@@ -59,21 +50,27 @@ for (const { file, states, recordReplay } of traces) {
         case "end":
           q.end();
           break;
-        case "callNext": {
-          const slot = results.length;
-          results.push({ tag: "Waiting" });
-          void it.next().then((r) => {
-            results[slot] = r.done ? { tag: "Done" } : { tag: "Value", value: r.value };
-          });
+        case "callNext":
+          read();
           break;
-        }
         default:
           assert.fail(`${clue}: unknown action`);
       }
       await flush();
-      assert.deepEqual(realQueue(q), specQueue(state), clue);
       assert.deepEqual(results, specResults(state), clue);
     }
+
+    // Bound the drain by the input history. An unresolved next() will
+    // remain visible as Waiting instead of hanging the test.
+    const last = states[states.length - 1];
+    const pushed = itf.list(last.variable("pushed")).map(itf.int);
+    const delivered = itf.list(last.variable("delivered")).length;
+    q.end();
+    for (let i = delivered; i <= pushed.length; i++) read();
+    await flush();
+    assert.ok(results.every((r) => r.tag !== "Waiting"), `${file}: end left a waiter`);
+    assert.deepEqual(results.flatMap((r) => r.tag === "Value" ? [r.value] : []), pushed, `${file}: FIFO`);
+    assert.deepEqual(results.at(-1), { tag: "Done" }, `${file}: end of queue`);
     recordReplay();
   });
 }

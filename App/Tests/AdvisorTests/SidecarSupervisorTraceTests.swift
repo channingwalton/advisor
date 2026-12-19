@@ -205,7 +205,7 @@ private final class Replay {
         case "closeRecording":
             // What `AppServices.finishClose` does with the sidecar and the cards.
             manager.closeRecording()
-            for card in store.cards where card.isResearching { manager.sendCancel(card.id) }
+            for card in store.cards where card.isResearching { manager.sendCancel(card.runId) }
             store.cards = []
         case "abandonAwaitedCards": services.stopAgents()
         case "stop": manager.stop()

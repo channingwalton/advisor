@@ -291,9 +291,6 @@ generate CardFrames.qnt CardFramesSmall sidecar/CardFrames
 # in one session.
 TRACE_STEPS=60 generate AutoPipeline.qnt AutoPipelineReplay sidecar/AutoPipeline
 
-generate WriteDebounce.qnt WriteDebounceSmall app/WriteDebounce
-generate RestartBudget.qnt RestartBudgetSmall app/RestartBudget
-generate StallDetector.qnt StallDetectorReplay app/StallDetector
 generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall app/DocumentRequestHandlers
 generate TranscriptAutoScroll.qnt TranscriptAutoScrollSmall app/TranscriptAutoScroll
 generate RecordingControl.qnt RecordingControlGuarded app/RecordingControl

@@ -156,11 +156,13 @@ private func waitFor(_ predicate: () -> Bool) async -> Bool {
     sends("config") { h.manager.sendLanes(3) }
     sends("config") { h.manager.sendLogTranscriptText(true) }
     sends("cancel") { h.manager.sendCancel("k7p2-7") }
+    h.store.cards = [
+        Card(id: "k7p2-7", created: Date(), kind: "answer", title: "Cedar's rate limits",
+             body: "Cedar allows 100 a second.", state: "done"),
+        Card(id: "k7p2-9", created: Date(), kind: "summary", title: "Summary", body: "Cedar", state: "done"),
+    ]
     sends("card_reply") {
-        #expect(
-            h.manager.sendCardReply(
-                cardId: "k7p2-7", kind: "answer", title: "Cedar's rate limits", base: "Cedar allows 100 a second.",
-                replyText: "Is that per region?", transcript: transcript))
+        #expect(h.manager.submitReply(to: "k7p2-7", question: "Is that per region?", transcript: transcript))
     }
     sends("summarise_live") { #expect(h.manager.sendSummariseLive(cardId: nil, transcript: transcript)) }
     sends("summarise_live") { #expect(h.manager.sendSummariseLive(cardId: "k7p2-9", transcript: transcript)) }

@@ -918,7 +918,7 @@ module RecordingClose {
   }
 
   /// A debounced write fires (2 s after the last change, or at most 10 s
-  /// after the first one: WriteDebounce.qnt).
+  /// after the first one, checked by TimingPolicyTests.swift).
   action debouncedWrite: bool = all {
     canDebouncedWrite(world),
     become(saw(write(withWriter(world, { ...c.w, pending: false })), DebouncedWrite)),

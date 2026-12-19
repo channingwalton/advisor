@@ -29,13 +29,14 @@ export type Inbound =
   // sent on every preference edit so a change applies mid-session (the sidecar
   // acts only on a change); launch and session_start read it from config.json.
   | { type: "config"; auto?: boolean; lanes?: number; logTranscriptText?: boolean }
+  // Targets one run. The first run uses the id of the card that it opened.
   | { type: "cancel"; cardId: string }
   // Follow-up typed into an existing card. The sidecar holds no card state, so
   // the app sends everything needed to answer in context: the card's current
   // body (original answer + any prior follow-up turns), the new question, and a
   // recent transcript slice for resolving referents. Answered by a transient
   // one-shot session (outside the research pool), streamed back as card_update
-  // on the same cardId.
+  // on cardId, a fresh run id supplied by the app for each follow-up.
   | {
       type: "card_reply";
       cardId: string;
@@ -78,10 +79,9 @@ export type Inbound =
       document: string;
     }
   // Summarise the live session (issue #30). Carries the full transcript (not a
-  // delta) and produces a single "summary" card. `cardId` is set on re-summarise
-  // to the existing summary card, so the sidecar updates it in place rather than
-  // emitting a second card; absent the first time. Streamed back as card/card_update.
-  // `id` names the request: a new summary card carries it as `request`.
+  // delta) and produces a single summary card. A new card echoes `id` as
+  // `request`. On re-summarise, the app sets `cardId` to the fresh request id
+  // too, so the sidecar sends card_update and the app routes it to that card.
   | { type: "summarise_live"; id: string; cardId?: string; transcript: string }
   // Summarise a saved past transcript (the history browser). Self-contained like
   // ask_document; streamed back as document_answer on the request id.

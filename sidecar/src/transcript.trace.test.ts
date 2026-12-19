@@ -17,18 +17,20 @@ function framed(heading: string, ids: number[]): string {
   return `${heading}:\n<transcript>\n${text}\n</transcript>\n\n`;
 }
 
-function specState(state: ItfState) {
-  return {
-    items: itf.list(state.variable("items")).map(itf.int),
-    cursors: itf.map(state.variable("cursors")).map(([k, v]) => [itf.str(k), itf.int(v)]).sort(),
-  };
-}
-
-function realState(t: Transcript) {
-  return {
-    items: t.entries.map((e) => Number(e.id)),
-    cursors: [...t["cursors"].entries()].sort(),
-  };
+/// Use the history of what each reader received as the oracle. Include
+/// readers after clear/forget so that an old cursor cannot go unnoticed.
+function checkReaders(t: Transcript, state: ItfState, readers: Set<string>, clue: string) {
+  const conversation = itf.list(state.variable("conversation")).map(itf.int);
+  assert.deepEqual(t.entries.map((e) => Number(e.id)), conversation, clue);
+  const received = new Map(itf.map(state.variable("received")).map(([k, v]) =>
+    [itf.str(k), itf.list(v).map(itf.int)] as const));
+  for (const reader of readers) {
+    const prior = received.get(reader) ?? [];
+    const { fresh, end } = t.unseen(reader);
+    assert.equal(t.cursor(reader), prior.length, clue);
+    assert.equal(end, conversation.length, clue);
+    assert.deepEqual([...prior, ...fresh.map((e) => Number(e.id))], conversation, clue);
+  }
 }
 
 const traces = loadTraces(traceFolder("Transcript"));
@@ -40,11 +42,12 @@ test("the Transcript traces exist", () => {
 for (const { file, states, recordReplay } of traces) {
   test(`Transcript follows the Quint trace ${file}`, () => {
     const t = new Transcript();
-    assert.deepEqual(realState(t), specState(states[0]), "state 0");
+    const readers = new Set(states.slice(1).map((s) => itf.str(s.pick("r"))));
+    checkReaders(t, states[0], readers, "state 0");
 
     for (const state of states.slice(1)) {
       const clue = `${file}, state ${state.index}, after ${state.action}`;
-      const result = itf.list(state.variable("lastResult")).map(itf.int);
+      const result = itf.list(state.variable("expectedResult")).map(itf.int);
       const reader = () => itf.str(state.pick("r"));
       switch (state.action) {
         case "push":
@@ -62,7 +65,7 @@ for (const { file, states, recordReplay } of traces) {
         case "unseen": {
           const { fresh, end } = t.unseen(reader());
           assert.deepEqual(fresh.map((e) => Number(e.id)), result, clue);
-          assert.equal(end, itf.int(state.variable("lastEnd")), clue);
+          assert.equal(end, itf.int(state.variable("expectedEnd")), clue);
           break;
         }
         case "delta":
@@ -74,7 +77,7 @@ for (const { file, states, recordReplay } of traces) {
         default:
           assert.fail(`${clue}: unknown action`);
       }
-      assert.deepEqual(realState(t), specState(state), clue);
+      checkReaders(t, state, readers, clue);
     }
     recordReplay();
   });

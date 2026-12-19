@@ -22,12 +22,12 @@
  * The environment is the runs (`runs`): the request's kind and id, whether
  * the run goes on, whether a cancel reached it, and its frames to the app.
  *
- * Ids: a reply carries its card's id, a live summary the summary card's id
- * (a re-summarise reuses it), and a document task a new request id. The app
- * sends a request for an id only when no run of that id goes on: it shows a
- * card's reply field only for a done card that does not reply, and it keeps
- * Summarise off while a summary runs (`summaryInFlight`). The ids of each
- * kind are their own set.
+ * Replies, repeated summaries and document tasks have fresh run ids.
+ * SessionFlow.qnt checks reply routing across Skip and close. The app
+ * checks both forms of card update in AwaitedCardsTests.swift. This model
+ * assumes no simultaneous runs of one id but permits sequential reuse for
+ * every kind to stress cleanup, including a re-summarise with a reused id.
+ * The ids of each kind are their own set.
  *
  * Granularity: `guardedRun` sends a frame for each text event (the throttle
  * is left out: CardFrames.qnt specifies it), and its end and the `finally`
@@ -72,8 +72,8 @@
  *   that a cancel searches. A cancel then finds no lane, and the run sends
  *   its frames after the cancelled one.
  * - USE_CLEANUP = false removes `cancelledCards.delete(id)` from the
- *   `finally`. The set then grows, and a re-summarise after a cancelled
- *   summary sends no frame at all.
+ *   `finally`. The set then grows. Reusing a cancelled id in the model
+ *   also suppresses the next run's frames.
  * - USE_TIMEOUT = false removes the task timeout of `run`. A hung agent then
  *   holds its slot, its lane and the id of its cancel for ever.
  * - USE_SLOT_RELEASE = false removes `release()` from the `finally` of

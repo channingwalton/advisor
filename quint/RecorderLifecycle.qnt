@@ -67,7 +67,7 @@
  * generation, `drainTranscripts`), mute, the status texts, the device, and
  * the drain that a stop with no lifecycle work queues. The answer of the
  * restart budget is nondeterministic, or a count (ROLL_BUDGET);
- * RestartBudget.qnt specifies the budget.
+ * TimingPolicyTests.swift checks the sliding window.
  */
 module RecorderLifecycle {
   /// true models the `isCurrent(epoch)` checks. false removes them.

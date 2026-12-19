@@ -110,9 +110,9 @@ side to it (see *Protocol contract test*). Swift → sidecar:
 {"type":"note","id":"...","text":"<editorial note>","ts":...}
 {"type":"query","id":"q7","text":"...","action":"answer|context|factcheck","triggerId":"<utterance uuid>"}
 {"type":"config","auto":true,"lanes":3,"logTranscriptText":true}
-{"type":"cancel","cardId":"<card or request id>"}
-{"type":"card_reply","cardId":"...","kind":"answer","title":"...","base":"<card's current body>","replyText":"...","transcript":"them: ...\nme: ..."}
-{"type":"summarise_live","id":"s2","cardId":"<existing summary card, on re-summarise>","transcript":"..."}
+{"type":"cancel","cardId":"<current run or document request id>"}
+{"type":"card_reply","cardId":"<fresh run id>","kind":"answer","title":"...","base":"<card's current body>","replyText":"...","transcript":"them: ...\nme: ..."}
+{"type":"summarise_live","id":"s2","cardId":"s2","transcript":"..."}
 {"type":"ask_document","id":"d3","question":"...","document":"<the whole saved note>"}
 {"type":"research_document","id":"d4","action":"answer|context|factcheck","text":"<selected passage>","document":"<the whole saved note>"}
 {"type":"reply_document","id":"d5","kind":"answer","title":"...","base":"<card's current body>","replyText":"...","document":"<the whole saved note>"}
@@ -127,7 +127,7 @@ Sidecar → Swift:
 ```json
 {"type":"hello","version":1}
 {"type":"card","id":"...","request":"<query or summarise_live id>","trigger":"<utterance uuid>","kind":"answer|context|factcheck|query|summary","title":"...","body":"...","state":"pending|streaming|done|failed|cancelled"}
-{"type":"card_update","id":"...","body":"...","state":"pending|streaming|done|failed|cancelled","activity":"Searching the web for “…”"}
+{"type":"card_update","id":"<run id>","body":"...","state":"pending|streaming|done|failed|cancelled","activity":"Searching the web for “…”"}
 {"type":"document_answer","id":"d3","body":"...","state":"pending|streaming|done|failed|cancelled"}
 ```
 
@@ -1609,8 +1609,8 @@ one `> **SUMMARY**` card. Summarise again updates it in place.
 The summary covers the whole transcript, not the classifier's delta, so it runs
 on a transient one-shot session (`prompts.summaryTask`).
 
-- Live (`summarise_live`): the app sends the transcript and, on a repeat, the
-  card id; the sidecar answers with a `card_update` on that id.
+- Live (`summarise_live`): the app sends the transcript and, on a repeat, a
+  fresh run id in `cardId`. The sidecar answers with a `card_update` on that id.
   `SessionMarkdown.inline` writes the section from the done card.
 - Saved (`summarise_document`): the answer comes on the `document_answer`
   channel, and `SessionArchive.upsertSummary` replaces the section. It is
@@ -5066,6 +5066,33 @@ the picker offers (max). `codex.sdk.test.ts` checks against the real CLI that
 Default inherits the config, that each level replaces it, and that an
 unsupported level is not lowered. How the service answers such a level is not
 verified: a ChatGPT login refuses `gpt-5.5` at every level.
+
+## A live card has a stable id and each turn has its own run id (2026-12-18)
+
+An answer can finish while Skip travels to the sidecar. The user can then
+send a follow-up before the app receives the cancellation. With one id for
+both turns the old cancellation unlocked the reply field, so a second reply
+could overwrite the first. It could also clear the local cancellation from
+Stop and Close and let an in-flight update restart the spinner.
+
+The first run uses the id of the opening `card`. For a follow-up,
+`SidecarManager.submitReply` checks the current card again and sends a fresh
+UUID in `card_reply.cardId`. For a repeat of the live summary the same fresh
+UUID goes in both `summarise_live.id` and `cardId`. A first summary omits
+`cardId` and still awaits a new card. The sidecar already treats these ids
+as opaque and echoes the run id in `card_update.id`.
+
+After a successful send the app remembers the new run id, including after
+completion. It routes updates and sends Skip, Delete and close cancellations
+by that id. An old acknowledgement cannot affect the new run. This lets the
+user follow up immediately without waiting for a Skip acknowledgement.
+The feed keeps its original card id and the saved note format is unchanged.
+
+`SessionFlowNoReplyId` reproduces the old design. `SessionFlow` now allows
+the late delivery in normal runs. The `#card-run` tests exercise the app and
+sidecar ends of the protocol separately, including the summary case outside
+the model (F14d, F14e). See [the verification choices](quint/README.md#choose-the-method)
+for the distinction between this protocol and single-caller timing rules.
 
 ## Revisit as it grows
 

@@ -7,12 +7,15 @@ module SessionFlow_test {
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = true).* from "./SessionFlow"
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = true).* from "./SessionFlow"
 
   def card(id: int): Card = app.cards.get(id)
 
   /// The run of card `id` in the sidecar.
-  def runOf(id: int): Run = side.runs.filter(r => r.card == id).getOnlyElement()
+  def runOf(id: int): Run = {
+    val wireId = if (app.cards.keys().contains(id)) card(id).runId else id
+    side.runs.filter(r => r.card == wireId).getOnlyElement()
+  }
 
   /// The rules of the spec, at the end of a scenario.
   def rulesHold: bool = and {
@@ -113,32 +116,48 @@ module SessionFlow_test {
       .then(endRun(runOf(1), true)).then(appReceives)
       .expect(card(1).state == ACancelled and not(anyReactionCanRun) and rulesHold)
 
-  /// No second follow-up while a card answers one, and none while the
-  /// `cancelled` frame of a skip is on its way.
+  /// No second follow-up while a card answers one.
   run aBusyCardTakesNoFollowUpTest =
     answeredCard
       .then(followUp(1))
       .expect(not(canFollowUp(1)))
 
-  run aFollowUpWaitsForTheSkipTest =
-    init
-      .then(listen).then(ask).then(sidecarReceives).then(sidecarReceives).then(appReceives)
-      .then(endRun(runOf(1), true))
-      .then(skip(1))
-      .then(appReceives)
-      .expect(card(1).state == ADone and not(canFollowUp(1)))
-      .then(sidecarReceives).then(appReceives)
-      .expect(card(1).state == ADone and canFollowUp(1) and rulesHold)
+  run skipWhileAnswerInFlight =
+    init.then(ask).then(sidecarReceives).then(appReceives)
+      .then(endRun(runOf(1), true)).then(skip(1)).then(appReceives)
+      .then(followUp(1)).then(sidecarReceives).then(sidecarReceives)
+
+  run lateSkipCannotUnlockTheNextReplyTest =
+    skipWhileAnswerInFlight.then(appReceives)
+      .expect(card(1).replying and not(canFollowUp(1)) and card(1).thread == [1, 2])
+      .then(appReceives).then(endRun(side.runs.getOnlyElement(), true)).then(appReceives)
+      .expect(card(1).settled == [1, 2] and canFollowUp(1) and rulesHold)
+
+  run lateSkipCannotUndoCloseTest =
+    skipWhileAnswerInFlight.then(stopAndClose)
+      .then(appReceives).then(appReceives)
+      .expect(closeStopsCards and card(1).thread == [1])
+      .then(sidecarReceives)
+      .expect(side.cancelledCards.contains(side.runs.getOnlyElement().card))
+      .then(appReceives).then(endRun(side.runs.getOnlyElement(), true))
+      .expect(toApp == List() and rulesHold)
+
+  run deleteCancelsTheReplyTest =
+    skipWhileAnswerInFlight.then(delete(1)).then(sidecarReceives)
+      .expect(side.cancelledCards.contains(side.runs.getOnlyElement().card))
+      .then(endRun(side.runs.getOnlyElement(), true))
+      .then(appReceives).then(appReceives).then(appReceives)
+      .expect(app.cards == Map() and toApp == List() and rulesHold)
 }
 
-/// Without the assumption SKIP_SETTLES_FIRST, the follow-up ends in the app
+/// Without a fresh id for the follow-up, the follow-up ends in the app
 /// when the `cancelled` frame of the skip comes, but goes on in the sidecar.
-module SessionFlowQuickFollowUp_test {
+module SessionFlowNoReplyId_test {
   import SessionFlow(
     MAX_QUESTIONS = 5, MAX_CRASHES = 2, MAX_WINDOWS = 3, QUERY_CAP = 2, REPLY_CAP = 2,
     USE_TIMEOUT = true, USE_REQUEST_CHECK = true, USE_FAIL_AWAITED = true,
     USE_FAIL_RESEARCHING = true, USE_SESSION_REPLAY = true, USE_LOCAL_CANCEL = true,
-    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, SKIP_SETTLES_FIRST = false).* from "./SessionFlow"
+    USE_REPLY_LOCK = true, USE_PROCESS_CHECK = true, USE_REPLY_ID = false).* from "./SessionFlow"
 
   run aLateCancelledFrameEndsAFollowUpTest =
     init

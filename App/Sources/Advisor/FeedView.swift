@@ -141,9 +141,7 @@ struct FeedCardView: View {
                 footer
                 // Summary cards are a one-shot recap, not a conversation, so they
                 // don't take follow-ups; nor does a blockquote Advisor didn't write.
-                if let onReply = actions.onReply,
-                    card.state == "done" && !card.replying && card.kind != "summary" && !card.kind.isEmpty
-                {
+                if let onReply = actions.onReply, card.canReply {
                     CardReplyField(accent: isAnswer ? Theme.accent : nil) { onReply(card, $0) }
                 }
             }

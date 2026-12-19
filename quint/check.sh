@@ -53,10 +53,6 @@ INSTANCES=(
   CodexSession.qnt:CodexSessionLive
   CardFrames.qnt:CardFramesSmall
   CardFrames.qnt:CardFramesLive
-  WriteDebounce.qnt:WriteDebounceSmall
-  RestartBudget.qnt:RestartBudgetSmall
-  StallDetector.qnt:StallDetectorSmall
-  StallDetector.qnt:StallDetectorReplay
   MainThreadWatchdog.qnt:MainThreadWatchdogLocked
   MainThreadWatchdog.qnt:MainThreadWatchdogLive
   DocumentRequestHandlers.qnt:DocumentRequestHandlersSmall
@@ -150,15 +146,6 @@ COUNTEREXAMPLES=(
   SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:browserSettlesInTime
   SessionFolderWatch.qnt:SessionFolderWatchNoConfigReload:browserSettlesInTime
   MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:stallReportedInTime
-  RestartBudget.qnt:RestartBudgetNoLimit:windowBound
-  RestartBudget.qnt:RestartBudgetCountsRefusals:attemptsAreRecentGrants
-  RestartBudget.qnt:RestartBudgetCountsRefusals:resultAgrees
-  WriteDebounce.qnt:WriteDebounceNoMaximum:writeByDeadline
-  WriteDebounce.qnt:WriteDebounceNoClear:firstChangeIsOldestPending
-  WriteDebounce.qnt:WriteDebounceNoClear:delayAgrees
-  StallDetector.qnt:StallDetectorRepeats:oneReportPerStall
-  StallDetector.qnt:StallDetectorNoReset:reportedNeedsPending
-  StallDetector.qnt:StallDetectorNoReset:fieldsAgree
   AsyncQueue.qnt:AsyncQueueNoHandOver:noOvertake
   AsyncQueue.qnt:AsyncQueueNoRelease:noValueAndWaiterTogether
   Transcript.qnt:TranscriptClearKeepsCursors:cursorsInRange
@@ -205,8 +192,8 @@ COUNTEREXAMPLES=(
   SessionFlow.qnt:SessionFlowNoSessionReplay:questionSeesItsSession
   SessionFlow.qnt:SessionFlowNoLocalCancel:closeStopsCards
   SessionFlow.qnt:SessionFlowNoReplyLock:noAnswerLost
-  SessionFlow.qnt:SessionFlowQuickFollowUp:noAnswerLost
-  SessionFlow.qnt:SessionFlowQuickFollowUp:closeStopsCards
+  SessionFlow.qnt:SessionFlowNoReplyId:noAnswerLost
+  SessionFlow.qnt:SessionFlowNoReplyId:closeStopsCards
   SessionFlow.qnt:SessionFlowNoProcessCheck:nothingWaitsForEver
 )
 

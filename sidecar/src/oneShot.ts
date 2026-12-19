@@ -150,8 +150,8 @@ export class OneShotLanes {
   }
 
   /// Summarise the live session into a single "summary" card. The first call opens
-  /// a new card; a re-summarise passes the existing card id and updates it in place
-  /// (card_update), so there is only ever one summary card per session.
+  /// a new card. A re-summarise supplies a fresh run id for updates to the
+  /// existing card. A late cancel for the previous run cannot stop this one.
   async summariseLive(msg: Extract<Inbound, { type: "summarise_live" }>): Promise<void> {
     const { cancelledCards, send } = this.deps;
     const { cardId, lane, frame } = openSummary(
