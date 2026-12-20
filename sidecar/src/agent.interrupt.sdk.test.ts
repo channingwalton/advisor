@@ -8,11 +8,11 @@ import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome, sse, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
 // What the real bundled Claude CLI does with a turn that is interrupted or
-// that fails. The sidecar relies on it in two places, and the Quint specs
-// state each one as an assumption (see quint/README.md):
+// that fails. The sidecar relies on it in two places (see quint/README.md):
 // - An interrupted turn ends with a `result`. So a task that waits behind it
-//   in the same CLI gets its own result, not the result of the turn before it
-//   (quint/AgentSession.qnt; AgentSessionWarmUp shows what goes wrong without).
+//   in the same CLI gets its own result, not the result of the turn before it.
+//   Without it, a warm-up that times out can take the result of the next
+//   task. The history test of agent.test.ts has a fake CLI with this behaviour.
 // - A first turn that fails or is interrupted stays in the conversation, with
 //   its recap. So the conversation holds the session prompt that the recap
 //   carried (quint/ClassifierSession.qnt; ClassifierSessionLostColdTurn shows

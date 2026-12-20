@@ -128,7 +128,7 @@ test("an utterance's text stays on its log line, quotes and newlines escaped", (
   );
 });
 
-// SessionFlow: the app can send the next turn before it receives the Skip
+// The app can send the next turn before it receives the Skip
 // acknowledgement. Drive the real cancel and one-shot paths with the wire
 // examples, including the ids the Swift handler uses for routing.
 test("#card-run Skip and a new turn produce updates for different runs", async () => {

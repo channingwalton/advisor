@@ -59,8 +59,9 @@ cd App && sh dmg.sh                    # signed + notarised DMG (runs sign.sh; o
 or run the commands that the task lists:
 
 - `commit-check`: a clean build and test of both sides, with Swift warnings as
-  errors, as in CI, and the Quint checks (`quint-check`, `quint-traces`),
-  which need `quint` 0.35.0 and `jq`.
+  errors, as in CI. After a change in `quint/`, it first runs the Quint checks
+  and writes the traces again (`quint/if-changed.sh`, 10 minutes or more).
+  These need `quint` 0.35.0 and `jq`.
 - `release`: the DMG, the `vVERSION` tag, a push and a GitHub release.
 
 The repo-root `VERSION` file is the single source of truth for the version:
@@ -75,9 +76,10 @@ CI (`.github/workflows/ci.yml`) builds and tests both sides on each push to
 `main` and on each PR that changes a file in its `paths` list, which leaves
 out the documentation and `VERSION`: the app on `macos-26` under the pinned
 Xcode, the sidecar on `ubuntu-latest`. A `traces` job first writes the Quint
-traces from the specs on Linux, and both jobs download them. The sidecar job
-also runs `quint/check.sh`. Each night, `nightly.yml` replays new traces with a
-new seed. Build both sides locally before you commit. The
+traces from the specs on Linux, and both jobs download them. A `quint` job
+runs `quint/check.sh`. Both Quint jobs take their result from a cache when no
+file in `quint/` changed: the seed is fixed, so the result is the same. Each
+night, `nightly.yml` replays new traces with a new seed. Build both sides locally before you commit. The
 `commit-check` task and CI compile Swift with `-warnings-as-errors`, but a
 plain `swift build` does not. So a warning that a plain build accepts fails
 the commit check and CI.

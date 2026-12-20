@@ -833,7 +833,8 @@ final class SidecarManager {
 
     /// Check the live card again, since the view may still show a reply field
     /// from an earlier turn. Send first so a failed send leaves the draft and
-    /// the completed answer alone. SessionFlow.qnt checks this handover.
+    /// the completed answer alone. The `#card-run` tests of AwaitedCardsTests
+    /// check this handover.
     func submitReply(to id: String, question: String, transcript: String) -> Bool {
         guard let idx = store.cards.firstIndex(where: { $0.id == id }) else { return false }
         let card = store.cards[idx]

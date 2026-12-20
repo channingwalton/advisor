@@ -292,7 +292,6 @@ generate CardFrames.qnt CardFramesSmall sidecar/CardFrames
 TRACE_STEPS=60 generate AutoPipeline.qnt AutoPipelineReplay sidecar/AutoPipeline
 
 generate DocumentRequestHandlers.qnt DocumentRequestHandlersSmall app/DocumentRequestHandlers
-generate TranscriptAutoScroll.qnt TranscriptAutoScrollSmall app/TranscriptAutoScroll
 generate RecordingControl.qnt RecordingControlGuarded app/RecordingControl
 generate RecorderLifecycle.qnt RecorderLifecycleReplay app/RecorderLifecycle
 # A spent restart budget is rare, so the runs are longer.

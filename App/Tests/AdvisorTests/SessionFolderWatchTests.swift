@@ -235,6 +235,55 @@ private func waitForBatch(naming name: String, in batches: () -> [[String]]) asy
     #expect(reported.contains(inNew.lastPathComponent))
 }
 
+/// One turn of the main queue: the blocks that wait in it run first.
+@MainActor
+private func nextMainQueueTurn() async {
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+}
+
+/// A batch for a note in the watched folder `dir`, as the stream's callback gives it.
+@MainActor
+private func receiveANoteChange(_ watch: SessionFolderWatch, in dir: URL) {
+    let note = SessionArchive.resolvedFolder(dir).appendingPathComponent("2026-11-06-101500.md").path
+    watch.receive([note], [flags(kFSEventStreamEventFlagItemModified, kFSEventStreamEventFlagItemIsFile)])
+}
+
+/// The report does not run inside the stream's callback. A report can reload
+/// the list and so stop the stream, and FSEvents does not say that a stream
+/// can stop inside its own callback.
+@MainActor
+@Test func aReportRunsOnTheTurnAfterTheStreamsCallback() async throws {
+    let dir = try makeWatchedFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var batches: [[String]] = []
+    let watch = SessionFolderWatch { batches.append($0) }
+    watch.watch(dir)
+    defer { watch.stop() }
+
+    receiveANoteChange(watch, in: dir)
+    #expect(batches.isEmpty)
+
+    await nextMainQueueTurn()
+    #expect(batches.count == 1)
+}
+
+/// The Sessions view releases its watch when it disappears. A report that
+/// still waits on the main queue then does nothing.
+@MainActor
+@Test func aReportAfterTheWatchIsReleasedDoesNothing() async throws {
+    let dir = try makeWatchedFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var batches: [[String]] = []
+    var watch: SessionFolderWatch? = SessionFolderWatch { batches.append($0) }
+    watch?.watch(dir)
+
+    if let watch { receiveANoteChange(watch, in: dir) }
+    watch = nil
+    await nextMainQueueTurn()
+
+    #expect(batches.isEmpty)
+}
+
 /// A root that `resolvedFolder` gives can end in a `/`; the result is the same.
 @Test func aRootWithATrailingSlashGivesTheSameResult() {
     #expect(SessionArchive.affectsBrowser(

@@ -46,15 +46,8 @@ INSTANCES=(
   AutoPipeline.qnt:AutoPipelineLocked
   AutoPipeline.qnt:AutoPipelineReplay
   AutoPipeline.qnt:AutoPipelineLive
-  AgentSession.qnt:AgentSessionSmall
-  AgentSession.qnt:AgentSessionWarmUpCli
-  AgentSession.qnt:AgentSessionLive
-  CodexSession.qnt:CodexSessionLocked
-  CodexSession.qnt:CodexSessionLive
   CardFrames.qnt:CardFramesSmall
   CardFrames.qnt:CardFramesLive
-  MainThreadWatchdog.qnt:MainThreadWatchdogLocked
-  MainThreadWatchdog.qnt:MainThreadWatchdogLive
   DocumentRequestHandlers.qnt:DocumentRequestHandlersSmall
   DocumentRequestHandlers.qnt:DocumentRequestHandlersLive
   SidecarSupervisor.qnt:SidecarSupervisorSmall
@@ -68,12 +61,8 @@ INSTANCES=(
   RecordingControl.qnt:RecordingControlGuarded
   RecordingControl.qnt:RecordingControlLive
   SessionWriter.qnt:SessionWriterGuarded
-  TranscriptAutoScroll.qnt:TranscriptAutoScrollSmall
-  SessionFolderWatch.qnt:SessionFolderWatchGuarded
-  SessionFolderWatch.qnt:SessionFolderWatchLive
   OneShotLanes.qnt:OneShotLanesSmall
   OneShotLanes.qnt:OneShotLanesLive
-  SessionFlow.qnt:SessionFlowSmall
 )
 
 # The instances that must break invariants, as FILE:MODULE:INVARIANT[,INVARIANT...].
@@ -82,10 +71,7 @@ INSTANCES=(
 COUNTEREXAMPLES=(
   AutoPipeline.qnt:AutoPipelineUnlocked:noDoubleJudge,linesAccounted,currentPassAtCursor
   ClassifierSession.qnt:ClassifierSessionLostColdTurn:knownContextIsHeld
-  MainThreadWatchdog.qnt:MainThreadWatchdogUnlocked:pendingIsTheWaitingBlock,reportedIsTheBlockReport,noFalseStall
   RecorderLifecycle.qnt:RecorderLifecycleUnguarded:samplesNeedSinks,stoppedIsSilent,listeningIsLive
-  CodexSession.qnt:CodexSessionUnlocked:atMostOneRunning
-  AgentSession.qnt:AgentSessionWarmUp:noLostResult
   SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:requestsSettleInTime
   SidecarSupervisor.qnt:SidecarSupervisorNoFailOnDiscard:requestsSettleInTime
   SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:requestsSettleInTime
@@ -110,10 +96,6 @@ COUNTEREXAMPLES=(
   SessionWriter.qnt:SessionWriterUnchecked:writerHoldsIntent
   SessionWriter.qnt:SessionWriterNoRefresh:browserAgrees
   SessionWriter.qnt:SessionWriterRenameNoRefresh:browserAgrees
-  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoClampCheck:followAgrees,layoutKeepsFollow
-  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoJumpStop:followAgrees,jumpStaysOnEntry
-  TranscriptAutoScroll.qnt:TranscriptAutoScrollNoEntryHold:followAgrees,entryKeepsOff
-  SessionFolderWatch.qnt:SessionFolderWatchUndeferred:noStopInsideCallback
   CardFrames.qnt:CardFramesNoTimeout:runsEndInTime,cardsSettleInTime
   CardFrames.qnt:CardFramesNoFailedFrame:cardsSettleInTime
   CardFrames.qnt:CardFramesNoThrottleCancel:cardsSettleInTime
@@ -129,10 +111,6 @@ COUNTEREXAMPLES=(
   AutoPipeline.qnt:AutoPipelineNoRerun:linesSettleInTime
   AutoPipeline.qnt:AutoPipelineNoCardDrain:researchSettlesInTime
   AutoPipeline.qnt:AutoPipelineNoWarmUpDrain:researchSettlesInTime
-  AgentSession.qnt:AgentSessionNoTimeout:tasksResolveInTime
-  CodexSession.qnt:CodexSessionNoTimeout:tasksResolveInTime
-  CodexSession.qnt:CodexSessionNoTimeout:queuedTasksStartInTime
-  CodexSession.qnt:CodexSessionNoFinishDrain:queuedTasksStartInTime
   LanePool.qnt:LanePoolNoReleaseTrim:poolSettlesInTime
   LanePool.qnt:LanePoolNoReleaseDrain:waitersServedInTime
   QueryLanes.qnt:QueryLanesNoReleaseDrop:lanesSettleInTime
@@ -143,9 +121,6 @@ COUNTEREXAMPLES=(
   RecorderLifecycle.qnt:RecorderLifecycleWedged:lifecycleSettlesInTime
   RecordingControl.qnt:RecordingControlNoStopMark:startsEndInTime
   RecordingControl.qnt:RecordingControlWedged:startsEndInTime
-  SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:browserSettlesInTime
-  SessionFolderWatch.qnt:SessionFolderWatchNoConfigReload:browserSettlesInTime
-  MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:stallReportedInTime
   AsyncQueue.qnt:AsyncQueueNoHandOver:noOvertake
   AsyncQueue.qnt:AsyncQueueNoRelease:noValueAndWaiterTogether
   Transcript.qnt:TranscriptClearKeepsCursors:cursorsInRange
@@ -158,8 +133,6 @@ COUNTEREXAMPLES=(
   AutoPipeline.qnt:AutoPipelineNoQueueBound:queueBounded
   AutoPipeline.qnt:AutoPipelineNoWarmUpHold:noCardBehindWarmUp
   AutoPipeline.qnt:AutoPipelineNoWarmUpHold:lanesAgree
-  AgentSession.qnt:AgentSessionWarmUp:ownResult
-  AgentSession.qnt:AgentSessionWarmUp:ownText
   AutoPipeline.qnt:AutoPipelineNoCardDrain:queueOnlyWhenLanesBusy
   CardFrames.qnt:CardFramesNoFailedFrame:finishedHasTerminal
   CardFrames.qnt:CardFramesNoFailedFrame:appSettles
@@ -169,32 +142,16 @@ COUNTEREXAMPLES=(
   CardFrames.qnt:CardFramesNoCancelFrame:cancelWins
   CardFrames.qnt:CardFramesNoCleanup:cancelledOnlyRunning
   ClassifierSession.qnt:ClassifierSessionLostColdTurn:okPassSawContext
-  CodexSession.qnt:CodexSessionUnlocked:activeConsistent
-  CodexSession.qnt:CodexSessionUnlocked:firstTurnCarriesPrompt
-  CodexSession.qnt:CodexSessionUnlocked:threadIsLive
   LanePool.qnt:LanePoolNoReleaseTrim:excessLanesAreBusy
-  MainThreadWatchdog.qnt:MainThreadWatchdogRepeatedPing:oneBlockQueued
   QueryLanes.qnt:QueryLanesNoReleaseDrop:transientAreBusy
   RecordingClose.qnt:RecordingCloseUnreleased:releasedAfterFinalSave
   RecordingClose.qnt:RecordingCloseUnshared:fieldsAgree
   RecordingClose.qnt:RecordingCloseUnshared:keptNoteIsEnded
-  SessionFolderWatch.qnt:SessionFolderWatchNoReportReload:noLostChange
   SessionWriter.qnt:SessionWriterUnchecked:diskHasIntent
   SidecarSupervisor.qnt:SidecarSupervisorNoProcessCheck:managerConsistent
   SidecarSupervisor.qnt:SidecarSupervisorNoFailOnExit:noWaitWithoutSidecar
   SidecarSupervisor.qnt:SidecarSupervisorNoFailUnsent:awaitedAreWaiting
   SidecarSupervisor.qnt:SidecarSupervisorNoGeneration:liveSidecarUsesItsAuth
-  SessionFlow.qnt:SessionFlowNoTimeout:nothingWaitsForEver
-  SessionFlow.qnt:SessionFlowNoRequestCheck:noCardOfAnotherWindow
-  SessionFlow.qnt:SessionFlowNoFailAwaited:everyAskShows
-  SessionFlow.qnt:SessionFlowNoFailResearching:nothingWaitsForEver
-  SessionFlow.qnt:SessionFlowNoFailResearching:noCardOnAGoneSidecar
-  SessionFlow.qnt:SessionFlowNoSessionReplay:questionSeesItsSession
-  SessionFlow.qnt:SessionFlowNoLocalCancel:closeStopsCards
-  SessionFlow.qnt:SessionFlowNoReplyLock:noAnswerLost
-  SessionFlow.qnt:SessionFlowNoReplyId:noAnswerLost
-  SessionFlow.qnt:SessionFlowNoReplyId:closeStopsCards
-  SessionFlow.qnt:SessionFlowNoProcessCheck:nothingWaitsForEver
 )
 
 fail() {

@@ -6,10 +6,13 @@ run = "mise tasks ls --local --extended"
 alias = "cc"
 description = "Clean, build, and test the app and sidecar, and run the Quint checks"
 run = [
-    "mise run quint-check",
+    # The two Quint steps run only when their result can change: the seed
+    # is fixed, so the same specs, scripts, settings and tools give the same
+    # result (quint/if-changed.sh). FORCE=1 runs them.
+    "bash quint/if-changed.sh check",
     # Git ignores the traces: write them from the specs before the tests,
     # which replay them (swift test, npm test).
-    "mise run quint-traces",
+    "bash quint/if-changed.sh traces",
     "cd App && sh xcode.sh swift package clean",
     "rm -rf sidecar/dist",
     # Warnings fail the check (tsc has no warnings of its own to promote).
@@ -28,7 +31,8 @@ run = "bash quint/check.sh"
 
 # About 5 minutes (2026-12-08, Apple M4 Max): most of it is the rate run of
 # each replayed instance, which sets the number of traces for the miss
-# chance (quint/README.md, "The miss chance"). The commit check pays it.
+# chance (quint/README.md, "The miss chance"). The commit check pays it only
+# after a change to quint/.
 [tasks.quint-traces]
 description = "Write the replay traces from the Quint specs"
 run = "bash quint/generate-traces.sh"

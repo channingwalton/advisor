@@ -44,7 +44,8 @@
  * (`goQuiet`), the user and the speech engines stop: no session starts or
  * ends, no line comes, and Auto cards stays as it is. Each classify, card and
  * warm-up that runs still ends, because each agent turn has a timeout
- * (AgentSession.qnt, CodexSession.qnt, CardFrames.qnt). With `failing`, each
+ * (the timeout tests of agent.test.ts and codex.test.ts, and CardFrames.qnt).
+ * With `failing`, each
  * classify fails. After it only the timer and those ends run, and `tick`
  * fires only when none of them can. Then, within SETTLE_STEPS steps:
  * - every line of a session with Auto cards on was judged, given up or

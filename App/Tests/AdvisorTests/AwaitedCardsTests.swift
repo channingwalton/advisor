@@ -246,7 +246,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     #expect(h.cancels() == ["c1"], "only the card that still researches")
 }
 
-// SessionFlow: the original answer wins the race with Skip. Its acknowledgement
+// The original answer wins the race with Skip. Its acknowledgement
 // can be delivered after the user has already started another turn.
 private extension Harness {
     func update(_ id: String, _ state: String, _ body: String) {

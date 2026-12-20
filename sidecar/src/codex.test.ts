@@ -13,7 +13,7 @@ import {
   codexConstructorOptions,
   codexThreadOptions,
 } from "./codex.js";
-import { AsyncQueue, agentCwd, type Agent } from "./agent.js";
+import { AsyncQueue, agentCwd, type Agent, type TaskResult } from "./agent.js";
 import { AutoPipeline } from "./autoPipeline.js";
 import { handleCancel } from "./cancel.js";
 import { guardedRun } from "./guardedRun.js";
@@ -875,4 +875,185 @@ test("completed run does not release a newer run's controller", async () => {
 
   releaseSecond();
   await second;
+});
+
+// The order of the events of one session: runs, the end of a client setup and
+// of a turn, timeouts, resets and cancels. Each example test above takes one
+// order. This test plays every short order, and compares the session with a
+// simple model: the oldest queued task starts when no task runs, a task
+// settles with the first event that reaches it, and only the first turn of a
+// thread carries the system prompt and the recap.
+type Step = "run" | "setup" | "setupFails" | "done" | "fails" | "timeout" | "reset" | "interrupt";
+const STEPS: Step[] = ["run", "setup", "setupFails", "done", "fails", "timeout", "reset", "interrupt"];
+const HISTORY_STEPS = 6;
+const HISTORY_TASKS = 3;
+const HISTORY_TIMEOUT_MS = 1000;
+
+/// What the test expects of one Codex session.
+class SessionModel {
+  /// One entry for each run. Undefined while the task waits.
+  readonly outcomes: (TaskResult | undefined)[] = [];
+  /// The turns that started, in order: the input, and the thread that it resumed.
+  readonly calls: { input: string; threadId: string | null }[] = [];
+  /// The client setups that started. True: the setup did not end.
+  readonly setups: boolean[] = [];
+  /// The task that runs. `turn`: its turn started; before that it waits for the client.
+  active?: { task: number; turn: boolean };
+  /// The session's thread, when it holds one.
+  thread?: number;
+  /// The setup of the session's client, when it holds one.
+  private client?: number;
+  private queue: number[] = [];
+  private threads = 0;
+
+  /// Starts the oldest queued task, when no task runs.
+  private drain(): void {
+    const task = this.active ? undefined : this.queue.shift();
+    if (task === undefined) return;
+    this.active = { task, turn: false };
+    if (this.thread !== undefined) this.startTurn(false);
+    else if (this.client === undefined) this.client = this.setups.push(true) - 1;
+    else if (!this.setups[this.client]) this.startTurn(true);
+  }
+
+  private startTurn(first: boolean): void {
+    const active = this.active!;
+    if (first) this.thread = ++this.threads;
+    active.turn = true;
+    this.calls.push(first
+      ? { input: `sp\n\nrecap${active.task} task${active.task}`, threadId: null }
+      : { input: `task${active.task}`, threadId: `thread${this.thread}` });
+  }
+
+  private finish(outcome: TaskResult): void {
+    this.outcomes[this.active!.task] = outcome;
+    this.active = undefined;
+    this.drain();
+  }
+
+  /// Applies `step`. False: the step cannot occur in this state.
+  apply(step: Step): boolean {
+    switch (step) {
+      case "run":
+        if (this.outcomes.length === HISTORY_TASKS) return false;
+        this.queue.push(this.outcomes.push(undefined) - 1);
+        this.drain();
+        return true;
+      case "setup":
+      case "setupFails": {
+        const oldest = this.setups.indexOf(true);
+        if (oldest < 0) return false;
+        this.setups[oldest] = false;
+        // The setup of a client that a reset dropped changes nothing.
+        if (this.client !== oldest) return true;
+        const waits = this.active !== undefined && !this.active.turn;
+        if (step === "setupFails") this.client = undefined;
+        if (waits && step === "setup") this.startTurn(true);
+        if (waits && step === "setupFails") this.finish({ text: "", error: "setup failed" });
+        return true;
+      }
+      case "done":
+        if (!this.active?.turn) return false;
+        this.finish({ text: `answer${this.active.task}`, error: undefined });
+        return true;
+      case "fails":
+        if (!this.active?.turn) return false;
+        this.thread = undefined;
+        this.client = undefined;
+        this.finish({ text: "", error: "turn failed" });
+        return true;
+      case "timeout":
+        if (!this.active) return false;
+        this.thread = undefined;
+        this.finish({ text: "", error: "timed out" });
+        return true;
+      case "reset": {
+        const queued = this.queue.splice(0);
+        this.thread = undefined;
+        this.client = undefined;
+        if (this.active) this.finish({ text: "", error: "agent session reset" });
+        for (const task of queued) this.outcomes[task] = { text: "", error: "agent session reset" };
+        return true;
+      }
+      case "interrupt": {
+        if (!this.active) return false;
+        const queued = this.queue.splice(0);
+        this.thread = undefined;
+        this.finish({ text: "", error: undefined, contextLost: true });
+        for (const task of queued) this.outcomes[task] = { text: "", contextLost: true };
+        return true;
+      }
+    }
+  }
+}
+
+test("a Codex session runs one turn at a time, in run order, in every short order of events", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-codex-history-"));
+  // The session logs each timeout and each failed turn. Keep them out of the output.
+  const write = process.stderr.write;
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  t.after(() => {
+    process.stderr.write = write;
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  const play = async (history: Step[]): Promise<void> => {
+    const { calls, create, client, setups } = controlledClient();
+    const session = new CodexAgentSession({ ...base, cwd }, undefined, create, () => {});
+    const model = new SessionModel();
+    const results: (TaskResult | undefined)[] = [];
+    // The reset at the end leaves no task of this history in the next one.
+    for (const [i, step] of [...history, "reset" as const].entries()) {
+      const label = `step ${i + 1} of: ${history.join(" ")}`;
+      const active = model.active && { ...model.active };
+      const thread = model.thread;
+      const oldest = model.setups.indexOf(true);
+      const call = calls.at(-1);
+      model.apply(step);
+      if (step === "run") {
+        const k = results.push(undefined) - 1;
+        void session.run(`task${k}`, undefined, HISTORY_TIMEOUT_MS, `recap${k} `).then((result) => { results[k] = result; });
+      } else if (step === "setup") {
+        setups[oldest].resolve(client);
+      } else if (step === "setupFails") {
+        setups[oldest].reject(new Error("setup failed"));
+      } else if (step === "done") {
+        complete(call!, `answer${active!.task}`, `thread${thread}`);
+      } else if (step === "fails") {
+        emit(call!, { type: "turn.failed", error: { message: "turn failed" } });
+        call!.events.end();
+      } else {
+        if (step === "timeout") t.mock.timers.tick(HISTORY_TIMEOUT_MS);
+        else if (step === "reset") session.reset();
+        else await session.interrupt();
+        // The CLI of a turn that the session stopped can still fail late.
+        if (active?.turn) {
+          emit(call!, { type: "error", message: "late error" });
+          call!.events.end();
+        }
+      }
+      await setImmediate();
+      assert.deepEqual(results, model.outcomes, label);
+      assert.deepEqual(calls.map(({ input, threadId }) => ({ input, threadId })), model.calls, label);
+      assert.equal(setups.length, model.setups.length, label);
+    }
+  };
+
+  let played = 0;
+  const extend = async (history: Step[]): Promise<void> => {
+    if (history.length === HISTORY_STEPS) {
+      played++;
+      await play(history);
+      return;
+    }
+    for (const step of STEPS) {
+      const next = [...history, step];
+      const model = new SessionModel();
+      if (next.every((s) => model.apply(s))) await extend(next);
+    }
+  };
+  await extend([]);
+  t.diagnostic(`${played} histories`);
+  assert.ok(played > 500, `only ${played} histories`);
 });

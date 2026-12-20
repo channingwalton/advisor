@@ -25,6 +25,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The seed of the Quint runs is fixed (quint/settings.sh). So the traces and
+  # the result of quint/check.sh depend only on the files in quint/ and on the
+  # version of Quint. Each of the two Quint jobs keeps its result in a cache
+  # with a key from those files, and a push that changes none of them does
+  # not run Quint again. A job saves its cache only when it passes, so a
+  # failure runs again on the next push. The Markdown files are not in the
+  # key: no script reads them here.
+
   # Git ignores the replay traces, so this job writes them from the specs of
   # this commit, and the replay tests of the other two jobs read them. It runs
   # on Linux: a macOS runner is often hard to get, and has less memory. When
@@ -34,11 +42,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: |
+            App/Tests/Traces
+            sidecar/test/traces
+          key: quint-traces-${{ hashFiles('quint/**', '!quint/**/*.md', '.github/actions/quint/action.yml') }}
       - uses: actions/setup-node@v7
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
           node-version-file: .tool-versions
       - uses: ./.github/actions/quint
+        if: steps.cache.outputs.cache-hit != 'true'
       - name: Write the traces
+        if: steps.cache.outputs.cache-hit != 'true'
         run: bash quint/generate-traces.sh
       # The artifact keeps the paths from the repository root. GitHub can
       # repeat a run for 30 days.
@@ -51,6 +69,31 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+  # The typecheck, the scenario tests and the simulations of the specs. The
+  # cache holds only a marker of a run that passed.
+  quint:
+    name: Quint checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: build/quint-checked
+          key: quint-checked-${{ hashFiles('quint/**', '!quint/**/*.md', '.github/actions/quint/action.yml') }}
+      - uses: actions/setup-node@v7
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          node-version-file: .tool-versions
+      - uses: ./.github/actions/quint
+        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Quint checks
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash quint/check.sh
+          mkdir -p build
+          date -u > build/quint-checked
 
   app:
     name: App (Swift)
@@ -88,12 +131,9 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
           cache-dependency-path: sidecar/package-lock.json
-      - uses: ./.github/actions/quint
       - uses: actions/download-artifact@v8
         with:
           name: quint-traces
-      - name: Quint checks
-        run: bash ../quint/check.sh
       - name: Install
         run: npm ci --include=dev
       - name: Build

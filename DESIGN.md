@@ -5094,6 +5094,44 @@ sidecar ends of the protocol separately, including the summary case outside
 the model (F14d, F14e). See [the verification choices](quint/README.md#choose-the-method)
 for the distinction between this protocol and single-caller timing rules.
 
+## Six Quint specs give way to direct tests (2026-12-20)
+
+Decision: a Quint spec stays only while its traces are replayed on the code.
+Six specs are retired: TranscriptAutoScroll, AgentSession, CodexSession,
+MainThreadWatchdog, SessionFolderWatch and SessionFlow. Fourteen specs
+stay, each with a replay. The older sections of this document name the
+retired specs as they were at the time.
+
+- **Why.** A review of 17 days of Quint (2026-12-03 to 2026-12-20) found six
+  faults that the commits credit to the specs, five of them in the first two
+  days. After that the cost rose and the yield did not: `quint/` had 19,030
+  lines beside 21,632 lines of production code, and a CI run took about 40
+  minutes, of which the tests took less than 3.
+- **No replay, no spec.** Nothing tied AgentSession, CodexSession,
+  MainThreadWatchdog, SessionFolderWatch and SessionFlow to the code. A
+  change to the code could make one false, and no check failed.
+- **One caller needs no model.** One view supplies every event of
+  TranscriptAutoScroll on the main actor. A Swift test now visits every state
+  that the spec's events reach, which the random runs only sampled.
+- **Method.** For each spec, each invariant, scenario and counterexample was
+  mapped to a test on the real code, a fault trial showed that the test
+  fails, and the missing tests were added. The table *Retired specs* in
+  [quint/README.md](quint/README.md) has the tests, the trials and the
+  coverage that was lost.
+- **Accepted:** no check covers the lock of `MainThreadWatchdog`, the two
+  reloads of `SessionsView` that the folder watch depends on, or random
+  orders across the app and the sidecar.
+- **The Quint checks run only after a change in `quint/`.** The seed is
+  fixed, so the result of `check.sh` and the traces depend only on the specs,
+  the scripts, the settings and the tools. CI keeps both results in a cache
+  with a key from those files, and the commit check keeps a stamp
+  (`quint/if-changed.sh`). The nightly replay still draws new traces.
+- **Counterexample and liveness instances need a named risk.** The 18
+  instances of #170 found no fault. A fault trial on the real code shows the
+  same thing for less.
+- **`SessionFolderWatch.receive` is internal**, not private, so that two
+  tests can check when its report runs.
+
 ## Revisit as it grows
 
 - The approach to echo suppression.

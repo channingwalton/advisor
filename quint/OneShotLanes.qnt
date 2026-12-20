@@ -23,8 +23,8 @@
  * the run goes on, whether a cancel reached it, and its frames to the app.
  *
  * Replies, repeated summaries and document tasks have fresh run ids.
- * SessionFlow.qnt checks reply routing across Skip and close. The app
- * checks both forms of card update in AwaitedCardsTests.swift. This model
+ * The `#card-run` tests of AwaitedCardsTests.swift check reply routing across
+ * Skip and close in the app, and both forms of card update. This model
  * assumes no simultaneous runs of one id but permits sequential reuse for
  * every kind to stress cleanup, including a re-summarise with a reused id.
  * The ids of each kind are their own set.

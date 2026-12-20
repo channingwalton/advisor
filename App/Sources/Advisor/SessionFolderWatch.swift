@@ -110,7 +110,9 @@ final class SessionFolderWatch {
             && !SessionArchive.isSameNote(URL(fileURLWithPath: path), live)
     }
 
-    private func receive(_ paths: [String], _ flags: [FSEventStreamEventFlags]) {
+    /// A batch from the stream's callback. The tests also call it, to check
+    /// when the report runs.
+    func receive(_ paths: [String], _ flags: [FSEventStreamEventFlags]) {
         guard let root = folder?.path else { return }
         let live = ignoring()
         let reported = zip(paths, flags).filter {

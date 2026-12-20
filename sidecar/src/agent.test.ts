@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
-import { AgentSession, AsyncQueue, agentCwd, type Agent, type QueryFn } from "./agent.js";
+import { AgentSession, AsyncQueue, agentCwd, type Agent, type QueryFn, type TaskResult } from "./agent.js";
 import { claudeWriteFolders } from "./claudeSandbox.js";
 import { AutoPipeline } from "./autoPipeline.js";
 import { runCard, Transcript, type Lane } from "./lanes.js";
@@ -992,4 +992,206 @@ test("#result-error a session that dies names its cause", async () => {
   spawns[0].messages.push(streamFailure(new Error("Claude Code process exited with code 1")));
   const r = await rp;
   assert.equal(r.error, "agent session ended: Claude Code process exited with code 1");
+});
+
+// The order of the events of one session: runs, the text and the results of
+// the CLI, timeouts, resets, cancels and the end of the CLI. Each example test
+// above takes one order. This test plays every short order that the callers
+// allow, and compares the session with a simple model: a task settles with the
+// first event that reaches it, and a text or a result of the CLI goes only to
+// the task that sent its turn (issues #46 and #57).
+//
+// The callers run one task at a time on a session, except that the first task
+// of a new CLI (a warm-up) can still wait when the next task comes. The fake
+// CLI ends each turn with a result, also an interrupted one, as the real CLI
+// does (agent.interrupt.sdk.test.ts). The start of a CLI is slow on macOS
+// (the readable roots), so the histories are short.
+type Step = "run" | "text" | "result" | "timeout" | "reset" | "interrupt" | "die";
+const STEPS: Step[] = ["run", "text", "result", "timeout", "reset", "interrupt", "die"];
+const HISTORY_STEPS = 5;
+const HISTORY_TASKS = 3;
+const HISTORY_TIMEOUT_MS = 1000;
+
+interface ModelTask {
+  /// Undefined while the task waits.
+  outcome?: TaskResult;
+  buffer: string;
+  /// What `onText` got.
+  chunks: string[];
+  prompt: string;
+  /// The time at which its timeout fires. A later task has a later time.
+  deadline: number;
+}
+
+/// What the test expects of one session, and the turns that its fake CLI holds.
+class SessionModel {
+  readonly tasks: ModelTask[] = [];
+  /// How many CLIs the session started.
+  spawns = 0;
+  /// The turns that the session's CLI did not end, oldest first. Undefined
+  /// when the session holds no CLI.
+  open?: number[];
+  /// The turns that got an interrupt.
+  readonly interrupted = new Set<number>();
+  /// The tasks that the session's CLI got.
+  private ran: number[] = [];
+
+  waiting(): number[] {
+    return this.tasks.flatMap((task, k) => (task.outcome ? [] : [k]));
+  }
+
+  private settle(k: number, error: string): void {
+    this.tasks[k].outcome = { text: this.tasks[k].buffer, error };
+  }
+
+  private end(error: string): void {
+    for (const k of this.waiting()) this.settle(k, error);
+    this.open = undefined;
+  }
+
+  /// Applies `step` at the time `now`. False: the callers or the CLI cannot
+  /// take this step in this state.
+  apply(step: Step, now: number): boolean {
+    const waiting = this.waiting();
+    const head = this.open?.[0];
+    switch (step) {
+      case "run": {
+        const behindWarmUp = waiting.length === 1 && this.open !== undefined
+          && this.ran.length === 1 && this.ran[0] === waiting[0];
+        if (this.tasks.length === HISTORY_TASKS || (waiting.length > 0 && !behindWarmUp)) return false;
+        // The CLI still holds the turn of a task that timed out: a new CLI starts.
+        if (this.open?.some((k) => this.tasks[k].outcome)) this.end("agent session reset");
+        const cold = this.open === undefined;
+        if (cold) {
+          this.spawns++;
+          this.open = [];
+          this.ran = [];
+        }
+        const k = this.tasks.length;
+        this.tasks.push({
+          buffer: "", chunks: [], prompt: `${cold ? `recap${k} ` : ""}task${k}`, deadline: now + HISTORY_TIMEOUT_MS + k,
+        });
+        this.open!.push(k);
+        this.ran.push(k);
+        return true;
+      }
+      case "text": {
+        if (head === undefined) return false;
+        const task = this.tasks[head];
+        if (!task.outcome) {
+          task.buffer += `${task.buffer ? "\n\n" : ""}text${head}`;
+          task.chunks.push(task.buffer);
+        }
+        return true;
+      }
+      case "result": {
+        if (head === undefined) return false;
+        this.open!.shift();
+        if (this.tasks[head].outcome) return true;
+        if (this.interrupted.has(head)) this.settle(head, "error_during_execution");
+        else this.tasks[head].outcome = { text: `answer${head}` };
+        return true;
+      }
+      case "timeout":
+        if (waiting.length === 0) return false;
+        this.settle(waiting[0], "timed out");
+        // The timeout interrupts the turn that the CLI runs.
+        if (head !== undefined) this.interrupted.add(head);
+        return true;
+      case "interrupt":
+        if (head === undefined) return false;
+        this.interrupted.add(head);
+        return true;
+      case "reset":
+        this.end("agent session reset");
+        return true;
+      case "die":
+        if (this.open === undefined) return false;
+        this.end("agent session ended: boom");
+        return true;
+    }
+  }
+}
+
+test("each task of a Claude session settles with the first event that reaches it, in every short order of events", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The session logs each run. Keep the log of some thousand runs out of the output.
+  const write = process.stderr.write;
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  t.after(() => { process.stderr.write = write; });
+  let now = 0;
+
+  const play = async (history: Step[]): Promise<void> => {
+    const { queryFn: fake, spawns } = makeFakeQuery();
+    // A CLI that the session dropped does not stop at once here: `close` does
+    // nothing. In the next step it sends a late text and a late result, and
+    // then it ends. They must change nothing.
+    const queryFn = ((...args: Parameters<QueryFn>) => ({ ...fake(...args), close: () => {} })) as unknown as QueryFn;
+    let dropped: FakeSpawn | undefined;
+    const session = new AgentSession(opts, queryFn);
+    const model = new SessionModel();
+    const results: (TaskResult | undefined)[] = [];
+    const chunks: string[][] = [];
+    // The reset at the end leaves no task of this history in the next one.
+    for (const [i, step] of [...history, "reset" as const].entries()) {
+      const label = `step ${i + 1} of: ${history.join(" ")}`;
+      const head = model.open?.[0];
+      const oldest = model.tasks[model.waiting()[0]];
+      const cli = spawns.at(-1);
+      if (dropped) {
+        dropped.messages.push(textBlock("late text"));
+        dropped.messages.push(success("late answer"));
+        dropped.messages.end();
+      }
+      // A reset, or a run that starts a new CLI, drops the CLI that the session holds.
+      const held = model.open !== undefined;
+      const spawned = model.spawns;
+      model.apply(step, now);
+      dropped = held && step !== "die" && (model.open === undefined || model.spawns > spawned) ? cli : undefined;
+      if (step === "run") {
+        const k = results.length;
+        results.push(undefined);
+        chunks.push([]);
+        void session.run(`task${k}`, { onText: (acc) => chunks[k].push(acc) }, HISTORY_TIMEOUT_MS + k, `recap${k} `)
+          .then((result) => { results[k] = result; });
+        assert.equal(spawns.length, model.spawns, label);
+        assert.equal(await nextPrompt(spawns.at(-1)!), model.tasks[k].prompt, label);
+      } else if (step === "text") {
+        cli!.messages.push(textBlock(`text${head}`));
+      } else if (step === "result") {
+        cli!.messages.push(model.interrupted.has(head!)
+          ? { type: "result", subtype: "error_during_execution", is_error: true }
+          : success(`answer${head}`));
+      } else if (step === "timeout") {
+        t.mock.timers.tick(oldest.deadline - now);
+        now = oldest.deadline;
+      } else if (step === "reset") {
+        session.reset();
+      } else if (step === "interrupt") {
+        await session.interrupt();
+      } else {
+        cli!.messages.push(streamFailure(new Error("boom")));
+      }
+      await setImmediate();
+      assert.deepEqual(results, model.tasks.map((task) => task.outcome), label);
+      assert.deepEqual(chunks, model.tasks.map((task) => task.chunks), label);
+    }
+  };
+
+  let played = 0;
+  const extend = async (history: Step[]): Promise<void> => {
+    if (history.length === HISTORY_STEPS) {
+      played++;
+      await play(history);
+      return;
+    }
+    for (const step of STEPS) {
+      const next = [...history, step];
+      const model = new SessionModel();
+      if (next.every((s) => model.apply(s, 0))) await extend(next);
+    }
+  };
+  await extend([]);
+  t.diagnostic(`${played} histories`);
+  assert.ok(played > 500, `only ${played} histories`);
 });
