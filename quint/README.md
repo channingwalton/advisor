@@ -490,11 +490,14 @@ The skills are general. Where they differ from this README, follow this README:
   replace them with the templates of `quint-mbd`.
 
 `quint-mbd` is not an official skill: it is a copy of the user's own. The other
-three are unchanged copies from
-[quint-co/quint](https://github.com/quint-co/quint) at commit `42c827c`, under
-the Apache License 2.0 (a `LICENSE` file is in each folder). To update them,
-copy the folders `skills/quint-*` and `LICENSE` from a newer commit, and change
-the commit here. Do not edit any of the four here, which are all copies.
+three are copies from
+[quint-co/quint](https://github.com/quint-co/quint/tree/main/skills), installed
+as its README describes (`gh skill install quint-co/quint --all --pin main`,
+with project scope). The `metadata` block in each `SKILL.md` records the source
+and the tree SHA. The install adds no licence, so keep the `LICENSE` file
+(Apache License 2.0) in each folder. To update them, run `gh skill update`, then
+read the diff before you commit. Do not edit any of the four here, which are
+all copies.
 
 ### Choose the method
 
