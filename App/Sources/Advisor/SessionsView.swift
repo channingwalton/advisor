@@ -37,8 +37,8 @@ struct SessionsView: View {
     /// Which research kinds are on in Preferences — gates the detail's
     /// right-click Answer / Context / Fact check, as in the recording window.
     @State private var triggers = AdvisorConfig.Triggers()
-    /// Whether the window has room for the detail's outline sidebar (issue #176).
-    @State private var outlineFits = true
+    /// Whether the window has room for the detail's Cards sidebar (issue #176).
+    @State private var cardsFit = true
     @Environment(\.openWindow) private var openWindow
 
     /// For the row context menu's live-note awareness (mirrors the detail pane).
@@ -107,8 +107,8 @@ struct SessionsView: View {
         })
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 860, minHeight: 560)
-        .onGeometryChange(for: Bool.self) { SessionOutline.fitsBeside(windowWidth: $0.size.width) } action: {
-            outlineFits = $0
+        .onGeometryChange(for: Bool.self) { SessionCards.fitsBeside(windowWidth: $0.size.width) } action: {
+            cardsFit = $0
         }
         .onAppear {
             // The closures capture nothing from the view: the watch, held in
@@ -702,7 +702,7 @@ struct SessionsView: View {
         if let selected = filtered.first(where: { $0.id == selection }) {
             SessionDetailPane(
                 file: selected.file, detail: selected.detail, library: tagLibrary, triggers: triggers,
-                standardQuestions: standardQuestions, outlineFits: outlineFits)
+                standardQuestions: standardQuestions, cardsFit: cardsFit)
                 .id(selected.id)
         } else {
             Text("Select a session to read it.")

@@ -50,12 +50,12 @@ struct TranscriptView: View {
     /// shows only cards. Per-window UI state, not persisted.
     @State private var hideTranscript = false
     @State private var transcriptAutoScroll = TranscriptAutoScroll()
-    /// The feed's newest viewport, for a jump from the outline. A reference, so
+    /// The feed's newest viewport, for a jump from the Cards list. A reference, so
     /// that a scroll does not redraw the window.
     @State private var latestViewport = LatestViewport()
-    /// Whether the outline shows in the recording window (issue #176). The
+    /// Whether the Cards list shows in the recording window (issue #176). The
     /// Sessions window has its own choice.
-    @AppStorage("showRecordingOutline") private var showOutline = true
+    @AppStorage("showRecordingOutline") private var showCards = true
     @State private var pinned = false
     /// When the current session started — drives the toolbar timer. Non-nil for
     /// the whole session (Listen until the window closes), even while stopped.
@@ -264,7 +264,7 @@ struct TranscriptView: View {
                 onSaveContext: saveContext(named:),
                 autoCards: $autoCards,
                 hideTranscript: $hideTranscript,
-                showOutline: $showOutline,
+                showCards: $showCards,
                 pinned: $pinned,
                 onStart: { startSession() },
                 onResume: { resumeRecording() },
@@ -414,7 +414,7 @@ struct TranscriptView: View {
     }
 
     /// Centred reading column: day divider, the shared feed (transcript runs,
-    /// cards, notes), then the live interim line. The outline is beside it.
+    /// cards, notes), then the live interim line. The Cards list is beside it.
     private var transcriptArea: some View {
         ScrollViewReader { proxy in
             // Built once per redraw: it re-sorts the whole session.
@@ -462,8 +462,8 @@ struct TranscriptView: View {
                     guard phase == .idle else { return }
                     transcriptAutoScroll.scrollEnded(at: TranscriptViewport(context.geometry))
                 }
-                .onChange(of: showOutline) { _, _ in
-                    // The outline changes the width of the feed, so its text can
+                .onChange(of: showCards) { _, _ in
+                    // The Cards list changes the width of the feed, so its text can
                     // get taller below the view (issue #176).
                     guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
                     scrollToBottom(proxy)
@@ -486,10 +486,10 @@ struct TranscriptView: View {
                     guard transcriptAutoScroll.scrollsToBottom(editingText: isEditingTextField) else { return }
                     proxy.scrollTo(ScrollTarget.bottom, anchor: .bottom)
                 }
-                if showOutline {
+                if showCards {
                     Rectangle().fill(Theme.hairline).frame(width: 0.5)
-                    SessionOutlineView(entries: SessionOutline.entries(for: items)) { jump(to: $0, proxy) }
-                        .frame(width: Self.outlineWidth)
+                    SessionCardsView(entries: SessionCards.entries(for: items)) { jump(to: $0, proxy) }
+                        .frame(width: Self.cardsWidth)
                 }
             }
         }
@@ -497,14 +497,14 @@ struct TranscriptView: View {
 
     /// With this width, the feed keeps a readable column at the window's
     /// smallest width.
-    private static let outlineWidth: CGFloat = 230
+    private static let cardsWidth: CGFloat = 230
 
-    /// Scroll the feed to an entry of the outline, and stop the follow, so that
+    /// Scroll the feed to an entry of the Cards list, and stop the follow, so that
     /// the next line does not pull the view away. No animation, as in
     /// `scrollToBottom`. The lazy stack estimates the height of the rows that it
     /// has not made, so the first scroll can end beside the entry. The second
     /// one, after the layout, lands on it.
-    private func jump(to entry: SessionOutline.Entry, _ proxy: ScrollViewProxy) {
+    private func jump(to entry: SessionCards.Entry, _ proxy: ScrollViewProxy) {
         if let viewport = latestViewport.value { transcriptAutoScroll.jumped(from: viewport) }
         proxy.scrollTo(entry.id, anchor: .top)
         DispatchQueue.main.async { proxy.scrollTo(entry.id, anchor: .top) }

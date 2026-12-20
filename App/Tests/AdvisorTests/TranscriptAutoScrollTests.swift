@@ -311,10 +311,10 @@ private func content(
     #expect(!state.interimHeld)
 }
 
-// Issue #176: a jump to an entry of the outline. The lazy stack can correct its
+// Issue #176: a jump to an entry of the Cards list. The lazy stack can correct its
 // height in the same report, which does not read as a scroll.
-@Test("A jump to an outline entry stops the follow #session-outline-live")
-func aJumpToAnOutlineEntryStopsTheFollow() {
+@Test("A jump to an entry of the Cards list stops the follow #session-cards-live")
+func aJumpToAnEntryOfTheCardsListStopsTheFollow() {
     var state = TranscriptAutoScroll()
 
     state.jumped(from: viewport(visibleBottom: 1_000))

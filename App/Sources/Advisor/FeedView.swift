@@ -101,7 +101,6 @@ private struct FeedTranscriptRun: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .id(p.scrollId)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

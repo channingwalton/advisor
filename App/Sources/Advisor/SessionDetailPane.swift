@@ -62,9 +62,9 @@ struct SessionDetailPane: View {
     let triggers: AdvisorConfig.Triggers
     /// The questions in the Ask popover's menu (issue #173).
     let standardQuestions: [StandardQuestion]
-    /// Whether the window has room for the outline sidebar. When it does not,
-    /// the outline button opens the outline in a popover (issue #176).
-    let outlineFits: Bool
+    /// Whether the window has room for the Cards sidebar. When it does not,
+    /// the Cards button opens the Cards list in a popover (issue #176).
+    let cardsFit: Bool
     /// The note as feed items and its card/note ids, built once per `detail`
     /// rather than on every redraw — streaming answers redraw many times a second.
     private let savedItems: [FeedItem]
@@ -72,14 +72,14 @@ struct SessionDetailPane: View {
 
     init(
         file: SessionFile, detail: SessionDetail, library: [SavedTag], triggers: AdvisorConfig.Triggers,
-        standardQuestions: [StandardQuestion], outlineFits: Bool
+        standardQuestions: [StandardQuestion], cardsFit: Bool
     ) {
         self.file = file
         self.detail = detail
         self.library = library
         self.triggers = triggers
         self.standardQuestions = standardQuestions
-        self.outlineFits = outlineFits
+        self.cardsFit = cardsFit
         savedItems = Feed.saved(blocks: detail.blocks, times: detail.blockTimes, lines: detail.blockLines)
         blockIds = Feed.savedIds(detail.blocks)
     }
@@ -103,12 +103,12 @@ struct SessionDetailPane: View {
 
     /// Experiment: hide transcript paragraphs/headings so only cards show.
     @State private var hideTranscript = false
-    /// Whether the outline sidebar shows where it fits (issue #176), for every
+    /// Whether the Cards sidebar shows where it fits (issue #176), for every
     /// session.
-    @AppStorage("showSessionOutline") private var showOutline = true
-    @State private var showOutlinePopover = false
-    /// The row that the popover's outline asked to scroll to.
-    @State private var outlineTarget: String?
+    @AppStorage("showSessionOutline") private var showCards = true
+    @State private var showCardsPopover = false
+    /// The row that the popover's Cards list asked to scroll to.
+    @State private var cardsTarget: String?
     /// Cards the user expanded or collapsed, by card id (`Feed.savedIds`, which
     /// follow the content); the rest keep their default (fact-checks collapsed).
     /// View state only, like the recording window's — it never touches the note.
@@ -153,35 +153,35 @@ struct SessionDetailPane: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isAsking || !answerBody.isEmpty || !askNote.isEmpty { bottomBar }
             }
-            .inspector(isPresented: outlineSidebar) {
-                SessionOutlineView(entries: SessionOutline.entries(for: items)) { entry in
+            .inspector(isPresented: cardsSidebar) {
+                SessionCardsView(entries: SessionCards.entries(for: items)) { entry in
                     withAnimation { proxy.scrollTo(entry.id, anchor: .top) }
                 }
                 // The detail's toolbar fits above the ideal width.
                 .inspectorColumnWidth(min: 200, ideal: 260, max: 360)
-                // A drag to its edge does not close it: see `outlineSidebar`.
+                // A drag to its edge does not close it: see `cardsSidebar`.
                 .interactiveDismissDisabled()
             }
             // An entry chosen in the popover, which is outside this reader.
-            .onChange(of: outlineTarget) { _, target in
+            .onChange(of: cardsTarget) { _, target in
                 guard let target else { return }
                 withAnimation { proxy.scrollTo(target, anchor: .top) }
-                outlineTarget = nil
+                cardsTarget = nil
             }
         }
-        .onChange(of: outlineFits) { _, _ in showOutlinePopover = false }
+        .onChange(of: cardsFit) { _, _ in showCardsPopover = false }
         // One popover at a time: ⌘K, ⇧⌘N and "Add note here…" open theirs
         // whichever is showing.
         .onChange(of: showAsk) { _, open in
             if open {
                 showNote = false
-                showOutlinePopover = false
+                showCardsPopover = false
             }
         }
         .onChange(of: showNote) { _, open in
             if open {
                 showAsk = false
-                showOutlinePopover = false
+                showCardsPopover = false
             } else if askNote == Self.noteLineGone {
                 askNote = "" // said while the popover was open; it has gone with it
             }
@@ -204,7 +204,7 @@ struct SessionDetailPane: View {
                 summariseButton
                 tagsButton
                 moreMenu
-                outlineButton
+                cardsButton
             }
         }
     }
@@ -333,26 +333,26 @@ struct SessionDetailPane: View {
 
     /// The sidebar shows only where it fits. SwiftUI closes the sidebar itself
     /// when the window narrows, and that must not change the user's choice, so
-    /// only the outline button does.
-    private var outlineSidebar: Binding<Bool> {
-        Binding(get: { showOutline && outlineFits }, set: { _ in })
+    /// only the Cards button does.
+    private var cardsSidebar: Binding<Bool> {
+        Binding(get: { showCards && cardsFit }, set: { _ in })
     }
 
-    /// Show or hide the outline (issue #176): the sidebar, or a popover in a
+    /// Show or hide the Cards list (issue #176): the sidebar, or a popover in a
     /// window too narrow for it.
-    private var outlineButton: some View {
-        let isShown = outlineFits ? showOutline : showOutlinePopover
+    private var cardsButton: some View {
+        let isShown = cardsFit ? showCards : showCardsPopover
         return Button {
-            if outlineFits { showOutline.toggle() } else { showOutlinePopover.toggle() }
+            if cardsFit { showCards.toggle() } else { showCardsPopover.toggle() }
         } label: {
-            Label(isShown ? "Hide Outline" : "Show Outline", systemImage: "sidebar.right")
+            Label(isShown ? "Hide Cards" : "Show Cards", systemImage: "sidebar.right")
         }
         .focusEffectDisabled()
-        .help(isShown ? "Hide outline" : "Show outline")
-        .popover(isPresented: $showOutlinePopover, arrowEdge: .bottom) {
-            SessionOutlineView(entries: SessionOutline.entries(for: displayedItems)) { entry in
-                showOutlinePopover = false
-                outlineTarget = entry.id
+        .help(isShown ? "Hide cards" : "Show cards")
+        .popover(isPresented: $showCardsPopover, arrowEdge: .bottom) {
+            SessionCardsView(entries: SessionCards.entries(for: displayedItems)) { entry in
+                showCardsPopover = false
+                cardsTarget = entry.id
             }
             .frame(width: 300, height: 420)
         }

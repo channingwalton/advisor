@@ -51,12 +51,12 @@ The left side holds the record cluster (waveform, timer, mic mute, stop) and
 the audio source. The right side holds **Ask**, **Note**, the target folder
 (when you record into one), **Name**, **Context**, **Tags**, **Auto cards**,
 **Hide transcript**, **Summarise**, **Float**, **Export** and the
-[outline](#outline) button. When idle, the
+[Cards](#cards-list) button. When idle, the
 cluster is a single **Listen** button. Hover an icon for its tooltip, also when
 another app is in front. In a narrow window, **Hide transcript**,
-**Summarise**, **Float**, **Export** and the outline button move into a
+**Summarise**, **Float**, **Export** and the Cards button move into a
 **More** (…) menu, as **Hide Transcript**, **Summarise**, **Float on Top**,
-**Export…** and **Outline**. The other
+**Export…** and **Cards**. The other
 controls then lose their labels.
 
 - **Stop** pauses capture but keeps the session live, and **Resume** continues
@@ -275,7 +275,7 @@ You can read and collapse the session that is still recording, and change its
 name and tags. Other edits wait until it is fully saved.
 
 The right end of the toolbar holds **Ask**, **Note**, **Hide Transcript**,
-**Summarise**, **Tags**, the `…` menu and the **outline** button. The `…` menu
+**Summarise**, **Tags**, the `…` menu and the **Cards** button. The `…` menu
 has:
 
 - **Rename…**: a short label for the list. Leave it blank to use the context.
@@ -289,18 +289,16 @@ has:
 
 The right-click menu of each list row has the same actions.
 
-### Outline
+### Cards list
 
-The outline on the right of the detail lists the parts of the session: its
-headings, its cards, your notes, and points in the transcript with their times.
-The transcript has a point where it starts, where it starts again after a card,
-a note or a heading, and about every five minutes in a long stretch. Click an
-entry to scroll to it. With **Hide Transcript** on, it lists only the cards and
-notes. The last button of the toolbar hides or shows the outline, and Advisor
-remembers the choice. In a narrow window, the button opens the outline in a
+**Cards** on the right of the detail lists the cards of the session and your
+notes, in page order. The summary and the answers to your follow-up questions
+are cards too. Click an entry to scroll to it. To mark a place that has no card,
+add a note there. The last button of the toolbar hides or shows the list, and
+Advisor remembers the choice. In a narrow window, the button opens the list in a
 popover instead.
 
-The recording window has the same outline, with its own button at the end of the
+The recording window has the same list, with its own button at the end of the
 toolbar (in the `…` menu when the window is narrow). When you click an entry, the
 feed stays there while the conversation continues. Scroll to the bottom to follow
 the newest line again.

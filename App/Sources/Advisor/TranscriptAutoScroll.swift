@@ -45,7 +45,7 @@ struct TranscriptAutoScroll {
 
     private(set) var followsTail = true
 
-    /// True after a jump to an entry of the outline, until the user scrolls or
+    /// True after a jump to an entry of the Cards list, until the user scrolls or
     /// the content fits in the window: the feed does not start to follow
     /// meanwhile (issue #176).
     private(set) var readsEntry = false
@@ -96,7 +96,7 @@ struct TranscriptAutoScroll {
         if viewport.restsAtBottom, !readsEntry { followsTail = true }
     }
 
-    /// The user picks an entry of the outline, and the view scrolls to it from
+    /// The user picks an entry of the Cards list, and the view scrolls to it from
     /// `viewport` (issue #176). The user wants to read the entry, so the follow
     /// stops until the user scrolls to the bottom. The geometry alone does not
     /// show it: the lazy stack can correct its height in the same report, which

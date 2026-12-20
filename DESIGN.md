@@ -4923,6 +4923,11 @@ failed on the old `Card.apply`.
 
 ## Sessions and recordings have an outline (2026-12-16, issue #176)
 
+Changed on 2026-12-20: it is now a list of cards and notes, called **Cards**
+(see *The outline is a list of cards*). The decisions below on the sidebar, the
+popover and the jump still hold. Those on transcript points and paragraph ids
+do not.
+
 Decision: the Sessions detail has an outline in a trailing sidebar (SwiftUI's
 `.inspector`). `SessionOutline.entries(for:)` builds it from the feed items
 that the page shows, and a click scrolls to the row of the entry. It shows by
@@ -5093,6 +5098,29 @@ the late delivery in normal runs. The `#card-run` tests exercise the app and
 sidecar ends of the protocol separately, including the summary case outside
 the model (F14d, F14e). See [the verification choices](quint/README.md#choose-the-method)
 for the distinction between this protocol and single-caller timing rules.
+
+## The outline is a list of cards (2026-12-20, issue #178)
+
+Decision: the outline lists only the cards and the user's notes, in page order,
+and its name is **Cards**. `SessionCards.entries(for:)` builds it, and
+`SessionCardsView` shows it.
+
+- **Why.** The outline also listed points in the transcript, titled by the first
+  words of a paragraph. These can be filler, and do not always say what was
+  discussed. The title of a card does.
+- **Notes stay**, because the user wrote them to mark something, and the page
+  shows them like cards.
+- **No headings.** The summary card is an entry itself, so its heading would
+  repeat it.
+- **Accepted:** a long stretch with no card has no entry. A session of 738 lines
+  had 7 cards. The user can add a note to mark a place.
+- **The stored choices keep their keys** (`showSessionOutline`,
+  `showRecordingOutline`), so a list that the user hid stays hidden.
+- **Rejected: topics from a model as titles for the transcript entries.** They
+  need a model request, a place in the note and a rule for late answers. The
+  card titles need none of these.
+- **Method.** The list is a pure function of the feed items, so
+  `SessionCardsTests` is enough. The rule for a jump did not change.
 
 ## Six Quint specs give way to direct tests (2026-12-20)
 
