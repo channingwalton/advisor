@@ -1,13 +1,13 @@
 ---
+description: Quint language and CLI reference — the expert on Quint syntax, operators, types, `basicSpells`, the toolchain (typecheck/run/test/verify), and how to read simulation and counterexample output. Use when writing or debugging Quint (`.qnt`) files, fixing a typecheck/parse error, looking up an operator or idiom, analyzing an invariant violation or counterexample trace, or optimizing state-space exploration. For building a new model end-to-end from some source (including translating TLA+, or modeling code/requirements/an idea), use quint-modeling instead — it consults this reference for syntax as needed.
+metadata:
+    github-path: skills/quint-lang
+    github-pinned: main
+    github-ref: refs/heads/main
+    github-repo: https://github.com/quint-co/quint
+    github-repo-id: "371719112"
+    github-tree-sha: e291efb95e60621d394ee433dfda80342bd4a428
 name: quint-lang
-description: >
-  Quint language and CLI reference — the expert on Quint syntax, operators, types, `basicSpells`,
-  the toolchain (typecheck/run/test/verify), and how to read simulation and counterexample output.
-  Use when writing or debugging Quint (`.qnt`) files, fixing a typecheck/parse error,
-  looking up an operator or idiom, analyzing an invariant violation or counterexample trace, or
-  optimizing state-space exploration. For building a new model end-to-end from some source
-  (including translating TLA+, or modeling code/requirements/an idea), use quint-modeling instead —
-  it consults this reference for syntax as needed.
 ---
 # Quint Language Reference
 

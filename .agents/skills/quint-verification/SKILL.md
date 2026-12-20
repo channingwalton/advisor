@@ -1,14 +1,14 @@
 ---
+description: 'Plan how each property of a Quint spec is verified, and run the plan: model checking, induction, a Lean proof or simulation, picked for each property together with the user. Use when the user asks how the properties of a `.qnt` spec should be checked or proved, asks to plan or run the verification of a spec, or wants a property proved for every value of the spec''s constants or every argument of a pure Quint function. For writing the spec itself, use quint-modeling.'
+metadata:
+    github-path: skills/quint-verification
+    github-pinned: main
+    github-ref: refs/heads/main
+    github-repo: https://github.com/quint-co/quint
+    github-repo-id: "371719112"
+    github-tree-sha: d83f3dca0c55cfb785adf46fb294fa6c1e8748f9
 name: quint-verification
-description: >
-  Plan how each property of a Quint spec is verified, and run the plan: model checking, induction,
-  a Lean proof or simulation, picked for each property together with the user. Use when the user
-  asks how the properties of a `.qnt` spec should be checked or proved, asks to plan or run the
-  verification of a spec, or wants a property proved for every value of the spec's constants or
-  every argument of a pure Quint function. For
-  writing the spec itself, use quint-modeling.
 ---
-
 # Verification plans
 
 A plan picks one method for each property of a spec, together with the user, and a run verifies each

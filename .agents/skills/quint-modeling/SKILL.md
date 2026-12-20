@@ -1,18 +1,14 @@
 ---
+description: Build a Quint model of a system, protocol, or algorithm. Use whenever the user wants to model, spec out, formally describe, model-check, or verify a system in Quint — e.g. "model this protocol in Quint", "spec out this design", "translate this TLA+", "formally check this Rust code" — even if they never say "specification." If the goal is to verify or model-check a design and no Quint model exists yet, writing it is the required first step, so start here. It generates the spec from whatever the user has — an idea, requirements, source code (Rust, Go, TypeScript, etc.), or an existing TLA+ spec — and walks the modelling flow (state, actions, invariants), adapting to the source. Also use this to **review or audit an existing Quint spec** — "review my .qnt", "is this model any good" — it carries the review checklist. For pure Quint syntax/CLI/debugging questions with no new model to build, use quint-lang instead.
+metadata:
+    github-path: skills/quint-modeling
+    github-pinned: main
+    github-ref: refs/heads/main
+    github-repo: https://github.com/quint-co/quint
+    github-repo-id: "371719112"
+    github-tree-sha: c8cfed4119f26f45782b1aec34b8696596928011
 name: quint-modeling
-description: >
-  Build a Quint model of a system, protocol, or algorithm. Use whenever the user wants to model,
-  spec out, formally describe, model-check, or verify a system in Quint — e.g. "model this
-  protocol in Quint", "spec out this design", "translate this TLA+", "formally check this Rust
-  code" — even if they never say "specification." If the goal is to verify or model-check a
-  design and no Quint model exists yet, writing it is the required first step, so start here. It
-  generates the spec from whatever the user has — an idea, requirements, source code (Rust, Go,
-  TypeScript, etc.), or an existing TLA+ spec — and walks the modelling flow (state, actions,
-  invariants), adapting to the source. Also use this to **review or audit an existing Quint
-  spec** — "review my .qnt", "is this model any good" — it carries the review checklist. For pure
-  Quint syntax/CLI/debugging questions with no new model to build, use quint-lang instead.
 ---
-
 # Quint Modelling
 
 Produce a Quint specification from whatever the user starts with. This skill owns the
