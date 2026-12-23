@@ -43,8 +43,10 @@ Website: <https://channingwalton.github.io/advisor/>
 5. **Record.** Click the red record button at the top of the sidebar (or press
    ⌘N), then **Listen**. The conversation transcribes live and Advisor surfaces answer, context and fact-check cards as it goes.
 
-That's it. Everything stays on your Mac — nothing is uploaded except the
-research queries your chosen AI provider runs.
+That's it. Audio never leaves your Mac, and sessions are saved there. The
+transcript text goes to your chosen AI provider, which finds what to research
+and writes the cards. Its research can also send queries to the web and to your
+connectors.
 
 ## Build from source
 
