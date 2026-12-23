@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Advisor for macOS</title>
+<meta name="description" content="A macOS assistant that transcribes conversations on your Mac and shows answers, context and fact-checks while people talk.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Advisor for macOS">
+<meta property="og:description" content="Answers, context and fact-checks while the conversation is still going.">
+<meta property="og:url" content="https://channingwalton.github.io/advisor/">
+<meta property="og:image" content="https://channingwalton.github.io/advisor/icon.png">
+<link rel="canonical" href="https://channingwalton.github.io/advisor/">
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111318);--ink:light-dark(#1d2030,#eceef6);--soft:light-dark(#565a6e,#a9adbf);--line:light-dark(#d9dcea,#2d3140);--link:light-dark(#2f4fd0,#93a7ff);--blue:#3450cf;--deep:#1c2a80}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ol,ul,figure{margin:0}
+h1{font-size:clamp(36px,5vw,52px);line-height:1.05;letter-spacing:-.025em;text-wrap:balance}
+h2{font-size:clamp(27px,3.4vw,36px);line-height:1.12;letter-spacing:-.02em;text-wrap:balance}
+h3{font-size:20px;line-height:1.3}
+a{color:var(--link)}
+a:focus-visible{outline:3px solid currentColor;outline-offset:3px;border-radius:4px}
+.band{padding:clamp(48px,7vw,88px) max(5vw,20px)}
+.wrap{max-width:1120px;margin:auto}
+.blue{background:var(--blue);color:#fff}
+.blue a{color:#fff}
+.hero{padding-top:20px}
+nav{display:flex;align-items:center;gap:8px 24px;flex-wrap:wrap;margin-bottom:clamp(28px,5vw,56px)}
+nav a{text-decoration:none;padding:10px 0}
+nav a:hover{text-decoration:underline}
+nav .brand{display:flex;align-items:center;gap:10px;margin-right:auto;font-weight:700;font-size:20px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(32px,6vw,80px);align-items:center}
+.lead{font-size:20px;line-height:1.5;margin:22px 0 28px;max-width:32em}
+.button{display:inline-block;background:#fff;color:var(--deep)!important;font-weight:650;text-decoration:none;padding:13px 24px;border-radius:10px}
+.button:hover{background:#e6eaff}
+.needs{font-size:15px;margin-top:16px}
+video{display:block;width:100%;max-width:480px;height:auto;aspect-ratio:4/5;margin:auto;border-radius:14px;background:#1c1c1e;box-shadow:0 22px 50px #0d154a80}
+figcaption{font-size:14px;text-align:center;margin-top:14px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px;margin-top:36px}
+.three p,.list p{color:var(--soft);margin-top:8px}
+.kind::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:10px}
+.list{border-top:1px solid var(--line);margin-top:36px}
+.list>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:4px 40px;padding:20px 0;border-bottom:1px solid var(--line)}
+.list p{margin:0;max-width:62ch}
+.also{padding-top:0}
+ol{padding-left:1.3em;max-width:62ch}
+li+li{margin-top:14px}
+li::marker{font-weight:700}
+.start .button{margin-top:28px}
+footer{padding:28px max(5vw,20px);font-size:15px;color:var(--soft)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px}
+footer span{margin-right:auto}
+@media(max-width:760px){.split,.three,.list>div{grid-template-columns:minmax(0,1fr)}.start{gap:24px}}
+</style>
+</head>
+<body>
+<header class="band blue hero"><div class="wrap">
+  <nav aria-label="Main">
+    <a class="brand" href="./"><img src="icon.png" width="40" height="40" alt="">Advisor</a>
+    <a href="#privacy">Privacy</a>
+    <a href="https://github.com/channingwalton/advisor/blob/main/docs/guide.md">Guide</a>
+    <a href="https://github.com/channingwalton/advisor">GitHub</a>
+  </nav>
+  <div class="split">
+    <div>
+      <h1>Answers while the conversation is still going</h1>
+      <p class="lead">Advisor listens to your meetings, calls and videos, transcribes them on your Mac, and researches what comes up as people talk.</p>
+      <a class="button" href="https://github.com/channingwalton/advisor/releases/latest">Download for macOS</a>
+      <p class="needs">Free and open source. Needs macOS 26 or later on Apple Silicon, and a Claude or Codex login or an API key.</p>
+    </div>
+    <figure>
+      <video id="demo" src="demo.mp4" poster="demo-poster.webp" width="720" height="900" autoplay muted loop playsinline controls aria-label="Advisor transcribes a scripted conversation and adds cards under the lines that they relate to"></video>
+      <figcaption>The real app with a scripted conversation, at double speed.</figcaption>
+    </figure>
+  </div>
+</div></header>
+
+<main>
+<section class="band"><div class="wrap">
+  <h2>Three kinds of card appear by themselves</h2>
+  <div class="three">
+    <div><h3 class="kind" style="--c:#3478f6">Answer</h3><p>Someone asks how long a certificate lasts. The answer appears under the question.</p></div>
+    <div><h3 class="kind" style="--c:#8b7be8">Context</h3><p>A product or a decision comes up. You get the background that you need to follow it.</p></div>
+    <div><h3 class="kind" style="--c:#e8734a">Fact check</h3><p>Someone says that HTTP/3 runs over TCP. Advisor checks the claim and shows its sources.</p></div>
+  </div>
+</div></section>
+
+<section class="band also"><div class="wrap">
+  <h2>You can also steer it</h2>
+  <div class="list">
+    <div><h3>Ask anything</h3><p>Press ⌘K to ask about the conversation, or about something else. Each card also takes follow-up questions.</p></div>
+    <div><h3>Add what it cannot hear</h3><p>Add a note, or say who is present and what matters. The next cards take it into account.</p></div>
+    <div><h3>Use your own sources</h3><p>Research can use the web, the notes folders that you choose, and your connectors, such as Slack or Jira.</p></div>
+    <div><h3>Return to it later</h3><p>Summarise a session, search past ones and ask them questions. Each session is a Markdown file on your Mac.</p></div>
+  </div>
+</div></section>
+
+<section class="band blue" id="privacy"><div class="wrap">
+  <h2>What stays on your Mac, and what does not</h2>
+  <div class="three" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))">
+    <div><h3>Audio stays</h3><p style="color:#fff">Speech recognition runs on your Mac. Advisor keeps the transcript and does not save a recording.</p></div>
+    <div><h3>Transcript text goes to your AI provider</h3><p style="color:#fff">Claude or Codex reads the conversation to find what to research and to write the cards. Advisor has no server of its own.</p></div>
+    <div><h3>Your files are closed by default</h3><p style="color:#fff">The agents read no notes until you add a folder. Their file tools can only read, and connector actions are off until you allow them.</p></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap split start" style="align-items:start">
+  <div>
+    <h2>Start in a few minutes</h2>
+    <a class="button" style="background:var(--blue);color:#fff!important" href="https://github.com/channingwalton/advisor/releases/latest">Download for macOS</a>
+  </div>
+  <ol>
+    <li>Open the DMG and drag Advisor to Applications.</li>
+    <li>Allow Microphone, and Screen &amp; System Audio Recording, so that Advisor can hear both sides.</li>
+    <li>In Preferences, choose Claude or Codex. Advisor uses the command-line login that you already have, or an API key.</li>
+    <li>Press ⌘N, then <strong>Listen</strong>.</li>
+  </ol>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span>Advisor is open source under the <a href="https://github.com/channingwalton/advisor/blob/main/LICENSE">MIT licence</a>.</span>
+  <a href="https://github.com/channingwalton/advisor/releases">Releases</a>
+  <a href="https://github.com/channingwalton/advisor/issues">Report a problem</a>
+</div></footer>
+<script>
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const demo = document.getElementById('demo');
+  demo.autoplay = false;
+  demo.pause();
+}
+</script>
+</body>
+</html>

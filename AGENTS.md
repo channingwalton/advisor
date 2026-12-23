@@ -36,6 +36,9 @@ Read the document that matches the task:
   See *Spec-first changes* below.
 - `.agents/skills/`: copies of the official Quint skills, and of `quint-mbd`.
   `.claude/skills` is a link to this folder.
+- `site/`: the one-page website, plain HTML with no build step.
+  `.github/workflows/pages.yml` publishes it to GitHub Pages. Its video and
+  poster come from `docs/demo/advisor.gif`.
 - `protocol/examples.json`: one example frame for each message type in each
   direction. Both test suites load it (`sidecar/src/protocol.test.ts`,
   `App/Tests/AdvisorTests/ProtocolContractTests.swift`), so a field renamed on

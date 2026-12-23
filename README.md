@@ -15,6 +15,8 @@ transcripts are kept.
 *The demo plays at double speed. [docs/demo](docs/demo/README.md) has the
 script that makes it.*
 
+Website: <https://channingwalton.github.io/advisor/>
+
 ## Getting started
 
 1. **Install.** Download the DMG from the
