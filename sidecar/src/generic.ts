@@ -151,6 +151,8 @@ export class GenericAgentSession implements Agent {
           if (settled) return;
           const { content, calls } = reply;
           if (calls.length === 0) {
+            // A blank card, or a warm-up that seems to work, would hide it.
+            if (!(content || text).trim()) throw new Error("the server gave an empty answer");
             log(`${this.opts.name}: run done +${Date.now() - t0}ms (messages=${turn.length}, requests=${round})`);
             // The last message is the answer: what came before it was
             // preliminary, as in a Claude session.

@@ -1,3 +1,4 @@
+import { headerKey, serverJson } from "./apiKey.js";
 import { dataLines, errorText } from "./chatCompletions.js";
 
 /// Web search through Exa's hosted MCP server (issue #177), as plain JSON-RPC
@@ -21,7 +22,7 @@ export function exaSearch(apiKey?: string, url: string = EXA_URL): SearchFn {
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
-        ...(apiKey ? { "x-api-key": apiKey } : {}),
+        ...(apiKey ? { "x-api-key": headerKey(apiKey) } : {}),
       },
       body: JSON.stringify({
         jsonrpc: "2.0", id: 1, method: "tools/call",
@@ -32,14 +33,14 @@ export function exaSearch(apiKey?: string, url: string = EXA_URL): SearchFn {
       signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
     });
     if (res.status === 429) throw new Error(LIMITED);
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(await res.text())}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(await res.text(), apiKey)}`);
     const reply = await rpcReply(res);
-    if (reply.error) throw new Error(reply.error.message ?? "the search failed");
+    if (reply.error) throw new Error(errorText(reply.error.message ?? "the search failed", apiKey));
     const { result } = reply;
     // The free rate answers a limit with HTTP 200 and this flag.
     if (result?._meta?.["ai.exa/rateLimited"] === true) throw new Error(LIMITED);
     const text = (result?.content ?? []).map((c) => c.text ?? "").join("\n\n").trim();
-    if (result?.isError) throw new Error(errorText(text));
+    if (result?.isError) throw new Error(errorText(text, apiKey));
     return text || "No results.";
   };
 }
@@ -51,9 +52,9 @@ interface RpcReply {
 
 /// The reply, which comes as JSON or as a server-sent event.
 async function rpcReply(res: Response): Promise<RpcReply> {
-  if (!res.headers.get("content-type")?.includes("text/event-stream")) return (await res.json()) as RpcReply;
+  if (!res.headers.get("content-type")?.includes("text/event-stream")) return serverJson(await res.text()) as RpcReply;
   for await (const data of dataLines(res)) {
-    const message = JSON.parse(data) as RpcReply;
+    const message = serverJson(data) as RpcReply;
     if (message.result || message.error) return message;
   }
   throw new Error("the search gave no reply");

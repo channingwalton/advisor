@@ -299,7 +299,11 @@ class SessionModel {
       active.message = "";
       this.calls.push(["system:sp", ...this.conversation]);
     }
-    else if (step === "done") this.finish({}, true);
+    // An answer with no text at all is a failed turn.
+    else if (step === "done") {
+      if (active.text) this.finish({}, true);
+      else this.finish({ error: "the server gave an empty answer" });
+    }
     else this.finish({ error: step === "fails" ? "turn failed" : "timed out" });
     return true;
   }
@@ -684,7 +688,7 @@ test("#generic-provider a missing or wrong setting fails the card, and no other 
 
 test("#generic-check the test says whether the server answers, calls a tool and can search", async () => {
   const gives = (...evs: ChatEvent[]) => async function* () { yield* evs; };
-  const call: ChatEvent = { type: "call", call: { id: "c", name: "check", arguments: "{}" } };
+  const call: ChatEvent = { type: "call", call: { id: "c", name: "check", arguments: '{"word":"cedar"}' } };
   let clock = 0;
   const check = (chat: Parameters<typeof checkEndpoint>[0], search?: Parameters<typeof checkEndpoint>[1]) =>
     checkEndpoint(chat, search, new AbortController().signal, (e) => (e as Error).message, () => (clock += 500));
@@ -713,4 +717,97 @@ test("#generic-provider a session start on a wrong server shows one failed card 
     return;
   }
   assert.fail("no card came");
+});
+
+// ------------------------------------------------------------------- the keys
+
+const KEY = "sk-fake/key-0123456789";
+
+/// The errors of a card and of a search, from a server that answers with
+/// `status` and `body`.
+async function errorsFrom(status: number, body: string, key = KEY): Promise<string[]> {
+  const s = http.createServer((req, res) => { req.resume(); res.writeHead(status, { "content-type": "text/event-stream" }).end(body); });
+  await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+  after(() => s.close());
+  const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const agent = new GenericAgentSession({ name: "keys", systemPrompt: "s", allowedTools: [] } as never, chatCompletions({ url, model: "m", apiKey: key }));
+  const search = await exaSearch(key, url)("q", new AbortController().signal).then(() => "no error", (e) => String(e));
+  return [(await agent.run("t")).error ?? "no error", search];
+}
+
+test("#generic-keys no error holds the key, or a part of it", async () => {
+  const quoted = JSON.stringify(KEY).replace("/", "\\/");
+  for (const [status, body] of [
+    [401, JSON.stringify({ error: { message: `bad key Bearer ${KEY}` } })],
+    [401, `<p>bad key ${KEY}</p>`],
+    [401, `{"detail": ${quoted}}`],
+    // The cut at 200 characters falls in the key.
+    [401, `${"x".repeat(190)}${KEY}`],
+    [200, `data: ${JSON.stringify({ error: { message: `bad key ${KEY}` } })}\n\n`],
+    [200, `data: ${KEY} is bad\n\n`],
+  ] as const) {
+    for (const error of await errorsFrom(status, body)) {
+      assert.notEqual(error, "no error");
+      assert.doesNotMatch(error, /sk-fake|0123/, `${status} ${body}`);
+    }
+  }
+});
+
+test("#generic-keys a key that no header can hold fails with a reason that does not quote it", async () => {
+  for (const key of ["sk-fake\n0123", "sk-fake 0123", "sk-fake\u20140123"]) {
+    for (const error of await errorsFrom(200, "", key)) {
+      assert.match(error, /API key has a space, a line break or another character/);
+      assert.doesNotMatch(error, /sk-fake|0123/);
+    }
+  }
+});
+
+test("#generic-keys a URL that holds a user name or password is refused, and not quoted", async () => {
+  const config = mergeConfig({ provider: "openaiCompatible", endpointUrl: "http://me:secret@127.0.0.1:9/v1", endpointModel: "m" });
+  const { error } = await createAgent(config.provider, cardLaneOptions(config, "research0")).run("t");
+  assert.match(error ?? "", /holds a user name or password/);
+  assert.doesNotMatch(error ?? "", /secret/);
+});
+
+test("#generic-keys the key goes only to the address that it was saved for", async (t) => {
+  t.after(() => { delete process.env.ADVISOR_ENDPOINT_API_KEY; delete process.env.ADVISOR_ENDPOINT_KEY_ORIGIN; });
+  const seen: (string | undefined)[] = [];
+  const s = http.createServer((req, res) => {
+    req.resume();
+    seen.push(req.headers.authorization);
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "a" }, finish_reason: "stop" }] })}\n\n`);
+  });
+  await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+  after(() => s.close());
+  const origin = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const config = mergeConfig({ provider: "openaiCompatible", endpointUrl: `${origin}/v1`, endpointModel: "m" });
+  const run = () => createAgent(config.provider, cardLaneOptions(config, "research0")).run("t");
+  process.env.ADVISOR_ENDPOINT_API_KEY = KEY;
+  process.env.ADVISOR_ENDPOINT_KEY_ORIGIN = "https://other.example";
+  assert.match((await run()).error ?? "", /API key is for another server/);
+  delete process.env.ADVISOR_ENDPOINT_KEY_ORIGIN;
+  assert.match((await run()).error ?? "", /API key is for another server/);
+  assert.deepEqual(seen, []);
+  process.env.ADVISOR_ENDPOINT_KEY_ORIGIN = origin;
+  assert.equal((await run()).text, "a");
+  assert.deepEqual(seen, [`Bearer ${KEY}`]);
+});
+
+test("#generic-session an answer with no text is an error", async () => {
+  for (const events of [[], [{ type: "thinking" }], [{ type: "text", text: " \n" }]] as ChatEvent[][]) {
+    const agent = new GenericAgentSession({ name: "empty", systemPrompt: "s", allowedTools: [] } as never, async function* () { yield* events; });
+    assert.equal((await agent.run("t")).error, "the server gave an empty answer");
+  }
+});
+
+test("#generic-check a tool call counts only with the arguments that the test asked for", async () => {
+  const check = (args: string) => checkEndpoint(
+    async function* () { yield { type: "call", call: { id: "c", name: "check", arguments: args } }; },
+    undefined, new AbortController().signal, String);
+  assert.equal((await check('{"word":"Cedar"}')).ok, true);
+  for (const args of ["{bad", "", "{}", "null", '{"word":5}', '{"word":"oak"}']) {
+    const report = await check(args);
+    assert.equal(report.ok, false, args);
+    assert.match(report.message, /wrong arguments/);
+  }
 });

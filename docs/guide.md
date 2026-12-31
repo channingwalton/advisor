@@ -401,7 +401,8 @@ then goes to that server.
   `http://localhost:8080/v1`. Use `https` for a server outside your own
   network.
 - **Model:** the name that the server uses for the model. It has no default.
-- **API key:** only when the server needs one.
+- **API key:** only when the server needs one. The key is for this address only
+  (the scheme, host and port), so a new address needs its own key.
 - **Web search:** off by default. When it is on, a card can search the web
   through [Exa](https://exa.ai). The search text goes to Exa, and can say what
   the conversation is about. An Exa key is optional: without one, Exa allows

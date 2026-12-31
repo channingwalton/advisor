@@ -16,20 +16,30 @@ final class KeyEntry {
     var draft = ""
     private(set) var editing = true
     private(set) var failed = false
-    private let read: () -> String?
-    private let write: (String) -> Bool
+    /// The item that the field shows; nil while the server has no address, so
+    /// there is nothing to store a key for.
+    private(set) var key: Keychain.Key?
+    private let read: (Keychain.Key) -> String?
+    private let write: (Keychain.Key, String) -> Bool
 
-    init(read: @escaping () -> String?, write: @escaping (String) -> Bool) {
+    init(
+        _ key: Keychain.Key? = nil,
+        read: @escaping (Keychain.Key) -> String? = { Keychain.read($0) },
+        write: @escaping (Keychain.Key, String) -> Bool = { Keychain.save($0, $1) }
+    ) {
+        self.key = key
         self.read = read
         self.write = write
     }
 
-    convenience init(_ key: Keychain.Key) {
-        self.init(read: { Keychain.read(key) }, write: { Keychain.save(key, $0) })
+    /// Show another item. Text that was typed for the old one goes.
+    func use(_ key: Keychain.Key?) {
+        self.key = key
+        load()
     }
 
     func load() {
-        stored = read() ?? ""
+        stored = key.flatMap(read) ?? ""
         draft = ""
         editing = stored.isEmpty
         failed = false
@@ -46,7 +56,7 @@ final class KeyEntry {
             editing = stored.isEmpty
             return true
         }
-        guard write(typed) else {
+        guard let key, write(key, typed) else {
             failed = true
             return false
         }
@@ -55,11 +65,38 @@ final class KeyEntry {
     }
 
     func remove() {
-        guard write("") else {
+        guard let key, write(key, "") else {
             failed = true
             return
         }
         load()
+    }
+}
+
+/// One run of the server test at a time, and its result. A result is for the
+/// settings and the keys that it tested, so any change clears it, and a result
+/// that comes after a change is dropped.
+@MainActor @Observable
+final class EndpointTester {
+    struct Subject: Equatable {
+        var settings: AdvisorConfig
+        var endpointKey: String
+        var exaKey: String
+    }
+
+    private(set) var testing = false
+    private(set) var report: EndpointReport?
+
+    func changed() { report = nil }
+
+    func run(_ subject: () -> Subject, test: (AdvisorConfig) async -> EndpointReport) async {
+        guard !testing else { return }
+        let tested = subject()
+        report = nil
+        testing = true
+        let result = await test(tested.settings)
+        testing = false
+        if tested == subject() { report = result }
     }
 }
 
@@ -122,10 +159,9 @@ struct EndpointSettingsView: View {
     /// editable.
     var locked = false
     var test: (AdvisorConfig) async -> EndpointReport = { await EndpointTest.run($0) }
-    @State var endpointKey = KeyEntry(.endpoint)
+    @State var endpointKey = KeyEntry()
     @State var exaKey = KeyEntry(.exa)
-    @State private var testing = false
-    @State var report: EndpointReport?
+    @State var tester = EndpointTester()
 
     private var settings: AdvisorConfig {
         var c = AdvisorConfig()
@@ -133,6 +169,13 @@ struct EndpointSettingsView: View {
         (c.endpointUrl, c.endpointModel, c.webSearch) = (url, model, webSearch)
         return c
     }
+
+    private var subject: EndpointTester.Subject {
+        .init(settings: settings, endpointKey: endpointKey.stored, exaKey: exaKey.stored)
+    }
+
+    /// The Keychain item for the server at `url`.
+    private var serverKey: Keychain.Key? { EndpointOrigin.of(url).map { .endpoint(origin: $0) } }
 
     var body: some View {
         Group {
@@ -143,6 +186,7 @@ struct EndpointSettingsView: View {
                 .autocorrectionDisabled()
                 .disabled(locked)
             KeyField(title: "API key (optional)", entry: endpointKey)
+            caption("The key is for this server address only. Another address needs its own key.")
             Toggle("Web search", isOn: $webSearch)
                 .disabled(locked)
             caption("On: a card can search the web through Exa. The search text goes to Exa, and can say what the conversation is about.")
@@ -152,9 +196,9 @@ struct EndpointSettingsView: View {
             }
             HStack {
                 Button("Test") { Task { await runTest() } }
-                    .disabled(testing || url.isEmpty || model.isEmpty)
-                if testing { ProgressView().controlSize(.small) }
-                if let report {
+                    .disabled(tester.testing || url.isEmpty || model.isEmpty)
+                if tester.testing { ProgressView().controlSize(.small) }
+                if let report = tester.report {
                     Label(report.message, systemImage: report.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(report.ok ? Color.green : Color.red)
@@ -164,13 +208,11 @@ struct EndpointSettingsView: View {
             caption("The transcript text goes to this server. The model gets no connectors and does not read your Claude configuration. It can read the folders in Files. Keys are stored in your macOS Keychain, never in config.json.")
         }
         .onAppear {
-            endpointKey.load()
+            endpointKey.use(serverKey)
             exaKey.load()
         }
-        // A result is for the settings that it tested.
-        .onChange(of: settings) { report = nil }
-        .onChange(of: endpointKey.stored) { report = nil }
-        .onChange(of: exaKey.stored) { report = nil }
+        .onChange(of: serverKey) { _, new in endpointKey.use(new) }
+        .onChange(of: subject) { tester.changed() }
     }
 
     private func caption(_ text: String) -> some View {
@@ -180,11 +222,7 @@ struct EndpointSettingsView: View {
     private func runTest() async {
         // A session uses the stored keys, so the test does too.
         guard endpointKey.save(), exaKey.save() else { return }
-        let tested = settings
-        testing = true
-        let result = await test(tested)
-        testing = false
-        if tested == settings { report = result }
+        await tester.run({ subject }, test: test)
     }
 }
 
@@ -196,8 +234,11 @@ private struct KeyField: View {
         LabeledContent(title) {
             HStack {
                 if entry.editing {
-                    SecureField(title, text: $entry.draft, prompt: Text("Paste a key"))
+                    SecureField(
+                        title, text: $entry.draft,
+                        prompt: Text(entry.key == nil ? "Enter the server URL first" : "Paste a key"))
                         .labelsHidden()
+                        .disabled(entry.key == nil)
                         .onSubmit { entry.save() }
                     Button("Save") { entry.save() }
                         .disabled(entry.draft.isEmpty)

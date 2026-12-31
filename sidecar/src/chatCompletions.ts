@@ -2,6 +2,8 @@
 /// an OpenAI-compatible Chat Completions endpoint. The conversation is in
 /// `generic.ts`, which takes this as a `ChatFn`.
 
+import { headerKey, serverJson, withoutKey } from "./apiKey.js";
+
 export interface ChatEndpoint {
   /// The base URL, such as `http://localhost:8080/v1`.
   url: string;
@@ -65,7 +67,7 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : {}),
+        ...(endpoint.apiKey ? { authorization: `Bearer ${headerKey(endpoint.apiKey)}` } : {}),
       },
       body: JSON.stringify({
         model: endpoint.model, messages: messages.map(wireMessage), stream: true,
@@ -78,7 +80,7 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
       signal,
     });
     if (res.ok) return res;
-    throw new ChatRefusal(res.status, `HTTP ${res.status}: ${errorText(await res.text())}`);
+    throw new ChatRefusal(res.status, `HTTP ${res.status}: ${errorText(await res.text(), endpoint.apiKey)}`);
   };
 
   return async function* (request, signal) {
@@ -92,7 +94,7 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
       takesEffort = false;
       res = await post(request, signal);
     }
-    yield* events(res);
+    yield* events(res, endpoint.apiKey);
   };
 }
 
@@ -114,7 +116,7 @@ interface CallDelta {
 }
 
 /// The events of a server-sent event stream of completion chunks.
-async function* events(res: Response): AsyncIterable<ChatEvent> {
+async function* events(res: Response, apiKey?: string): AsyncIterable<ChatEvent> {
   let finish: string | undefined;
   // A call comes in parts: its name first, then its arguments, by index.
   const calls: ToolCall[] = [];
@@ -123,14 +125,14 @@ async function* events(res: Response): AsyncIterable<ChatEvent> {
       finish ??= "stop";
       break;
     }
-    const chunk = JSON.parse(data) as {
+    const chunk = serverJson(data) as {
       error?: unknown;
       choices?: {
         delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: CallDelta[] };
         finish_reason?: string | null;
       }[];
     };
-    if (chunk.error) throw new Error(errorText(data));
+    if (chunk.error) throw new Error(errorText(data, apiKey));
     const choice = chunk.choices?.[0];
     if (choice?.delta?.reasoning_content || choice?.delta?.reasoning) yield { type: "thinking" };
     if (choice?.delta?.content) yield { type: "text", text: choice.delta.content };
@@ -167,13 +169,13 @@ function dataOf(line: string): string[] {
   return data ? [data] : [];
 }
 
-/// The message of an error body, on one short line.
-export function errorText(body: string): string {
+/// The message of an error body, on one short line, without the key.
+export function errorText(body: string, apiKey?: string): string {
   let text = body;
   try {
     const { error } = JSON.parse(body) as { error?: string | { message?: string } };
     text = (typeof error === "string" ? error : error?.message) ?? body;
   } catch { /* not JSON: show it as it is */ }
-  const line = text.replace(/\s+/g, " ").trim();
+  const line = withoutKey(text, apiKey).replace(/\s+/g, " ").trim();
   return line.length > ERROR_CHARS ? `${line.slice(0, ERROR_CHARS - 1)}…` : line || "no message";
 }

@@ -7,12 +7,23 @@ import Security
 /// under one service, keyed by account name.
 enum Keychain {
     /// Account names for the keys.
-    enum Key: String {
-        case anthropic = "anthropic-api-key"
-        case openai = "openai-api-key"
-        /// The key of the OpenAI-compatible server, and of its web search.
-        case endpoint = "endpoint-api-key"
-        case exa = "exa-api-key"
+    enum Key: Hashable {
+        case anthropic
+        case openai
+        /// The key of one OpenAI-compatible server, by its origin
+        /// (`EndpointOrigin`). So a new address never gets the key of the old one.
+        case endpoint(origin: String)
+        /// The key of that provider's web search.
+        case exa
+
+        var account: String {
+            switch self {
+            case .anthropic: "anthropic-api-key"
+            case .openai: "openai-api-key"
+            case .endpoint(let origin): "endpoint-api-key \(origin)"
+            case .exa: "exa-api-key"
+            }
+        }
     }
 
     private static let service = "Advisor"
@@ -27,7 +38,7 @@ enum Keychain {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue,
+            kSecAttrAccount as String: key.account,
         ]
     }
 

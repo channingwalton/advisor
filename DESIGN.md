@@ -5270,18 +5270,32 @@ server.
   shows that it cannot use the file.
 - **`endpointUrl` and `endpointModel` are apart from `model`**, which a change
   of provider clears. They have no default.
-- **The keys** are two Keychain items, both optional. `ProviderKeys` puts them
-  in the sidecar's environment as `ADVISOR_ENDPOINT_API_KEY` and
-  `ADVISOR_EXA_API_KEY`, only for this provider, and the Exa key only with web
-  search on. `authMode` does not apply: a server has no CLI login. An empty
+- **The keys** are Keychain items, all optional: one for each server, and one
+  for Exa. `ProviderKeys` puts them in the sidecar's environment as
+  `ADVISOR_ENDPOINT_API_KEY` and `ADVISOR_EXA_API_KEY`, only for this provider,
+  and the Exa key only with web search on. `authMode` does not apply: a server has no CLI login. An empty
   field does not delete a key (issue #53), so the field has **Remove**.
+- **A server's key belongs to its origin** (scheme, host and port): the origin
+  is in the name of the Keychain item. One key for every address went to the new
+  server when the user changed the URL. The app passes the origin with the key
+  (`ADVISOR_ENDPOINT_KEY_ORIGIN`), and the sidecar refuses a key for another
+  origin, because the two read `config.json` at different times.
+- **No error holds a key** (`apiKey.ts`). A server can quote the key in its
+  error, which goes to the log, a card and Preferences. The two HTTP adapters
+  remove it before they shorten the text. A key that no header can hold, a URL
+  with a password and a line that is not JSON give fixed errors, because those
+  of Node quote the text.
+- **An answer with no text is a failed turn**, in the session. So a warm-up
+  finds such a server, and a card is never blank.
 - **Web search has its own switch**, off by default, because a query can say
   what the conversation is about, and Exa is one more company that gets it.
 - **"Test" runs in Node** (`endpointTest.ts`), in a process of its own, with
   the code of a session. So it finds what a session would find, and the app
   needs no exception for plain http, which App Transport Security refuses. It
   asks the model to call a tool, because a server can answer and still not
-  support tools. With web search on, it sends Exa one fixed, neutral query.
+  support tools. The call must have the arguments that the test asked for. A
+  result that comes after a change of a setting or a key is dropped
+  (`EndpointTester`). With web search on, it sends Exa one fixed, neutral query.
 - **Method.** The claims are local rules: which keys go to which provider, what
   a missing setting does, and what the test reports. Direct tests catch each
   one. No new order of events exists: a change of a key replaces the sidecar at
