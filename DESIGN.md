@@ -5293,7 +5293,8 @@ server.
   the code of a session. So it finds what a session would find, and the app
   needs no exception for plain http, which App Transport Security refuses. It
   asks the model to call a tool, because a server can answer and still not
-  support tools. The call must have the arguments that the test asked for. A
+  support tools. The call must have the arguments that the test asked for. Without
+  such a call, it asks once more: Qwen left the call out in 1 of 25 requests. A
   result that comes after a change of a setting or a key is dropped
   (`EndpointTester`). With web search on, it sends Exa one fixed, neutral query.
 - **Method.** The claims are local rules: which keys go to which provider, what

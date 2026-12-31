@@ -811,3 +811,16 @@ test("#generic-check a tool call counts only with the arguments that the test as
     assert.match(report.message, /wrong arguments/);
   }
 });
+
+test("#generic-check the test asks a second time before it says that tool calls fail", async () => {
+  const text: ChatEvent = { type: "text", text: "cedar" };
+  const call = (args: string): ChatEvent => ({ type: "call", call: { id: "c", name: "check", arguments: args } });
+  const good = call('{"word":"cedar"}');
+  for (const [replies, ok, asked] of [
+    [[good], true, 1], [[text, good], true, 2], [[call("{}"), good], true, 2], [[text, text, good], false, 2],
+  ] as [ChatEvent[], boolean, number][]) {
+    let requests = 0;
+    const report = await checkEndpoint(async function* () { yield replies[requests++]; }, undefined, new AbortController().signal, String);
+    assert.deepEqual([report.ok, requests], [ok, asked]);
+  }
+});
