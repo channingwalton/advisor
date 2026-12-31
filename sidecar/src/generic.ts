@@ -1,12 +1,22 @@
-import { THINKING } from "./activity.js";
+import { describeToolUse, THINKING } from "./activity.js";
 import type { Agent, AgentSessionOptions, RunProgress, TaskResult } from "./agent.js";
-import { ChatRefusal, type ChatFn, type ChatMessage } from "./chatCompletions.js";
+import { ChatRefusal, type ChatFn, type ChatMessage, type ToolCall } from "./chatCompletions.js";
+import type { ToolBox } from "./genericTools.js";
 import { log } from "./protocol.js";
 
 /// The longest conversation that a session sends, in characters: about 30,000
 /// tokens of English. Each request sends the whole conversation, so its cost
 /// and its delay grow with each turn.
 export const CONVERSATION_CHARS = 120_000;
+
+/// Requests of one task in which the model can use tools. The time limit of the
+/// task is the main bound (as `maxTurns` in agent.ts).
+export const TOOL_ROUNDS = 20;
+
+/// The longest result of one tool call, in characters.
+export const RESULT_CHARS = 20_000;
+
+const NO_MORE_TOOLS = "Advisor runs no more tools for this task. Answer now with what you have.";
 
 interface PendingTask {
   task: string;
@@ -18,7 +28,8 @@ interface PendingTask {
 
 /**
  * A session of the generic provider (issue #177): Advisor's own harness on a
- * Chat Completions endpoint. It has no tools yet.
+ * Chat Completions endpoint. `tools` are what the model can call. A session
+ * with `noTools`, or with no `tools`, offers none.
  *
  * The endpoint keeps no state, so the conversation is here. Only a complete
  * turn enters it. A turn that fails, times out or is stopped drops the
@@ -34,8 +45,11 @@ export class GenericAgentSession implements Agent {
   constructor(
     private readonly opts: AgentSessionOptions,
     private readonly chat: ChatFn,
+    private readonly tools?: ToolBox,
     private readonly limit = CONVERSATION_CHARS
-  ) {}
+  ) {
+    if (opts.noTools) this.tools = undefined;
+  }
 
   run(task: string, progress?: RunProgress, timeoutMs = 180_000, recap?: string): Promise<TaskResult> {
     return new Promise((resolve) => {
@@ -69,13 +83,14 @@ export class GenericAgentSession implements Agent {
     const t0 = Date.now();
     let text = "";
     let settled = false;
-    const finish = (result: Omit<TaskResult, "text">, turn: ChatMessage[] = []): void => {
+    /// Settles the task, with the text so far when `answer` is not given.
+    const finish = (result: Omit<TaskResult, "text">, turn: ChatMessage[] = [], answer = text): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       this.active = undefined;
       this.history = turn;
-      task.resolve({ text, ...result });
+      task.resolve({ text: answer, ...result });
       this.drain();
     };
     this.active = {
@@ -94,35 +109,64 @@ export class GenericAgentSession implements Agent {
 
     void (async () => {
       try {
-        const user = { role: "user" as const, content: task.task };
-        const first = { role: "user" as const, content: (task.recap ?? "") + task.task };
-        let turn = this.fits(user) ? [...this.history, user] : [first];
-        const ask = async (): Promise<void> => {
+        const note = this.tools ? `${this.tools.note()}\n\n` : "";
+        const first: ChatMessage = { role: "user", content: note + (task.recap ?? "") + task.task };
+        const next: ChatMessage = { role: "user", content: note + task.task };
+        let turn = this.fits(next) ? [...this.history, next] : [first];
+
+        /// One request: the text and the calls of the model's message.
+        const ask = async (): Promise<{ content: string; calls: ToolCall[] }> => {
+          let content = "";
+          const calls: ToolCall[] = [];
           for await (const ev of this.chat(this.request(turn), controller.signal)) {
             // A stopped turn can still have events in its stream.
-            if (settled) return;
-            if (ev.type === "thinking") {
-              task.progress?.onActivity?.(THINKING);
-              continue;
+            if (settled) break;
+            if (ev.type === "thinking") task.progress?.onActivity?.(THINKING);
+            else if (ev.type === "call") calls.push(ev.call);
+            else {
+              if (!text) log(`${this.opts.name}: first text +${Date.now() - t0}ms`);
+              // The texts of two messages are two paragraphs.
+              if (!content && text) text += "\n\n";
+              content += ev.text;
+              text += ev.text;
+              task.progress?.onText?.(text);
             }
-            if (!text) log(`${this.opts.name}: first text +${Date.now() - t0}ms`);
-            text += ev.text;
-            task.progress?.onText?.(text);
           }
+          return { content, calls };
         };
-        try {
-          await ask();
-        } catch (err) {
-          // The endpoint can have a lower limit than ours. A refusal comes
-          // before any text, so a new conversation can take the task.
-          const tooLong = err instanceof ChatRefusal && (err.status === 400 || err.status === 413);
-          if (settled || !tooLong || turn.length === 1) throw err;
-          log(`${this.opts.name}: ${err.message}; asking again in a new conversation`);
-          turn = [first];
-          await ask();
+
+        for (let round = 1; ; round++) {
+          let reply: Awaited<ReturnType<typeof ask>>;
+          try {
+            reply = await ask();
+          } catch (err) {
+            // The endpoint can have a lower limit than ours. A refusal comes
+            // before any text, so a new conversation can take the task.
+            const tooLong = err instanceof ChatRefusal && (err.status === 400 || err.status === 413);
+            if (settled || !tooLong || round > 1 || turn.length === 1) throw err;
+            log(`${this.opts.name}: ${err.message}; asking again in a new conversation`);
+            turn = [first];
+            reply = await ask();
+          }
+          if (settled) return;
+          const { content, calls } = reply;
+          if (calls.length === 0) {
+            log(`${this.opts.name}: run done +${Date.now() - t0}ms (messages=${turn.length}, requests=${round})`);
+            // The last message is the answer: what came before it was
+            // preliminary, as in a Claude session.
+            finish({}, [...turn, { role: "assistant", content }], content || text);
+            return;
+          }
+          if (round > TOOL_ROUNDS + 1) throw new Error(`no answer after ${round} requests with tool calls`);
+          turn.push({ role: "assistant", content, calls: calls.map(validCall) });
+          for (const call of calls) {
+            const more = round <= TOOL_ROUNDS && this.size(turn) <= this.limit;
+            const result = more ? await this.use(call, task, controller.signal) : NO_MORE_TOOLS;
+            // A late result of a stopped turn.
+            if (settled) return;
+            turn.push({ role: "tool", callId: call.id, content: result });
+          }
         }
-        log(`${this.opts.name}: run done +${Date.now() - t0}ms (messages=${turn.length})`);
-        finish({}, [...turn, { role: "assistant", content: text }]);
       } catch (err) {
         if (settled) return;
         log(`${this.opts.name}: turn failed: ${err}`);
@@ -131,22 +175,59 @@ export class GenericAgentSession implements Agent {
     })();
   }
 
+  /// Run one tool call and give the text for the model. The log gets the name
+  /// only, because the input can quote the conversation.
+  private async use(call: ToolCall, task: PendingTask, signal: AbortSignal): Promise<string> {
+    const input = parsed(call.arguments);
+    if (input === undefined) return `The arguments of ${call.name} are not valid JSON.`;
+    if (!this.tools) return NO_MORE_TOOLS;
+    const line = this.tools.specs().some((s) => s.name === call.name) ? describeToolUse(call.name, input) : undefined;
+    if (line) task.progress?.onActivity?.(line);
+    const t0 = Date.now();
+    const { text, isError } = await this.tools.call(call.name, input, signal);
+    log(`${this.opts.name}: tool ${call.name} ${isError ? "failed" : "done"} +${Date.now() - t0}ms (${text.length} chars)`);
+    return text.length > RESULT_CHARS ? `${text.slice(0, RESULT_CHARS)}\n\n(Cut at ${RESULT_CHARS} characters.)` : text;
+  }
+
+  private size(messages: ChatMessage[]): number {
+    const calls = (m: ChatMessage) => (m.role === "assistant" ? m.calls ?? [] : []);
+    return messages.reduce(
+      (sum, m) => sum + m.content.length + calls(m).reduce((n, c) => n + c.arguments.length, 0),
+      this.opts.systemPrompt.length
+    );
+  }
+
   /// Whether the conversation goes on with `next`: it has turns, and stays
   /// within the limit.
   private fits(next: ChatMessage): boolean {
-    if (this.history.length === 0) return false;
-    const size = [...this.history, next].reduce((sum, m) => sum + m.content.length, this.opts.systemPrompt.length);
-    return size <= this.limit;
+    return this.history.length > 0 && this.size([...this.history, next]) <= this.limit;
   }
 
   private request(turn: ChatMessage[]) {
     return {
       messages: [{ role: "system" as const, content: this.opts.systemPrompt }, ...turn],
+      tools: this.tools?.specs(),
       // The classifier gets no tools and must answer at once: each trigger
       // waits for it. Many models think when the request does not say.
       effort: this.opts.noTools ? "none" : this.opts.effort,
     };
   }
+}
+
+/// The JSON value of a call's arguments, or undefined. Some models write
+/// nothing for a call without arguments.
+function parsed(json: string): unknown {
+  try {
+    return JSON.parse(json || "{}") as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/// The call as the conversation keeps it: a server can refuse a conversation
+/// that holds arguments that are not JSON.
+function validCall(call: ToolCall): ToolCall {
+  return parsed(call.arguments) === undefined || !call.arguments ? { ...call, arguments: "{}" } : call;
 }
 
 /// An error's message. A failed `fetch` says only "fetch failed", and has the

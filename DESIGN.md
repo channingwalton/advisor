@@ -5165,8 +5165,9 @@ retired specs as they were at the time.
 Decision: a third backend, `GenericAgentSession` (`generic.ts`), is Advisor's
 own small harness. It speaks the OpenAI-compatible Chat Completions API
 through a port, `ChatFn`, whose HTTP adapter is `chatCompletions.ts`. This is
-step 2 of the plan in the issue. The session has no tools yet, and
-`providers.ts` and Preferences do not offer it, so the app does not use it.
+step 2 of the plan in the issue. `providers.ts` and Preferences do not offer
+it yet, so the app does not use it. *Tools of the Chat Completions session*
+has step 3.
 
 - **Only a complete turn enters the conversation.** The endpoint keeps no
   state, so the session sends the whole conversation with each request. A turn
@@ -5190,7 +5191,10 @@ step 2 of the plan in the issue. The session has no tools yet, and
   Each of 500 passes gave valid JSON. With thinking off, the median pass took
   0.37 s, and 0.56 s beside three other generations. Claude took 1.35 s. Qwen
   found each topic that Claude found, and usually added one card that web
-  research cannot answer. A replay of real sessions is still to do.
+  research cannot answer. A replay of one real session, a news segment of 23
+  passes, 5 runs each, gave 3 cards in each Claude run. Qwen gave 5 to 12 at
+  eager and 2 to 6 at balanced, and up to 19 with low thinking. The prompt did
+  not change: one session is too little evidence.
 - **Accepted:** a server that cuts a long prompt without an error can lose the
   system prompt. The session cannot see that.
 - **Method.** One session runs one task at a time, so direct tests are enough,
@@ -5198,6 +5202,56 @@ step 2 of the plan in the issue. The session has no tools yet, and
   `generic.test.ts` plays every order of 6 events with 3 tasks at most. The
   `ClassifierSession` spec needs no change: it already covers a conversation
   that ends with a failed turn, or between passes.
+
+## Tools of the Chat Completions session (2026-12-31, issue #177)
+
+Decision: a card lane of `GenericAgentSession` gets web search and Advisor's
+read-only file tools (`genericTools.ts`), and nothing else: no shell, no page
+fetch and no connector. The classifier gets none. This is step 3 of the plan
+in the issue.
+
+- **Offered only when on.** `WebSearch` is offered while the user turns web
+  search on, and Read, Grep and Glob while a folder is readable. A call for
+  any other name is refused. Each task starts with a note that names the tools
+  and the readable folders, because the shared system prompt names tools that
+  this session does not have.
+- **File tools: two layers, as for the other backends.** `toolDecision` judges
+  each call (`localFiles.ts`, as for Codex). Each call also runs in a process
+  of its own under a Seatbelt profile (`fileProcess.ts`). The profile refuses
+  the home folder except the readable folders and the process's own modules,
+  refuses each credential store last, and refuses every write and the network.
+  The process gets an empty environment, because the sidecar's can hold an API
+  key. Without Seatbelt the tools fail closed.
+- **One process for each call**, not a server as for Codex. A process takes
+  about 50 ms. A cancel, or a limit of 30 s, kills it, so a regular expression
+  that never ends stops there, and the readable folders are always those of
+  the call.
+- **Web search is Exa's hosted MCP server**, behind the port `SearchFn`
+  (`exa.ts`), as one JSON-RPC request over HTTP. It answers without a key at a
+  low rate, and takes a key as the header `x-api-key`. So one adapter covers
+  both, and the plan's second one, for the Exa API, is not needed. A limit
+  comes as HTTP 429, or as HTTP 200 with `ai.exa/rateLimited`. The tool result
+  then tells the model to say so on the card. The limit itself was not seen:
+  the flag comes from the source of `pi-web-access` 0.49.0.
+- **Calls run one after the other.** So one session still has one thing in
+  progress, and `generic.test.ts` can play every order of 6 events, with the
+  tool calls and their results. It needs no Quint spec. Parallel calls would
+  need a new choice of method.
+- **Bounds.** A task has at most 20 requests with tools, a result is cut at
+  20,000 characters, and a conversation past its limit runs no more tools. The
+  model is then told to answer. If it calls tools again, the task fails.
+- **The last message is the answer**, as on Claude. The card shows the earlier
+  text while the model works.
+- **Residual: a page or a note can hold instructions for the model.** A search
+  query can then carry text of the conversation or of a readable file to Exa.
+  The other backends have the same path through their web tools. Web search is
+  off by default for this provider, and it reaches only Exa.
+- **Verified** with Qwen4-35B-A3B-8bit and the real Exa server, through the
+  session and the card prompt, on invented notes: 8 cards of 8 answered. The
+  first text came after 1.2 to 2.0 s, and after 6.3 s on the first card. Each
+  card that needed the notes found them, and the web cards gave their sources.
+  With web search off, a card said that it could not verify its answer. The app
+  itself was not run, because it does not offer the provider yet.
 
 ## Revisit as it grows
 

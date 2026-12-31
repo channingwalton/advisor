@@ -159,7 +159,8 @@ change in the running app, or report it as unverified.
 - **The agent sandbox is a security boundary.** Before you change it, read its
   entries in DESIGN.md (*Agent sandboxing*, *Readable folders*, *The Claude
   CLI runs under a Seatbelt profile*, *Codex runs under a Seatbelt profile*,
-  *Codex connectors follow the actions toggle*). Change it only on purpose,
+  *Codex connectors follow the actions toggle*, *Tools of the Chat Completions
+  session*). Change it only on purpose,
   record the change there, and verify it against the real CLI
   (`sandbox.sdk.test.ts`, `codex.sdk.test.ts`), not only the predicate.
   Before you commit a change to what an agent can read, run one card with a
@@ -180,8 +181,12 @@ change in the running app, or report it as unverified.
     fails closed (#118). A Codex card reads files through Advisor's own MCP
     server (`sidecar/src/localFiles.ts`), which applies `toolDecision` to each
     call under that profile.
-  - Both profiles take their read rules and temp folders from
-    `sidecar/src/seatbelt.ts`.
+  - The Chat Completions session (`sidecar/src/generic.ts`, not in Preferences
+    yet) has only web search and Advisor's file tools. Each file call runs in
+    its own process under a Seatbelt profile (`sidecar/src/fileProcess.ts`),
+    after the same `toolDecision`.
+  - All three profiles take their read rules from `sidecar/src/seatbelt.ts`,
+    and the two CLI profiles their temp folders too.
 - User preferences are in `~/Library/Application Support/Advisor/config.json`,
   mirrored by `App/.../Preferences.swift` and `sidecar/src/config.ts`. Change
   both together. Keys commented "App-side only" in Preferences.swift (such as

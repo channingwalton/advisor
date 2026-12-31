@@ -1,11 +1,18 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { AsyncQueue, type TaskResult } from "./agent.js";
 import { chatCompletions, ChatRefusal, type ChatEvent, type ChatMessage, type ChatRequest } from "./chatCompletions.js";
-import { GenericAgentSession } from "./generic.js";
+import { exaSearch } from "./exa.js";
+import { SYNTHETIC_HOME_ROOT, removeHome } from "./fakeModel.js";
+import { fileToolProfile, runFileCall } from "./fileProcess.js";
+import { GenericAgentSession, RESULT_CHARS, TOOL_ROUNDS } from "./generic.js";
+import { genericTools, type ToolBox } from "./genericTools.js";
+import type { FileToolResult } from "./localFiles.js";
 import { ClassifierSession, classifierOptions } from "./trigger.js";
 import { mergeConfig } from "./config.js";
 
@@ -45,7 +52,25 @@ function answer(call: Call, text: string): void {
 }
 
 /// The messages of a call, on one line each: `user:task0`.
-const sent = (call: Call): string[] => call.request.messages.map((m: ChatMessage) => `${m.role}:${m.content}`);
+const sent = (call: Call): string[] => call.request.messages.map((m: ChatMessage) =>
+  `${m.role}:${m.content}${m.role === "assistant" && m.calls ? `[${m.calls.map((c) => c.arguments)}]` : ""}`);
+
+/// Ends a message of the model with one tool call.
+function askTool(call: Call, args = "{}", name = "Read"): void {
+  call.events.push({ type: "call", call: { id: "c", name, arguments: args } });
+  call.events.end();
+}
+
+/// A tool set with one tool, whose results the test gives.
+function controlledTools() {
+  const uses: { input: unknown; signal: AbortSignal; resolve: (r: FileToolResult) => void }[] = [];
+  const tools: ToolBox = {
+    specs: () => [{ name: "Read", description: "d", parameters: {} }],
+    note: () => "note",
+    call: (_name, input, signal) => new Promise((resolve) => { uses.push({ input, signal, resolve }); }),
+  };
+  return { uses, tools };
+}
 
 test("#generic-session a warm turn sends the conversation, and only its first turn has the recap", async () => {
   const { calls, chat } = controlledChat();
@@ -88,7 +113,7 @@ test("#generic-session a failed turn keeps its text and names the cause", async 
 test("#generic-limit a turn that would pass the limit starts a new conversation with the recap", async () => {
   const { calls, chat } = controlledChat();
   // sp, one, 1, two: 9 characters. With 2 and three: 15.
-  const session = new GenericAgentSession(base, chat, 14);
+  const session = new GenericAgentSession(base, chat, undefined, 14);
   for (const [i, task] of ["one", "two", "three"].entries()) {
     const run = session.run(task, undefined, undefined, i === 0 ? undefined : "recap ");
     await setImmediate();
@@ -126,12 +151,84 @@ test("#generic-session the classifier runs on it with thinking off", async () =>
   assert.equal(calls[0].request.effort, "none");
 });
 
+test("#generic-tools a tool result goes back to the model, and the last message is the answer", async () => {
+  const { calls, chat } = controlledChat();
+  const { uses, tools } = controlledTools();
+  const seen: string[] = [];
+  const session = new GenericAgentSession(base, chat, tools);
+  const run = session.run("one", { onText: (t) => seen.push(t), onActivity: (a) => seen.push(`(${a})`) });
+  await setImmediate();
+  calls[0].events.push({ type: "text", text: "first" });
+  askTool(calls[0], '{"file_path":"/n/a.md"}');
+  await setImmediate();
+  assert.deepEqual(uses[0].input, { file_path: "/n/a.md" });
+  uses[0].resolve({ text: "note text" });
+  await setImmediate();
+  assert.deepEqual(sent(calls[1]), [
+    "system:sp", "user:note\n\none", 'assistant:first[{"file_path":"/n/a.md"}]', "tool:note text",
+  ]);
+  assert.equal(calls[1].request.tools?.length, 1);
+  answer(calls[1], "final");
+  assert.deepEqual(await run, { text: "final" });
+  assert.deepEqual(seen, ["first", "(Reading a.md)", "first\n\nfinal"]);
+});
+
+test("#generic-tools a session with no tools offers none, whatever it is given", async () => {
+  const { calls, chat } = controlledChat();
+  void new GenericAgentSession({ ...base, noTools: true }, chat, controlledTools().tools).run("one");
+  await setImmediate();
+  assert.equal(calls[0].request.tools, undefined);
+  assert.deepEqual(sent(calls[0]), ["system:sp", "user:one"]);
+});
+
+test("#generic-tools arguments that are not JSON run no tool, and do not stay in the conversation", async () => {
+  const { calls, chat } = controlledChat();
+  const { uses, tools } = controlledTools();
+  void new GenericAgentSession(base, chat, tools).run("one");
+  await setImmediate();
+  askTool(calls[0], '{"file_');
+  await setImmediate();
+  assert.equal(uses.length, 0);
+  assert.deepEqual(sent(calls[1]).slice(2), ["assistant:[{}]", "tool:The arguments of Read are not valid JSON."]);
+});
+
+test("#generic-tools a long result is cut, and a full conversation runs no more tools", async () => {
+  const { calls, chat } = controlledChat();
+  const { uses, tools } = controlledTools();
+  void new GenericAgentSession(base, chat, tools, RESULT_CHARS).run("one");
+  await setImmediate();
+  askTool(calls[0]);
+  await setImmediate();
+  uses[0].resolve({ text: "x".repeat(RESULT_CHARS + 5) });
+  await setImmediate();
+  assert.match(calls[1].request.messages.at(-1)!.content, /^x{20000}\n\n\(Cut at 20000 characters\.\)$/);
+  askTool(calls[1]);
+  await setImmediate();
+  assert.equal(uses.length, 1);
+  assert.match(calls[2].request.messages.at(-1)!.content, /runs no more tools/);
+});
+
+test("#generic-tools a model that only calls tools is told to answer, and then fails", async () => {
+  const { calls, chat } = controlledChat();
+  let used = 0;
+  const tools: ToolBox = { ...controlledTools().tools, call: async () => { used++; return { text: "r" }; } };
+  const run = new GenericAgentSession(base, chat, tools).run("one");
+  for (let i = 0; i < TOOL_ROUNDS + 2; i++) {
+    await setImmediate();
+    askTool(calls[i]);
+  }
+  assert.match((await run).error ?? "", /no answer after 22 requests/);
+  assert.equal(used, TOOL_ROUNDS);
+});
+
 // Every short order of the events of one session, against a simple model: the
 // oldest queued task starts when no task runs, a task settles with the first
 // event that reaches it, and a turn sends exactly the complete turns since the
 // last failure or stop. (`codex.test.ts` has the same test for Codex.)
-type Step = "run" | "text" | "done" | "fails" | "timeout" | "reset" | "interrupt";
-const STEPS: Step[] = ["run", "text", "done", "fails", "timeout", "reset", "interrupt"];
+// `call` ends the model's message with a tool call, and `result` gives the
+// tool's result, which starts the next request of the same task.
+type Step = "run" | "text" | "call" | "result" | "done" | "fails" | "timeout" | "reset" | "interrupt";
+const STEPS: Step[] = ["run", "text", "call", "result", "done", "fails", "timeout", "reset", "interrupt"];
 const HISTORY_STEPS = 6;
 const HISTORY_TASKS = 3;
 const HISTORY_TIMEOUT_MS = 1000;
@@ -141,22 +238,25 @@ class SessionModel {
   readonly outcomes: (TaskResult | undefined)[] = [];
   /// The messages of each turn that started.
   readonly calls: string[][] = [];
-  active?: { task: number; text: string };
+  /// The task that runs: its text, the text of the current message, and
+  /// whether a tool runs.
+  active?: { task: number; text: string; message: string; tool: boolean };
   private conversation: string[] = [];
   private queue: number[] = [];
 
   private drain(): void {
     const task = this.active ? undefined : this.queue.shift();
     if (task === undefined) return;
-    this.active = { task, text: "" };
-    this.conversation.push(this.conversation.length === 0 ? `user:recap${task} task${task}` : `user:task${task}`);
+    this.active = { task, text: "", message: "", tool: false };
+    const recap = this.conversation.length === 0 ? `recap${task} ` : "";
+    this.conversation.push(`user:note\n\n${recap}task${task}`);
     this.calls.push(["system:sp", ...this.conversation]);
   }
 
   private finish(outcome: Omit<TaskResult, "text">, complete = false): void {
-    const { task, text } = this.active!;
-    this.outcomes[task] = { text, ...outcome };
-    if (complete) this.conversation.push(`assistant:${text}`);
+    const { task, text, message } = this.active!;
+    this.outcomes[task] = { text: (complete && message) || text, ...outcome };
+    if (complete) this.conversation.push(`assistant:${message}`);
     else this.conversation = [];
     this.active = undefined;
     this.drain();
@@ -179,8 +279,20 @@ class SessionModel {
       for (const task of queued) this.outcomes[task] = { text: "", ...end };
       return true;
     }
-    if (!this.active) return false;
-    if (step === "text") this.active.text += "t";
+    const active = this.active;
+    if (!active || (step !== "timeout" && active.tool !== (step === "result"))) return false;
+    if (step === "text") {
+      active.text += !active.message && active.text ? "\n\nt" : "t";
+      active.message += "t";
+    } else if (step === "call") {
+      this.conversation.push(`assistant:${active.message}[{}]`);
+      active.tool = true;
+    } else if (step === "result") {
+      this.conversation.push("tool:r");
+      active.tool = false;
+      active.message = "";
+      this.calls.push(["system:sp", ...this.conversation]);
+    }
     else if (step === "done") this.finish({}, true);
     else this.finish({ error: step === "fails" ? "turn failed" : "timed out" });
     return true;
@@ -192,14 +304,15 @@ test("#generic-session a session runs one turn at a time, in run order, in every
 
   const play = async (history: Step[]): Promise<void> => {
     const { calls, chat } = controlledChat();
-    const session = new GenericAgentSession(base, chat);
+    const { uses, tools } = controlledTools();
+    const session = new GenericAgentSession(base, chat, tools);
     const model = new SessionModel();
     const results: (TaskResult | undefined)[] = [];
     const texts: string[] = [];
     // The reset at the end leaves no task of this history in the next one.
     for (const [i, step] of [...history, "reset" as const].entries()) {
       const label = `step ${i + 1} of: ${history.join(" ")}`;
-      const running = model.active !== undefined;
+      const running = model.active && { ...model.active };
       const call = calls.at(-1);
       model.apply(step);
       if (step === "run") {
@@ -209,6 +322,10 @@ test("#generic-session a session runs one turn at a time, in run order, in every
           .then((result) => { results[k] = result; });
       } else if (step === "text") {
         call!.events.push({ type: "text", text: "t" });
+      } else if (step === "call") {
+        askTool(call!);
+      } else if (step === "result") {
+        uses.at(-1)!.resolve({ text: "r" });
       } else if (step === "done") {
         call!.events.end();
       } else if (step === "fails") {
@@ -220,7 +337,10 @@ test("#generic-session a session runs one turn at a time, in run order, in every
         // The stream of a stopped turn can still give text and end well.
         if (running) {
           assert.equal(call!.signal.aborted, true, label);
-          answer(call!, "late");
+          if (running.tool) {
+            assert.equal(uses.at(-1)!.signal.aborted, true, label);
+            uses.at(-1)!.resolve({ text: "late" });
+          } else answer(call!, "late");
         }
       }
       await setImmediate();
@@ -366,4 +486,165 @@ test("#generic-http a cancel closes the request, so the server stops its work", 
   const run = session.run("one", { onText: () => void session.interrupt() });
   assert.deepEqual(await run, { text: "half", contextLost: true });
   await gone;
+});
+
+test("#generic-tools the tools go to the endpoint, and a call that comes in parts arrives whole", async () => {
+  const part = (index: number, f: object, id?: string) => chunk({ tool_calls: [{ index, ...(id ? { id } : {}), function: f }] });
+  const { url, bodies } = await server(stream(
+    chunk({ content: "a" }), part(0, { name: "Read", arguments: "" }, "x"), part(0, { arguments: '{"file' }),
+    part(0, { arguments: '_path":"/a"}' }), part(1, { name: "Glob", arguments: "{}" }), chunk({}, "tool_calls"),
+  ));
+  const messages: ChatMessage[] = [
+    { role: "assistant", content: "", calls: [{ id: "p", name: "Read", arguments: "{}" }] },
+    { role: "tool", callId: "p", content: "r" },
+  ];
+  const got: ChatEvent[] = [];
+  const tools = [{ name: "Read", description: "d", parameters: { type: "object" } }];
+  for await (const ev of chatCompletions({ url, model: "m" })({ messages, tools }, new AbortController().signal)) got.push(ev);
+  assert.deepEqual(got, [
+    { type: "text", text: "a" },
+    { type: "call", call: { id: "x", name: "Read", arguments: '{"file_path":"/a"}' } },
+    { type: "call", call: { id: "call_1", name: "Glob", arguments: "{}" } },
+  ]);
+  assert.deepEqual(bodies[0].messages, [
+    { role: "assistant", content: "", tool_calls: [{ id: "p", type: "function", function: { name: "Read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "p", content: "r" },
+  ]);
+  assert.deepEqual(bodies[0].tools, [{ type: "function", function: tools[0] }]);
+});
+
+// ------------------------------------------------- web search
+
+const rpc = (result: object): Reply => (res) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`);
+};
+
+test("#generic-search a search returns the text of Exa's tool, as an event or as JSON", async () => {
+  const { url, bodies } = await server(
+    rpc({ content: [{ type: "text", text: "Title: A" }] }),
+    (res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"result":{"content":[]}}'); },
+  );
+  const search = exaSearch(undefined, url);
+  assert.equal(await search("what is A", new AbortController().signal), "Title: A");
+  assert.equal(await search("B", new AbortController().signal), "No results.");
+  assert.deepEqual((bodies[0].params as { arguments: object }).arguments, {
+    query: "what is A", objective: "what is A", numResults: 5,
+  });
+});
+
+test("#generic-search a rate limit in either form, and an error, fail the search", async () => {
+  const { url } = await server(
+    refuse(429, "slow down"), rpc({ content: [], _meta: { "ai.exa/rateLimited": true } }),
+    rpc({ isError: true, content: [{ text: "bad query" }] }),
+  );
+  const search = exaSearch("k", url);
+  await assert.rejects(search("a", new AbortController().signal), /search limit is reached/);
+  await assert.rejects(search("a", new AbortController().signal), /search limit is reached/);
+  await assert.rejects(search("a", new AbortController().signal), /bad query/);
+});
+
+test("#generic-search the key goes in Exa's header", async () => {
+  let key: unknown;
+  const { url } = await server((res, body, req) => { key = req.headers["x-api-key"]; rpc({ content: [] })(res, body, req); });
+  await exaSearch("k", url)("a", new AbortController().signal);
+  assert.equal(key, "k");
+});
+
+// ------------------------------------------------- the tool set and the file process
+
+/// A home with a note in a readable folder, one outside it, and a key.
+function fakeHome(): { home: string; notes: string } {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(SYNTHETIC_HOME_ROOT, "advisor-generic-")));
+  after(() => removeHome(home));
+  const notes = path.join(home, "Notes");
+  for (const [file, text] of [["Notes/a.md", "cedar"], ["Private/p.md", "private plan"], [".ssh/id_rsa", "PRIVATE KEY"]]) {
+    fs.mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(home, file), text);
+  }
+  return { home, notes };
+}
+
+test("#generic-tools only what the user turned on is offered, and a call for anything else is refused", async () => {
+  const { home, notes } = fakeHome();
+  let folders: string[] = [];
+  const runFile = async () => ({ text: "ran" });
+  const names = (t: ToolBox) => t.specs().map((s) => s.name);
+  const off = genericTools({ home, folders: () => folders, runFile });
+  assert.deepEqual(names(off), []);
+  assert.match(off.note(), /You have no tools\. You cannot search the web/);
+  const refused = await off.call("WebSearch", { query: "a" }, new AbortController().signal);
+  assert.equal(refused.isError, true);
+  folders = [notes];
+  assert.deepEqual(names(off), ["Read", "Grep", "Glob"]);
+  assert.match(off.note(), /only inside these folders: .*Notes/);
+  const on = genericTools({ home, folders: () => [], runFile, search: async (q) => { if (q === "bad") throw new Error("limit"); return `found ${q}`; } });
+  assert.deepEqual(names(on), ["WebSearch"]);
+  assert.deepEqual(await on.call("WebSearch", { query: "a" }, new AbortController().signal), { text: "found a" });
+  assert.deepEqual(await on.call("WebSearch", { query: "bad" }, new AbortController().signal), { text: "WebSearch failed: limit", isError: true });
+  assert.equal((await on.call("Bash", {}, new AbortController().signal)).isError, true);
+});
+
+const darwin = { skip: process.platform !== "darwin" ? "requires macOS Seatbelt" : false };
+
+test("#generic-files a call reads the readable folder, and nothing else in the home folder", darwin, async () => {
+  const { home, notes } = fakeHome();
+  const tools = genericTools({ home, folders: () => [notes], runFile: runFileCall });
+  const read = (file: string) => tools.call("Read", { file_path: path.join(home, file) }, new AbortController().signal);
+  assert.deepEqual(await read("Notes/a.md"), { text: "     1\tcedar" });
+  for (const file of ["Private/p.md", ".ssh/id_rsa"]) {
+    const got = await read(file);
+    assert.equal(got.isError, true);
+    assert.doesNotMatch(got.text, /private plan|PRIVATE KEY/);
+  }
+  const found = await tools.call("Grep", { path: notes, pattern: "ced" }, new AbortController().signal);
+  assert.deepEqual(found, { text: path.join(notes, "a.md") });
+});
+
+test("#generic-files the profile alone refuses the rest of the home folder, writes and the network", darwin, async () => {
+  const { home, notes } = fakeHome();
+  const { url } = await server();
+  const { spawnSync } = await import("node:child_process");
+  const probe = (code: string) => spawnSync("/usr/bin/sandbox-exec",
+    ["-p", fileToolProfile(home, [notes]), process.execPath, "-e", code], { cwd: "/", env: {}, encoding: "utf8" });
+  const read = (file: string) => probe(`process.stdout.write(require("fs").readFileSync(${JSON.stringify(path.join(home, file))}))`);
+  assert.equal(read("Notes/a.md").stdout, "cedar");
+  assert.match(read("Private/p.md").stderr, /EPERM/);
+  assert.match(read(".ssh/id_rsa").stderr, /EPERM/);
+  for (const file of [path.join(notes, "new"), "/private/tmp/advisor-generic-new"]) {
+    assert.match(probe(`require("fs").writeFileSync(${JSON.stringify(file)}, "x")`).stderr, /EPERM/);
+  }
+  assert.match(probe(`fetch(${JSON.stringify(url)}).catch((e) => console.error(e.cause.code))`).stderr, /EPERM/);
+});
+
+// `readableRoots` drops a folder that holds a store, so no read can show this
+// second layer. The last rule that matches wins, so the order is the claim.
+test("#generic-files the last read rule of the profile refuses the credential stores", () => {
+  const { home, notes } = fakeHome();
+  const rules = fileToolProfile(home, [notes]).split("\n").filter((l) => l.includes(" file-read* "));
+  const last = rules.at(-1) ?? "";
+  assert.ok(last.startsWith("(deny ") && last.includes(`(subpath "${home}/.ssh")`), last);
+});
+
+test("#generic-files a cancel, and the time limit, end a search that never ends", darwin, async () => {
+  const { home, notes } = fakeHome();
+  fs.writeFileSync(path.join(notes, "b.md"), `${"a".repeat(60)}!`);
+  const call = { home, cwd: home, folders: [notes], name: "Grep", input: { path: notes, pattern: "^(a+)+$" } };
+  const limited = await runFileCall(call, new AbortController().signal, { timeoutMs: 700 });
+  assert.match(limited.text, /no result in 0\.7 s/);
+  const cancel = new AbortController();
+  setTimeout(() => cancel.abort(), 300);
+  assert.equal((await runFileCall(call, cancel.signal)).isError, true);
+});
+
+test("#generic-files the file process starts from an app in the home folder, with only its own modules", darwin, async () => {
+  const { home, notes } = fakeHome();
+  const dist = path.join(home, "Applications", "sidecar", "dist");
+  fs.mkdirSync(dist, { recursive: true });
+  for (const m of ["localFilesCall.js", "localFiles.js", "toolPolicy.js"]) {
+    fs.copyFileSync(new URL(`./${m}`, import.meta.url), path.join(dist, m));
+  }
+  fs.copyFileSync(new URL("../package.json", import.meta.url), path.join(path.dirname(dist), "package.json"));
+  const call = { home, cwd: home, folders: [notes], name: "Read", input: { file_path: path.join(notes, "a.md") } };
+  assert.deepEqual(await runFileCall(call, new AbortController().signal, { dist }), { text: "     1\tcedar" });
 });

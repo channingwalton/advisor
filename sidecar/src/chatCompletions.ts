@@ -10,19 +10,35 @@ export interface ChatEndpoint {
   apiKey?: string;
 }
 
-export interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+/// A call that the model asks for. `arguments` is the JSON text that it wrote.
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export type ChatMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string; calls?: ToolCall[] }
+  | { role: "tool"; content: string; callId: string };
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  /// A JSON schema.
+  parameters: object;
 }
 
 export interface ChatRequest {
   messages: ChatMessage[];
+  tools?: ToolSpec[];
   /// Sent as `reasoning_effort`. "none" turns thinking off.
   effort?: string;
 }
 
-/// Text of the answer, or a sign that the model thinks.
-export type ChatEvent = { type: "text"; text: string } | { type: "thinking" };
+/// Text of the answer, a sign that the model thinks, or a complete tool call,
+/// which comes after the text.
+export type ChatEvent = { type: "text"; text: string } | { type: "thinking" } | { type: "call"; call: ToolCall };
 
 /// One turn. The stream ends after a complete answer, and throws for any other
 /// end. An abort of `signal` ends it with a throw.
@@ -44,7 +60,7 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
   const url = `${endpoint.url.trim().replace(/\/+$/, "")}/chat/completions`;
   let takesEffort = true;
 
-  const post = async ({ messages, effort }: ChatRequest, signal: AbortSignal): Promise<Response> => {
+  const post = async ({ messages, tools, effort }: ChatRequest, signal: AbortSignal): Promise<Response> => {
     const res = await fetchFn(url, {
       method: "POST",
       headers: {
@@ -52,7 +68,8 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
         ...(endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : {}),
       },
       body: JSON.stringify({
-        model: endpoint.model, messages, stream: true,
+        model: endpoint.model, messages: messages.map(wireMessage), stream: true,
+        ...(tools?.length ? { tools: tools.map((f) => ({ type: "function", function: f })) } : {}),
         ...(effort && takesEffort ? { reasoning_effort: effort } : {}),
       }),
       // A redirect would send the transcript to an address that the user did
@@ -79,9 +96,28 @@ export function chatCompletions(endpoint: ChatEndpoint, fetchFn: typeof fetch = 
   };
 }
 
+/// A message in the form of the API.
+function wireMessage(m: ChatMessage): object {
+  if (m.role === "tool") return { role: "tool", tool_call_id: m.callId, content: m.content };
+  if (m.role !== "assistant" || !m.calls?.length) return { role: m.role, content: m.content };
+  return {
+    role: "assistant",
+    content: m.content,
+    tool_calls: m.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } })),
+  };
+}
+
+interface CallDelta {
+  index?: number;
+  id?: string | null;
+  function?: { name?: string | null; arguments?: string | null };
+}
+
 /// The events of a server-sent event stream of completion chunks.
 async function* events(res: Response): AsyncIterable<ChatEvent> {
   let finish: string | undefined;
+  // A call comes in parts: its name first, then its arguments, by index.
+  const calls: ToolCall[] = [];
   for await (const data of dataLines(res)) {
     if (data === "[DONE]") {
       finish ??= "stop";
@@ -90,7 +126,7 @@ async function* events(res: Response): AsyncIterable<ChatEvent> {
     const chunk = JSON.parse(data) as {
       error?: unknown;
       choices?: {
-        delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+        delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: CallDelta[] };
         finish_reason?: string | null;
       }[];
     };
@@ -98,15 +134,23 @@ async function* events(res: Response): AsyncIterable<ChatEvent> {
     const choice = chunk.choices?.[0];
     if (choice?.delta?.reasoning_content || choice?.delta?.reasoning) yield { type: "thinking" };
     if (choice?.delta?.content) yield { type: "text", text: choice.delta.content };
+    choice?.delta?.tool_calls?.forEach((part, i) => {
+      const at = part.index ?? i;
+      const call = calls[at] ??= { id: `call_${at}`, name: "", arguments: "" };
+      if (part.id) call.id = part.id;
+      call.name += part.function?.name ?? "";
+      call.arguments += part.function?.arguments ?? "";
+    });
     if (choice?.finish_reason) finish = choice.finish_reason;
   }
   if (finish === undefined) throw new Error("the stream ended before the answer was complete");
   if (finish === "length") throw new Error("the answer reached the length limit of the server");
+  for (const call of calls) if (call) yield { type: "call", call };
 }
 
 /// The value of each `data:` line. A line, or a character, can be split
 /// between two reads.
-async function* dataLines(res: Response): AsyncIterable<string> {
+export async function* dataLines(res: Response): AsyncIterable<string> {
   if (!res.body) return;
   const decoder = new TextDecoder();
   let rest = "";
@@ -123,8 +167,8 @@ function dataOf(line: string): string[] {
   return data ? [data] : [];
 }
 
-/// The message of an error body, on one short line for the card.
-function errorText(body: string): string {
+/// The message of an error body, on one short line.
+export function errorText(body: string): string {
   let text = body;
   try {
     const { error } = JSON.parse(body) as { error?: string | { message?: string } };
