@@ -5160,6 +5160,45 @@ retired specs as they were at the time.
 - **`SessionFolderWatch.receive` is internal**, not private, so that two
   tests can check when its report runs.
 
+## A session for any Chat Completions endpoint (2026-12-31, issue #177)
+
+Decision: a third backend, `GenericAgentSession` (`generic.ts`), is Advisor's
+own small harness. It speaks the OpenAI-compatible Chat Completions API
+through a port, `ChatFn`, whose HTTP adapter is `chatCompletions.ts`. This is
+step 2 of the plan in the issue. The session has no tools yet, and
+`providers.ts` and Preferences do not offer it, so the app does not use it.
+
+- **Only a complete turn enters the conversation.** The endpoint keeps no
+  state, so the session sends the whole conversation with each request. A turn
+  that fails, times out or is stopped drops the conversation, as on Codex. The
+  next turn starts a new one with the recap, and a cancel reports
+  `contextLost`.
+- **The conversation has a limit** of 120,000 characters (`CONVERSATION_CHARS`),
+  because its cost grows with each turn. A turn that would pass the limit
+  starts a new conversation with the recap. The endpoint can have a lower
+  limit: when it refuses a warm turn with HTTP 400 or 413, the session asks
+  once more in a new conversation. The recap itself has no limit here.
+- **The classifier does not think** (`reasoning_effort: "none"`), because each
+  trigger waits for it. An endpoint that refuses the parameter is asked again
+  without it.
+- **No redirects.** One would send the transcript to an address that the user
+  did not enter.
+- **An incomplete answer is an error**: a stream that ends early, or an answer
+  that reaches the server's length limit.
+- **Evidence.** The classifier code ran on Qwen4-35B-A3B-8bit, on a local
+  server, with the test fragments and invented lines at the eager sensitivity.
+  Each of 500 passes gave valid JSON. With thinking off, the median pass took
+  0.37 s, and 0.56 s beside three other generations. Claude took 1.35 s. Qwen
+  found each topic that Claude found, and usually added one card that web
+  research cannot answer. A replay of real sessions is still to do.
+- **Accepted:** a server that cuts a long prompt without an error can lose the
+  system prompt. The session cannot see that.
+- **Method.** One session runs one task at a time, so direct tests are enough,
+  as for the two other backends (*Six Quint specs give way to direct tests*).
+  `generic.test.ts` plays every order of 6 events with 3 tasks at most. The
+  `ClassifierSession` spec needs no change: it already covers a conversation
+  that ends with a failed turn, or between passes.
+
 ## Revisit as it grows
 
 - The approach to echo suppression.

@@ -186,6 +186,10 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. On quit, after the teardown and its 5 s deadline, the app waits at most 1 s for the exit, then terminates the process. `#sidecar-shutdown`
 - N18. **Protocol contract:**
   - `protocol/examples.json` holds one example frame for each message type in each direction. Each frame that the app sends has the fields of its example, and the app handles each example frame that the sidecar sends. `#protocol-every`
+- N19. **Chat Completions session (issue #177):** a session for any OpenAI-compatible endpoint. It has no tools yet, and Preferences do not offer it:
+  - Tasks run one at a time in order. A failed, timed-out or stopped turn drops the conversation, and its late output reaches no later task. `#generic-session`
+  - A conversation that grows past its limit, or past the endpoint's, starts again with the recap. `#generic-limit`
+  - The request goes only to the address that the user entered, a cancel closes it, and an incomplete answer is an error. `#generic-http`
 
 ## Risks
 
