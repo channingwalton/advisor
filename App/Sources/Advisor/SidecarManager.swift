@@ -173,7 +173,6 @@ final class SidecarManager {
     private var stdinHandle: FileHandle?
     private var buffer = Data()
     private let store: TranscriptStore
-    private let sidecarDir = AppResources.sidecarDir
     private let loadConfig: () -> AdvisorConfig
     private let readKey: (Keychain.Key) -> String?
     private let launchProcess: (Process) throws -> Void
@@ -288,19 +287,10 @@ final class SidecarManager {
         spawn()
     }
 
-    /// Environment additions carrying the active provider's API key, read fresh
-    /// from config + Keychain at each spawn. Empty for subscription auth (the
-    /// default) or when no key is stored, leaving the SDKs on their CLI login.
+    /// The keys for the active provider, read fresh from config + Keychain at
+    /// each spawn (`ProviderKeys`).
     private func apiKeyEnv() -> [String: String] {
-        let config = loadConfig()
-        guard config.authMode == "apiKey" else { return [:] }
-        switch config.provider {
-        case "codex":
-            if let key = readKey(.openai) { return ["OPENAI_API_KEY": key] }
-        default:
-            if let key = readKey(.anthropic) { return ["ANTHROPIC_API_KEY": key] }
-        }
-        return [:]
+        ProviderKeys.environment(for: loadConfig(), readKey: readKey)
     }
 
     private func spawn(auth: [String: String]? = nil) {
@@ -311,42 +301,8 @@ final class SidecarManager {
         // stale bytes would prefix (and corrupt) the first frame from the new one.
         buffer = Data()
         let p = Process()
-        // Base env + any provider API key (empty unless "API key" auth is selected
-        // and a key is stored). The key reaches the SDKs purely through the
-        // environment — the sidecar code never sees config secrets.
-        var env = baseEnvironment
-        env["ANTHROPIC_API_KEY"] = nil
-        env["OPENAI_API_KEY"] = nil
-        env["ADVISOR_CHILD_API_KEY"] = nil
-        env["ADVISOR_CHILD_API_KEY_NAME"] = nil
-        for (key, value) in auth { env[key] = value }
-        if let node = AppResources.bundledNode {
-            // Packaged app: run the bundled Node directly; no system Node needed.
-            // Child processes the Agent SDK spawns reuse this via process.execPath.
-            p.executableURL = URL(fileURLWithPath: node)
-            p.arguments = ["dist/main.js"]
-            let nodeDir = URL(fileURLWithPath: node).deletingLastPathComponent().path
-            env["PATH"] = nodeDir + ":" + (env["PATH"] ?? "/usr/bin:/bin")
-        } else {
-            // The login profile supplies Node's PATH but may also export API
-            // keys. Restore the selected authentication after it runs, without
-            // putting a secret in command arguments or the NDJSON protocol.
-            if let (name, key) = auth.first {
-                env["ADVISOR_CHILD_API_KEY_NAME"] = name
-                env["ADVISOR_CHILD_API_KEY"] = key
-            }
-            p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            p.arguments = ["-lc", """
-                unset ANTHROPIC_API_KEY OPENAI_API_KEY
-                if [[ -n "$ADVISOR_CHILD_API_KEY_NAME" ]]; then
-                    export "$ADVISOR_CHILD_API_KEY_NAME=$ADVISOR_CHILD_API_KEY"
-                fi
-                unset ADVISOR_CHILD_API_KEY ADVISOR_CHILD_API_KEY_NAME
-                exec node dist/main.js
-                """]
-        }
-        p.environment = env
-        p.currentDirectoryURL = URL(fileURLWithPath: sidecarDir)
+        // The keys reach the sidecar only through the environment.
+        NodeLaunch.prepare(p, script: "dist/main.js", environment: baseEnvironment, keys: auth)
         let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()

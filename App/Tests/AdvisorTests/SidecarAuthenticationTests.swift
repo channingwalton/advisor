@@ -140,6 +140,35 @@ private func waitFor(seconds: Double = 0.5, _ predicate: () -> Bool) async -> Bo
     #expect(h.children[3].environment?["ANTHROPIC_API_KEY"] == nil)
 }
 
+/// An OpenAI-compatible server (issue #177) gets its own two keys, in either
+/// authentication mode, and no key of another provider. The other providers get
+/// neither of its keys.
+@MainActor
+@Test func req_generic_keys_goOnlyToTheirProvider() throws {
+    let h = try AuthHarness()
+    defer { h.close() }
+    h.environment = ["ADVISOR_ENDPOINT_API_KEY": "inherited", "ADVISOR_EXA_API_KEY": "inherited"]
+    h.keys = [.anthropic: "a", .openai: "o", .endpoint: "e", .exa: "x"]
+    h.config.authMode = "apiKey"
+    h.manager.start()
+    func keys(_ child: Int) -> [String: String] {
+        (h.children[child].environment ?? [:]).filter { ProviderKeys.variables.contains($0.key) }
+    }
+    #expect(keys(0) == ["ANTHROPIC_API_KEY": "a"])
+
+    h.config.provider = AgentProvider.openAICompatible
+    h.manager.sendSessionStart("server")
+    try #require(h.children.count == 2)
+    #expect(keys(1) == ["ADVISOR_ENDPOINT_API_KEY": "e"])
+
+    h.config.authMode = "subscription"
+    h.config.webSearch = true
+    h.manager.sendSessionEnd()
+    h.manager.sendSessionStart("search")
+    try #require(h.children.count == 3)
+    #expect(keys(2) == ["ADVISOR_ENDPOINT_API_KEY": "e", "ADVISOR_EXA_API_KEY": "x"])
+}
+
 @MainActor
 @Test func req_sidecar_auth_subscription_removesInheritedAndPreviousProviderOverrides() throws {
     let h = try AuthHarness()

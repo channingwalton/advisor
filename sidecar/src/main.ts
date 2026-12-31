@@ -53,6 +53,8 @@ function guard(op: string): (err: unknown) => void {
 }
 
 const cancelledCards = new Set<string>();
+/// The recording in progress, or undefined.
+let sessionId: string | undefined;
 
 function makeLane(name: string): Lane {
   return {
@@ -140,7 +142,18 @@ function handle(msg: Inbound): void {
       // The research warm-up holds its lane until it ends (#168), so a card
       // that comes sooner takes another lane (cold) or waits for that one.
       void warmClassifier().catch(guard("classifier warm-up"));
-      pipeline.warmUp((lane) => lane.session.run("warm-up; reply READY", undefined, 15_000));
+      sessionId = msg.sessionId;
+      pipeline.warmUp(async (lane) => {
+        const { error } = await lane.session.run("warm-up; reply READY", undefined, 15_000);
+        // The classifier's failures are only in the log, so a wrong server
+        // setting would look like a conversation with nothing to research.
+        if (error && config.provider === "openaiCompatible" && sessionId === msg.sessionId) {
+          send({
+            type: "card", id: cardIDs.next(), kind: "context", title: "The AI server gave no answer",
+            body: `failed: ${error}`, state: "failed",
+          });
+        }
+      });
       log(`session ${msg.sessionId} started (sensitivity=${config.triggerSensitivity})`);
       break;
     case "utterance":
@@ -245,6 +258,7 @@ function handle(msg: Inbound): void {
       void oneShots.summariseDocument(msg).catch(guard("summarise_document"));
       break;
     case "session_end":
+      sessionId = undefined;
       pipeline.end();
       // Forget the conversation, in the transcript, the session prompt and the
       // query lane's warm session, so a question asked before the next Listen

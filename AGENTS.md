@@ -24,8 +24,8 @@ Read the document that matches the task:
   tasks start through the ports in `TeardownWaits`. The tasks of `Recorder`
   start through the port `RecorderTasks`, and the callbacks and timers of
   `SidecarManager` through `SidecarTasks`.
-- `sidecar/`: Node 26 and TypeScript, with two agent backends, the Claude Agent
-  SDK and the Codex SDK (`src/providers.ts`, kept in step with the app's
+- `sidecar/`: Node 26 and TypeScript, with three agent backends, the Claude Agent
+  SDK, the Codex SDK and Advisor's own Chat Completions session (`src/providers.ts`, kept in step with the app's
   Preferences). The trigger classifier, a persistent session fed only new
   lines, drives automatic cards (`autoPipeline.ts`). `lanes.ts` holds the
   pooled research and query lanes, and `oneShot.ts` the one-shot reply, document
@@ -181,8 +181,8 @@ change in the running app, or report it as unverified.
     fails closed (#118). A Codex card reads files through Advisor's own MCP
     server (`sidecar/src/localFiles.ts`), which applies `toolDecision` to each
     call under that profile.
-  - The Chat Completions session (`sidecar/src/generic.ts`, not in Preferences
-    yet) has only web search and Advisor's file tools. Each file call runs in
+  - The Chat Completions session (`sidecar/src/generic.ts`, "OpenAI-compatible"
+    in Preferences) has only web search and Advisor's file tools. Each file call runs in
     its own process under a Seatbelt profile (`sidecar/src/fileProcess.ts`),
     after the same `toolDecision`.
   - All three profiles take their read rules from `sidecar/src/seatbelt.ts`,

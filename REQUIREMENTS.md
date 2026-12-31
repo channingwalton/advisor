@@ -186,13 +186,16 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - To stop the agent process, the app closes its input, and terminates the process if it still runs after 2 s. On quit, after the teardown and its 5 s deadline, the app waits at most 1 s for the exit, then terminates the process. `#sidecar-shutdown`
 - N18. **Protocol contract:**
   - `protocol/examples.json` holds one example frame for each message type in each direction. Each frame that the app sends has the fields of its example, and the app handles each example frame that the sidecar sends. `#protocol-every`
-- N19. **Chat Completions session (issue #177):** a session for any OpenAI-compatible endpoint. Preferences do not offer it yet:
+- N19. **Chat Completions session (issue #177):** a session for any OpenAI-compatible endpoint, which Preferences offers as "OpenAI-compatible":
   - Tasks run one at a time in order. A failed, timed-out or stopped turn drops the conversation, and its late output reaches no later task. `#generic-session`
   - A conversation that grows past its limit, or past the endpoint's, starts again with the recap. `#generic-limit`
   - The request goes only to the address that the user entered, a cancel closes it, and an incomplete answer is an error. `#generic-http`
   - A card can use web search, when the user turns it on, and read-only file tools, when a folder is readable. The classifier gets no tools. A task has a bound on its tool calls. `#generic-tools`
   - A file tool reads only the readable folders, and never a credential store. It cannot write or use the network, and a cancel or a time limit ends it. `#generic-files`
   - Web search sends a query only to Exa, with or without a key, and a rate limit is reported to the model. `#generic-search`
+  - The settings choose the server and the model. A missing one fails each card with the reason, a session start shows a server that gives no answer, and no other provider answers. `#generic-provider`
+  - The server's key and the Exa key go only to this provider's process, and the Exa key only with web search on. No other provider's key goes there. `req_generic_keys`
+  - Preferences can test the server: that it answers, calls a tool and, with web search on, can search. `#generic-check`, `req_generic_settings`
 
 ## Risks
 

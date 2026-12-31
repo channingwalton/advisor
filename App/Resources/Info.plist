@@ -23,6 +23,8 @@
 Released under the MIT licence.</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Advisor connects to the AI server that you set in Preferences, when it is on your local network.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Advisor transcribes conversations locally to provide live context.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

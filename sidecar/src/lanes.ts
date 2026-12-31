@@ -1,5 +1,5 @@
 import { Agent, type AgentSessionOptions } from "./agent.js";
-import { AdvisorConfig, effortArg, loadPastSessionsFolder, loadReadableFolders, modelArg } from "./config.js";
+import { AdvisorConfig, effortArg, endpointArg, loadPastSessionsFolder, loadReadableFolders, modelArg } from "./config.js";
 import { cardUpdateFrame, guardedRun, type Frame } from "./guardedRun.js";
 import { buildResearchSystem, clockTime, escapeTags, sessionContextPrefix, transcriptLine, TranscriptSource } from "./prompts.js";
 import { log, Outbound, type CardState, type Inbound } from "./protocol.js";
@@ -21,6 +21,7 @@ export function cardLaneOptions(config: AdvisorConfig, name: string): AgentSessi
     // being read at once.
     readableFolders: loadReadableFolders,
     pastSessions: loadPastSessionsFolder,
+    endpoint: endpointArg(config),
   };
 }
 

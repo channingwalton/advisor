@@ -232,7 +232,7 @@ function validCall(call: ToolCall): ToolCall {
 
 /// An error's message. A failed `fetch` says only "fetch failed", and has the
 /// reason (such as `ECONNREFUSED`) in its cause.
-function message(err: unknown): string {
+export function message(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
   const cause = err.cause as { code?: string; message?: string } | undefined;
   const why = cause?.code ?? cause?.message;

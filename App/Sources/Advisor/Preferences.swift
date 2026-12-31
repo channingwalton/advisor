@@ -128,6 +128,14 @@ struct AdvisorConfig: Codable, Equatable {
     /// rules (`loadReadableFolders` in sidecar/src/config.ts), and the task
     /// note says what the folder holds. Mirrors sidecar/src/config.ts.
     var readPastSessions = false
+    /// The server of the "OpenAI-compatible" provider (issue #177): the base
+    /// URL and the model, which have no default. Apart from `model`, so a
+    /// change of provider keeps them. Mirrors sidecar/src/config.ts.
+    var endpointUrl = ""
+    var endpointModel = ""
+    /// The cards of that provider may search the web, through Exa. Off by
+    /// default. Mirrors sidecar/src/config.ts.
+    var webSearch = false
 
     init() {}
 
@@ -135,6 +143,7 @@ struct AdvisorConfig: Codable, Equatable {
         case triggerSensitivity, triggers, allowMcpActions
         case provider, model, effort, sttLocale, authMode, appearance, contexts, tags, standardQuestions, sessionDir
         case logTranscriptText, readableFolders, readPastSessions
+        case endpointUrl, endpointModel, webSearch
     }
 
     /// Tolerant decode: missing keys keep their default, unknown keys are
@@ -195,6 +204,9 @@ struct AdvisorConfig: Codable, Equatable {
         sessionDir = try value(.sessionDir, "")
         logTranscriptText = try value(.logTranscriptText, false)
         readPastSessions = try value(.readPastSessions, false)
+        endpointUrl = try value(.endpointUrl, "")
+        endpointModel = try value(.endpointModel, "")
+        webSearch = try value(.webSearch, false)
         // Strings only, as the sidecar keeps them. A value that is not a list
         // gives no folders, rather than a failed decode that the next save
         // turns into a reset of every setting.
@@ -449,7 +461,8 @@ struct AdvisorConfig: Codable, Equatable {
 struct AgentProvider: Identifiable {
     let id: String
     let label: String
-    /// (tag, label) model options; tag "" = the provider's default.
+    /// (tag, label) model options; tag "" = the provider's default. Empty for
+    /// a provider with a model field of its own.
     let models: [(String, String)]
     /// The label of the "" effort: the setting of the user's that it inherits.
     let defaultEffort: String
@@ -464,6 +477,9 @@ struct AgentProvider: Identifiable {
     static func named(_ id: String) -> AgentProvider {
         all.first { $0.id == id } ?? all[0]
     }
+
+    /// The id of the provider that `EndpointSettingsView` sets up.
+    static let openAICompatible = "openaiCompatible"
 
     static let all: [AgentProvider] = [
         AgentProvider(
@@ -482,6 +498,11 @@ struct AgentProvider: Identifiable {
             models: [("", "Default (from ~/.codex/config.toml)")],
             defaultEffort: "Default (from ~/.codex/config.toml)",
             effortNote: "How much Codex thinks before answering a card. Lower is faster; a card can fail at a level the model doesn't support."),
+        AgentProvider(
+            id: openAICompatible, label: "OpenAI-compatible",
+            models: [],
+            defaultEffort: "Default (the server's setting)",
+            effortNote: "How much the model thinks before answering a card. Lower is faster; when the server refuses the setting, Advisor leaves it out."),
     ]
 }
 
@@ -511,8 +532,10 @@ struct AgentBackendView: View {
         Picker("Provider", selection: Self.picked(provider: $provider, clearing: $model)) {
             ForEach(AgentProvider.all) { Text($0.label).tag($0.id) }
         }
-        Picker("Model", selection: $model) {
-            ForEach(models, id: \.0) { Text($0.1).tag($0.0) }
+        if !models.isEmpty {
+            Picker("Model", selection: $model) {
+                ForEach(models, id: \.0) { Text($0.1).tag($0.0) }
+            }
         }
     }
 
@@ -558,13 +581,6 @@ struct AuthModeView: View {
     private var keychainKey: Keychain.Key { provider == "codex" ? .openai : .anthropic }
     private var providerLabel: String { provider == "codex" ? "OpenAI" : "Anthropic" }
     private var loginLabel: String { provider == "codex" ? "Codex CLI login" : "Claude Code login" }
-
-    /// First 5 + "…" + last 3 — enough to recognise the key without revealing it.
-    /// Short strings (where that would expose most of the key) are fully masked.
-    private var redacted: String {
-        apiKey.count > 8 ? "\(apiKey.prefix(5))…\(apiKey.suffix(3))"
-            : String(repeating: "•", count: apiKey.count)
-    }
 
     /// The key the user is currently working with: the edit buffer while editing,
     /// otherwise the persisted key. Drives Test and the disabled state in both modes.
@@ -659,7 +675,7 @@ struct AuthModeView: View {
                 } else {
                     LabeledContent("\(providerLabel) API key") {
                         HStack {
-                            Text(redacted).foregroundStyle(.secondary)
+                            Text(Keychain.redacted(apiKey)).foregroundStyle(.secondary)
                             testControl
                             Button("Change") { draft = ""; editing = true; testState = .idle }
                         }
@@ -1129,6 +1145,8 @@ struct PreferencesView: View {
         TabView {
             AgentSettingsView(
                 provider: $config.provider, model: $config.model, effort: $config.effort,
+                endpointUrl: $config.endpointUrl, endpointModel: $config.endpointModel,
+                webSearch: $config.webSearch,
                 authMode: $config.authMode, allowMcpActions: $config.allowMcpActions,
                 agentLanes: $agentLanes, locked: file.unusable
             )
@@ -1221,10 +1239,13 @@ struct PreferencesView: View {
 
 /// Agent backend tab: provider/model picker, authentication, parallel-agent
 /// count and the connector-actions toggle.
-private struct AgentSettingsView: View {
+struct AgentSettingsView: View {
     @Binding var provider: String
     @Binding var model: String
     @Binding var effort: String
+    @Binding var endpointUrl: String
+    @Binding var endpointModel: String
+    @Binding var webSearch: Bool
     @Binding var authMode: String
     @Binding var allowMcpActions: Bool
     @Binding var agentLanes: Int
@@ -1232,11 +1253,17 @@ private struct AgentSettingsView: View {
     /// count (UserDefaults) and the API key (Keychain) stay editable.
     let locked: Bool
 
+    private var usesEndpoint: Bool { provider == AgentProvider.openAICompatible }
+
     var body: some View {
         Form {
             Section("Agent backend") {
                 AgentBackendView(provider: $provider, model: $model)
                     .disabled(locked)
+                if usesEndpoint {
+                    EndpointSettingsView(
+                        url: $endpointUrl, model: $endpointModel, webSearch: $webSearch, locked: locked)
+                }
                 Picker("Effort", selection: $effort) {
                     ForEach(AgentProvider.named(provider).efforts, id: \.0) { Text($0.1).tag($0.0) }
                 }
@@ -1244,13 +1271,17 @@ private struct AgentSettingsView: View {
                 Text(AgentProvider.named(provider).effortNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                AuthModeView(provider: provider, authMode: $authMode, modeLocked: locked)
+                if !usesEndpoint {
+                    AuthModeView(provider: provider, authMode: $authMode, modeLocked: locked)
+                }
                 Stepper("Parallel agents: \(agentLanes)", value: $agentLanes, in: 1...8)
-                Toggle("Allow connector actions", isOn: $allowMcpActions)
-                    .disabled(locked)
-                Text("Off: connectors (Slack, Jira, …) are read/search only; Codex, which can't tell the two apart, gets no connectors. On: agents may use every connector you have set up, to send, create and update too — including one that controls apps and browsers or runs code, such as a computer-use plugin. Use with care.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !usesEndpoint {
+                    Toggle("Allow connector actions", isOn: $allowMcpActions)
+                        .disabled(locked)
+                    Text("Off: connectors (Slack, Jira, …) are read/search only; Codex, which can't tell the two apart, gets no connectors. On: agents may use every connector you have set up, to send, create and update too — including one that controls apps and browsers or runs code, such as a computer-use plugin. Use with care.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Text("Agent settings apply at the start of the next session.")

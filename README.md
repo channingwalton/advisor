@@ -30,6 +30,8 @@ Website: <https://channingwalton.github.io/advisor/>
    the agent backend setting:
    - **Claude** — uses your logged-in Claude Code CLI (a Claude subscription).
    - **Codex** — uses your logged-in Codex CLI (an OpenAI/ChatGPT subscription).
+   - **OpenAI-compatible** — a server of your choice, on your own Mac or hosted
+     ([set-up](docs/guide.md#an-openai-compatible-server)).
 
    Pick whichever you already have signed in on this Mac; that's all the
    configuration most people need. (No CLI login? Switch **Authentication** to

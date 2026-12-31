@@ -1,6 +1,6 @@
 import { Agent, type AgentSessionOptions, type TaskResult } from "./agent.js";
 import { createAgent } from "./providers.js";
-import { AdvisorConfig, modelArg } from "./config.js";
+import { AdvisorConfig, endpointArg, mergeConfig, modelArg } from "./config.js";
 import { log } from "./protocol.js";
 import { escapeTags, sessionContextPrefix } from "./prompts.js";
 
@@ -281,21 +281,13 @@ export function classifierOptions(config: AdvisorConfig): AgentSessionOptions {
     // setting either: it already answers in ~1.5 s, and more thought would
     // only delay every card.
     settingSources: [],
+    endpoint: endpointArg(config),
   };
 }
 
 function ensureSession(): ClassifierSession {
   if (!session) {
-    const config =
-      cfg ??
-      ({
-        triggerSensitivity: "balanced",
-        triggers: { question: true, context: true, factcheck: true },
-        provider: "claude",
-        model: "",
-        effort: "",
-        allowMcpActions: false,
-      } as AdvisorConfig);
+    const config = cfg ?? mergeConfig({ triggerSensitivity: "balanced" });
     session = new ClassifierSession(createAgent(config.provider, classifierOptions(config)));
   }
   return session;

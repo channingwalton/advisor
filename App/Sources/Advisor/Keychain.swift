@@ -1,18 +1,27 @@
 import Foundation
 import Security
 
-/// Minimal macOS Keychain wrapper for the provider API keys. Secrets live here,
+/// Minimal macOS Keychain wrapper for the API keys. Secrets live here,
 /// never in config.json — the app reads them only to inject into the sidecar's
 /// environment at spawn (see SidecarManager). Stored as generic-password items
 /// under one service, keyed by account name.
 enum Keychain {
-    /// Account names for the two provider keys.
+    /// Account names for the keys.
     enum Key: String {
         case anthropic = "anthropic-api-key"
         case openai = "openai-api-key"
+        /// The key of the OpenAI-compatible server, and of its web search.
+        case endpoint = "endpoint-api-key"
+        case exa = "exa-api-key"
     }
 
     private static let service = "Advisor"
+
+    /// First 5 + "…" + last 3 — enough to recognise the key without revealing it.
+    /// Short strings (where that would expose most of the key) are fully masked.
+    static func redacted(_ key: String) -> String {
+        key.count > 8 ? "\(key.prefix(5))…\(key.suffix(3))" : String(repeating: "•", count: key.count)
+    }
 
     private static func baseQuery(_ key: Key) -> [String: Any] {
         [

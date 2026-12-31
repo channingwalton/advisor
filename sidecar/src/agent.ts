@@ -148,6 +148,9 @@ export interface AgentSessionOptions {
   /// (issue #154). Read at each task, for the note only: the folder reaches
   /// the policy through `readableFolders`.
   pastSessions?: () => string | null;
+  /// The server of the "openaiCompatible" provider (`endpointArg`). The other
+  /// providers ignore it.
+  endpoint?: { url: string; model: string; webSearch: boolean };
 }
 
 /// The SDK entry point. Aliased so it can be injected (default: the real

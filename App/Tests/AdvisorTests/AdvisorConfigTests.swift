@@ -92,7 +92,9 @@ import Testing
     let codex = AgentProvider.named("codex").efforts
     #expect(claude.first?.1 == "Default (your Claude Code setting)")
     #expect(codex.first?.1 == "Default (from ~/.codex/config.toml)")
-    for efforts in [claude, codex] {
+    let compatible = AgentProvider.named("openaiCompatible").efforts
+    #expect(compatible.first?.1 == "Default (the server's setting)")
+    for efforts in [claude, codex, compatible] {
         #expect(efforts.map(\.0) == ["", "low", "medium", "high", "xhigh", "max"])
     }
     for (level, _) in codex {

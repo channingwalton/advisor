@@ -350,18 +350,21 @@ next Listen or Resume.
 **Effort** is the main control for card speed. **Default** uses the effort in
 your own settings for the provider, which can be high for coding: `effortLevel`
 in `~/.claude/settings.json` for Claude, or `model_reasoning_effort` in
-`~/.codex/config.toml` for Codex. **Low** is the fastest and **Max** the slowest.
+`~/.codex/config.toml` for Codex. For an OpenAI-compatible server, it is the
+server's own setting. **Low** is the fastest and **Max** the slowest.
 It applies to every card, follow-up, Ask and Summarise, but not to the trigger
 classifier. With Claude, a level that the model cannot use is lowered to one
 that it can (Extra high becomes High on Sonnet; Haiku ignores effort). Codex
 does not lower a level, so a card can fail if the model does not support it.
-The current Codex models support every level in the list.
+The current Codex models support every level in the list. When an
+OpenAI-compatible server refuses a level, Advisor asks again without one.
 
 ## Providers and authentication
 
-Every agent lane uses one backend: **Claude** (the Agent SDK) by default, or
-**Codex** (`@openai/codex-sdk`). Choose it in Preferences. Codex uses your
-Codex CLI login, so log in to the `codex` CLI first.
+Every agent lane uses one backend: **Claude** (the Agent SDK) by default,
+**Codex** (`@openai/codex-sdk`), or **OpenAI-compatible**, a server of your
+choice. Choose it in Preferences. Codex uses your Codex CLI login, so log in to
+the `codex` CLI first.
 
 Preferences has no Codex model of its own: Codex uses the `model` in
 `~/.codex/config.toml`. Advisor runs the Codex CLI that it bundles, not the one
@@ -388,10 +391,50 @@ be changed until you correct the file and press **Reload**. For a
 syntax error, the agents also use the default for every other setting, so they
 run on Claude even when the file names Codex.
 
+### An OpenAI-compatible server
+
+Choose **OpenAI-compatible** to use a model on your own Mac or network, or a
+hosted service, that has the OpenAI Chat Completions API. The transcript text
+then goes to that server.
+
+- **Server URL:** the base address, which usually ends in `/v1`, for example
+  `http://localhost:8080/v1`. Use `https` for a server outside your own
+  network.
+- **Model:** the name that the server uses for the model. It has no default.
+- **API key:** only when the server needs one.
+- **Web search:** off by default. When it is on, a card can search the web
+  through [Exa](https://exa.ai). The search text goes to Exa, and can say what
+  the conversation is about. An Exa key is optional: without one, Exa allows
+  fewer searches.
+- **Test** checks that the model answers and can call tools, and that web
+  search works when it is on. A model that cannot call tools writes cards from
+  its own knowledge only.
+
+If the URL or the model is missing, or the server does not answer, a failed card
+gives the reason when you start to record. Advisor does not use another provider
+instead. A local model that takes more than 15 seconds to load can also give
+this card. Later cards then work.
+
+This backend has web search and the read-only file tools (see
+[Safety](#safety)), and nothing else. It has no connectors, and it does not read
+your Claude configuration (`~/.claude/CLAUDE.md`). Put what the model must know
+in the session context.
+
+For a local server:
+
+- Set a large context length. A server that cuts a long prompt without an error
+  can lose Advisor's instructions. Set no low limit on the length of an answer.
+- Allow several requests at once, because the classifier and the cards run at
+  the same time. If the server cannot, lower **Parallel agents**.
+- If the model makes too many cards, set **Sensitivity** to balanced or
+  conservative.
+- macOS can ask whether Advisor may find devices on your local network. Allow
+  it when the server is on another computer.
+
 Advisor itself knows nothing about your notes. On Claude, the research agents
 load your own Claude configuration (`~/.claude/CLAUDE.md`), which is where note
-locations and personal context belong. Codex agents do not load it, and cannot
-read `~/.claude`. An agent, Claude or Codex, reads a note folder only when it is
+locations and personal context belong. The agents of the other backends do not load it, and cannot
+read `~/.claude`. An agent, on any backend, reads a note folder only when it is
 one of your readable folders (see [Safety](#safety)).
 
 ## Safety
@@ -468,6 +511,12 @@ follow symlinks, so they do not list a symlinked note, or the notes in a
 symlinked folder, inside a readable folder; Read can still open such a note. See
 [DESIGN.md](../DESIGN.md).
 
+On an **OpenAI-compatible** server, the cards have only web search, when you
+turn it on, and the same Read, Grep and Glob tools under the same policy. Each
+file call runs in a process of its own under a Seatbelt profile that refuses
+every write and the network. There is no shell, page fetch or connector. The
+text that the model reads from your readable folders goes to the server.
+
 ## Logs
 
 The app and the sidecar write diagnostics to
@@ -500,4 +549,5 @@ under the MIT licence.
 
 No single-stream speech recogniser can fully transcribe overlapping speakers
 on a mixed mono feed. The trigger classifier and the research agents use your
-provider subscription's allowance, or your API key when you set one.
+provider subscription's allowance, or your API key when you set one. A server of
+your own has no allowance.

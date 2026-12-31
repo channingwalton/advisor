@@ -45,6 +45,15 @@ export interface AdvisorConfig {
   /// (`SessionArchive.directory(for:)`): "" is the built-in default. The
   /// sidecar reads it only for `readPastSessions` (`sessionFolder`).
   sessionDir: string;
+  /// The server of the "openaiCompatible" provider (issue #177): the base URL,
+  /// such as `http://localhost:8080/v1`, and the model. They have no default,
+  /// and are apart from `model`, so a change of provider keeps them. The keys
+  /// are not here: the app passes them in the environment (`providers.ts`).
+  endpointUrl: string;
+  endpointModel: string;
+  /// The cards of that provider may search the web, through Exa. Off by
+  /// default: a query can say what the conversation is about.
+  webSearch: boolean;
 }
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
@@ -60,11 +69,20 @@ const DEFAULTS: AdvisorConfig = {
   readableFolders: [],
   readPastSessions: false,
   sessionDir: "",
+  endpointUrl: "",
+  endpointModel: "",
+  webSearch: false,
 };
 
 /// The model id to pass to the SDK, or undefined to use the provider's default.
 export function modelArg(c: AdvisorConfig): string | undefined {
   return c.model || undefined;
+}
+
+/// The server settings that each session's options carry. Only the
+/// "openaiCompatible" provider reads them.
+export function endpointArg(c: AdvisorConfig): { url: string; model: string; webSearch: boolean } {
+  return { url: c.endpointUrl.trim(), model: c.endpointModel.trim(), webSearch: c.webSearch };
 }
 
 /// The effort level to pass to the SDK, or undefined to inherit the user's own.
@@ -107,6 +125,9 @@ export function mergeConfig(raw: Record<string, unknown>): AdvisorConfig {
       : [...DEFAULTS.readableFolders],
     readPastSessions: bool(raw.readPastSessions, DEFAULTS.readPastSessions),
     sessionDir: str("sessionDir", DEFAULTS.sessionDir),
+    endpointUrl: str("endpointUrl", DEFAULTS.endpointUrl),
+    endpointModel: str("endpointModel", DEFAULTS.endpointModel),
+    webSearch: bool(raw.webSearch, DEFAULTS.webSearch),
   };
 }
 

@@ -1,18 +1,24 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { AsyncQueue, type TaskResult } from "./agent.js";
 import { chatCompletions, ChatRefusal, type ChatEvent, type ChatMessage, type ChatRequest } from "./chatCompletions.js";
+import { checkEndpoint } from "./endpointCheck.js";
 import { exaSearch } from "./exa.js";
 import { SYNTHETIC_HOME_ROOT, removeHome } from "./fakeModel.js";
 import { fileToolProfile, runFileCall } from "./fileProcess.js";
 import { GenericAgentSession, RESULT_CHARS, TOOL_ROUNDS } from "./generic.js";
 import { genericTools, type ToolBox } from "./genericTools.js";
 import type { FileToolResult } from "./localFiles.js";
+import { cardLaneOptions } from "./lanes.js";
+import { createAgent } from "./providers.js";
 import { ClassifierSession, classifierOptions } from "./trigger.js";
 import { mergeConfig } from "./config.js";
 
@@ -647,4 +653,64 @@ test("#generic-files the file process starts from an app in the home folder, wit
   fs.copyFileSync(new URL("../package.json", import.meta.url), path.join(path.dirname(dist), "package.json"));
   const call = { home, cwd: home, folders: [notes], name: "Read", input: { file_path: path.join(notes, "a.md") } };
   assert.deepEqual(await runFileCall(call, new AbortController().signal, { dist }), { text: "     1\tcedar" });
+});
+
+// ------------------------------------------------- the provider and its settings
+
+test("#generic-provider the settings choose the server and the model, and the defaults choose none", async () => {
+  const c = mergeConfig({});
+  assert.deepEqual([c.endpointUrl, c.endpointModel, c.webSearch], ["", "", false]);
+  const { url, bodies } = await server(stream(chunk({ content: "a" }, "stop")), stream(chunk({ content: "b" }, "stop")));
+  const config = mergeConfig({ provider: "openaiCompatible", model: "opus", endpointUrl: ` ${url} `, endpointModel: "m", webSearch: true });
+  assert.equal((await createAgent(config.provider, cardLaneOptions(config, "research0")).run("t")).text, "a");
+  assert.equal((await createAgent(config.provider, classifierOptions(config)).run("t")).text, "b");
+  assert.deepEqual(bodies.map((b) => b.model), ["m", "m"]);
+  const tools = bodies[0].tools as { function: { name: string } }[];
+  assert.ok(tools.some((f) => f.function.name === "WebSearch"));
+  assert.equal(bodies[1].tools, undefined);
+});
+
+test("#generic-provider a missing or wrong setting fails the card, and no other provider answers", async () => {
+  for (const [settings, why] of [
+    [{}, /no server URL is set/], [{ endpointUrl: "http://a/v1" }, /no model is set/],
+    [{ endpointUrl: "localhost:8080", endpointModel: "m" }, /not an http or https address/],
+  ] as const) {
+    const config = mergeConfig({ provider: "openaiCompatible", ...settings });
+    const agent = createAgent(config.provider, cardLaneOptions(config, "research0"));
+    assert.ok(agent instanceof GenericAgentSession);
+    assert.match((await agent.run("t")).error ?? "", why);
+  }
+});
+
+test("#generic-check the test says whether the server answers, calls a tool and can search", async () => {
+  const gives = (...evs: ChatEvent[]) => async function* () { yield* evs; };
+  const call: ChatEvent = { type: "call", call: { id: "c", name: "check", arguments: "{}" } };
+  let clock = 0;
+  const check = (chat: Parameters<typeof checkEndpoint>[0], search?: Parameters<typeof checkEndpoint>[1]) =>
+    checkEndpoint(chat, search, new AbortController().signal, (e) => (e as Error).message, () => (clock += 500));
+  assert.deepEqual(await check(gives(call)), { ok: true, message: "The model answered in 0.5 s and can use tools." });
+  assert.match((await check(gives({ type: "text", text: "cedar" }))).message, /did not call a tool/);
+  assert.match((await check(gives({ type: "thinking" }))).message, /empty answer/);
+  assert.deepEqual(await check(() => { throw new Error("no"); }), { ok: false, message: "The test failed: no." });
+  assert.match((await check(gives(call), async () => "r")).message, /Web search works/);
+  const failed = await check(gives(call), async () => { throw new Error("limit"); });
+  assert.deepEqual([failed.ok, /web search failed: limit/.test(failed.message)], [false, true]);
+});
+
+test("#generic-provider a session start on a wrong server shows one failed card with the reason", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-start-"));
+  const dir = path.join(home, "Library/Application Support/Advisor");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ provider: "openaiCompatible", endpointUrl: "http://a/v1" }));
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, "main.js")], { env: { HOME: home }, stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => { child.kill(); fs.rmSync(home, { recursive: true, force: true }); });
+  child.stdin.write(JSON.stringify({ type: "session_start", sessionId: "s", ts: 0 }) + "\n");
+  for await (const line of createInterface({ input: child.stdout })) {
+    const msg = JSON.parse(line) as { type: string; state?: string; body?: string };
+    if (msg.type !== "card") continue;
+    assert.equal(msg.state, "failed");
+    assert.match(msg.body ?? "", /no model is set/);
+    return;
+  }
+  assert.fail("no card came");
 });

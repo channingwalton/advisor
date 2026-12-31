@@ -5164,10 +5164,8 @@ retired specs as they were at the time.
 
 Decision: a third backend, `GenericAgentSession` (`generic.ts`), is Advisor's
 own small harness. It speaks the OpenAI-compatible Chat Completions API
-through a port, `ChatFn`, whose HTTP adapter is `chatCompletions.ts`. This is
-step 2 of the plan in the issue. `providers.ts` and Preferences do not offer
-it yet, so the app does not use it. *Tools of the Chat Completions session*
-has step 3.
+through a port, `ChatFn`, whose HTTP adapter is `chatCompletions.ts`. The next
+two sections have its tools and its settings.
 
 - **Only a complete turn enters the conversation.** The endpoint keeps no
   state, so the session sends the whole conversation with each request. A turn
@@ -5207,8 +5205,7 @@ has step 3.
 
 Decision: a card lane of `GenericAgentSession` gets web search and Advisor's
 read-only file tools (`genericTools.ts`), and nothing else: no shell, no page
-fetch and no connector. The classifier gets none. This is step 3 of the plan
-in the issue.
+fetch and no connector. The classifier gets none.
 
 - **Offered only when on.** `WebSearch` is offered while the user turns web
   search on, and Read, Grep and Glob while a folder is readable. A call for
@@ -5250,8 +5247,49 @@ in the issue.
   session and the card prompt, on invented notes: 8 cards of 8 answered. The
   first text came after 1.2 to 2.0 s, and after 6.3 s on the first card. Each
   card that needed the notes found them, and the web cards gave their sources.
-  With web search off, a card said that it could not verify its answer. The app
-  itself was not run, because it does not offer the provider yet.
+  With web search off, a card said that it could not verify its answer.
+
+## Settings of the OpenAI-compatible provider (2026-12-31, issue #177)
+
+Decision: Preferences offers the Chat Completions session as
+"OpenAI-compatible" (`openaiCompatible`), one provider for a local and a hosted
+server.
+
+- **It never falls back.** With the URL or the model missing, or a URL that is
+  not http or https, each turn fails with the reason (`endpointChat` in
+  `providers.ts`). The user may have chosen a server so that no other company
+  reads the conversation. `createAgent` still runs Claude for a provider id
+  that it does not know, such as one from a later version.
+- **A session start that gets no answer shows a failed card** with the reason
+  (`main.ts`). The failures of the classifier are only in the log, so a user
+  who only listens would otherwise see no card and no error. The research
+  lane's warm-up is the request that finds it. A model that takes more than
+  15 s to load also gives this card, and later cards can still work.
+- **Exception:** for a `config.json` that is not valid JSON, the sidecar still
+  uses its defaults, so it runs on Claude (the guide says so). Preferences
+  shows that it cannot use the file.
+- **`endpointUrl` and `endpointModel` are apart from `model`**, which a change
+  of provider clears. They have no default.
+- **The keys** are two Keychain items, both optional. `ProviderKeys` puts them
+  in the sidecar's environment as `ADVISOR_ENDPOINT_API_KEY` and
+  `ADVISOR_EXA_API_KEY`, only for this provider, and the Exa key only with web
+  search on. `authMode` does not apply: a server has no CLI login. An empty
+  field does not delete a key (issue #53), so the field has **Remove**.
+- **Web search has its own switch**, off by default, because a query can say
+  what the conversation is about, and Exa is one more company that gets it.
+- **"Test" runs in Node** (`endpointTest.ts`), in a process of its own, with
+  the code of a session. So it finds what a session would find, and the app
+  needs no exception for plain http, which App Transport Security refuses. It
+  asks the model to call a tool, because a server can answer and still not
+  support tools. With web search on, it sends Exa one fixed, neutral query.
+- **Method.** The claims are local rules: which keys go to which provider, what
+  a missing setting does, and what the test reports. Direct tests catch each
+  one. No new order of events exists: a change of a key replaces the sidecar at
+  the next session, as for the other keys, and `SidecarSupervisor` covers that.
+- **Verified** with Qwen4-35B-A3B-8bit: the built sidecar, with a `config.json`
+  of its own, answered one card from an invented note and one from the web.
+  With no model set, the card failed with the reason. The app's test code ran
+  against the same server, with a correct and an unknown model.
 
 ## Revisit as it grows
 
