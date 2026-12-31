@@ -26,12 +26,10 @@ final class FileLog {
     private var sidecarBuffer = Data()
 
     /// - Parameters:
-    ///   - directory: target folder; defaults to `~/Library/Logs/Advisor`.
+    ///   - directory: target folder; defaults to `defaultDirectory()`.
     ///   - maxBytes: rotate once the live file would exceed this size.
     init(directory: URL? = nil, maxBytes: Int = 5_000_000) {
-        let dir = directory ?? FileManager.default
-            .urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Advisor")
+        let dir = directory ?? Self.defaultDirectory()
         self.directory = dir
         fileURL = dir.appendingPathComponent("advisor.log")
         rotatedURL = dir.appendingPathComponent("advisor.log.1")
@@ -40,6 +38,17 @@ final class FileLog {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter = f
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    /// `~/Library/Logs/Advisor` in the app, and a temporary folder in any other
+    /// process. Tests run app code in a test runner's process, and their lines
+    /// once rotated the user's real sessions out of the log.
+    static func defaultDirectory(processName: String = ProcessInfo.processInfo.processName) -> URL {
+        guard processName == "Advisor" else {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("Advisor-logs")
+        }
+        return FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/Advisor")
     }
 
     /// Append one app log line. A timestamp is prepended and a newline added.

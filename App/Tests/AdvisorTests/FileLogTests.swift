@@ -98,3 +98,14 @@ private func makeLogDir() -> URL {
     let afterFlush = try String(contentsOfFile: path, encoding: .utf8)
     #expect(afterFlush.contains("[sidecar +1.0s] partial"))
 }
+
+/// A test run once rotated the user's real sessions out of `advisor.log`.
+@Test func onlyTheAppLogsToTheUsersLogFolder() {
+    let user = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Logs/Advisor").standardizedFileURL.path
+    #expect(FileLog.defaultDirectory(processName: "Advisor").standardizedFileURL.path == user)
+    for runner in ["swiftpm-testing-helper", "xctest"] {
+        #expect(FileLog.defaultDirectory(processName: runner).standardizedFileURL.path != user)
+    }
+    #expect(appLog.directory.standardizedFileURL.path != user)
+}
