@@ -1,7 +1,7 @@
 import Foundation
 
 /// A saved session note on disk: the file and its start time, parsed from the
-/// `yyyy-MM-dd-HHmmss.md` filename `SessionWriter` assigns. `folder` is the path
+/// timestamped filename `SessionWriter` assigns. `folder` is the path
 /// of the folder the note lives in, relative to the archive root, such as `Work`
 /// (issue #25) or `Work/Client A` (issue #155), or `nil` when it sits directly in
 /// the archive root (un-foldered).
@@ -113,28 +113,35 @@ enum SessionArchive {
         resolvedFolder(a).path == resolvedFolder(b).path
     }
 
-    /// `yyyy-MM-dd-HHmmss` with calendar/locale pinned, so a session filename is
-    /// always Gregorian regardless of the user's system calendar. Used to both
-    /// format new names and parse existing ones.
-    static let fileNameFormatter: DateFormatter = {
+    private static func timestampFormatter(in zone: TimeZone) -> DateFormatter {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.timeZone = zone
         fmt.dateFormat = "yyyy-MM-dd-HHmmss"
         fmt.isLenient = false
         return fmt
-    }()
-
-    /// The note filename for a session that started at `date`.
-    static func fileName(for date: Date) -> String {
-        "\(fileNameFormatter.string(from: date)).md"
     }
 
-    /// Parses a session note name (`yyyy-MM-dd-HHmmss.md`) to its start time.
-    /// Nil for any name not in that exact, non-lenient Gregorian form.
+    private static let utcTimestamp = timestampFormatter(in: .gmt)
+    private static let legacyTimestamp = timestampFormatter(in: .current)
+
+    /// The note filename for a session that started at `date`.
+    static func fileName(for date: Date, number: Int = 1) -> String {
+        let suffix = number == 1 ? "" : "-\(number)"
+        return "\(utcTimestamp.string(from: date))Z\(suffix).md"
+    }
+
+    /// Older notes used local time. New names end in Z, with an optional
+    /// number from 2 onwards when another note already has that timestamp.
     static func date(from filename: String) -> Date? {
         guard filename.hasSuffix(".md") else { return nil }
-        return fileNameFormatter.date(from: String(filename.dropLast(3)))
+        let stem = filename.dropLast(3)
+        if let match = stem.wholeMatch(of: #/([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})Z(?:-(?:[2-9]|[1-9][0-9]+))?/#) {
+            return utcTimestamp.date(from: String(match.1))
+        }
+        guard stem.count == 17 else { return nil }
+        return legacyTimestamp.date(from: String(stem))
     }
 
     /// The session notes and the folders in `directory`, at every depth

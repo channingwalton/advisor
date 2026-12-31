@@ -2,7 +2,7 @@ import { Agent, type AgentSessionOptions, type TaskResult } from "./agent.js";
 import { createAgent } from "./providers.js";
 import { AdvisorConfig, endpointArg, mergeConfig, modelArg } from "./config.js";
 import { log } from "./protocol.js";
-import { escapeTags, sessionContextPrefix } from "./prompts.js";
+import { escapeTags, SESSION_CONTEXT_REMOVED, sessionContextPrefix } from "./prompts.js";
 
 /// Safety cap on triggers emitted per classification pass — bounds card spam
 /// and concurrent research lanes from one noisy window. The user steers volume
@@ -198,11 +198,6 @@ Rules:
   self-contained research instruction (include enough context to be understood alone).`;
 }
 
-/// The line that a pass carries when the session prompt is blank and the
-/// conversation can hold an old one, which a blank prompt has no text to
-/// replace. Its words are also correct for a conversation that holds none.
-export const SESSION_CONTEXT_REMOVED = "Context for this session: (none). Drop the previous session context.\n\n";
-
 /// The classifier's agent, with a new conversation after each
 /// `passLimit` passes. The agent opens a new conversation with the recap
 /// (`earlier` and the session prompt), so the next pass keeps the referents of
@@ -386,10 +381,16 @@ export function parseClassifierResponse(text: string, error?: string): ClassifyR
     return { ok: false };
   }
   const enabled = cfg?.triggers ?? { question: true, context: true, factcheck: true };
-  const raw = Array.isArray(obj.triggers) ? (obj.triggers as Trigger[]) : [];
-  const triggers = raw
-    .filter((t) => t && t.kind && t.subject && t.query && enabled[t.kind])
-    .slice(0, MAX_TRIGGERS_PER_PASS);
+  const raw: unknown[] = Array.isArray(obj.triggers) ? obj.triggers : [];
+  const triggers: Trigger[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const { kind, subject, query } = item as Record<string, unknown>;
+    if (kind !== "question" && kind !== "context" && kind !== "factcheck") continue;
+    if (!enabled[kind] || typeof subject !== "string" || !subject.trim() || typeof query !== "string" || !query.trim()) continue;
+    triggers.push({ kind, subject, query });
+    if (triggers.length === MAX_TRIGGERS_PER_PASS) break;
+  }
   return { ok: true, triggers };
 }
 

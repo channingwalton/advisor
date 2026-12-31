@@ -14,11 +14,44 @@ import Foundation
     #expect(SessionArchive.date(from: "2026-13-99-999999.md") == nil)
 }
 
-@Test func filenameDateRoundTrips() throws {
-    let name = "2026-06-18-163953.md"
-    let date = try #require(SessionArchive.date(from: name))
-    // Re-deriving the name from the parsed date reproduces the original.
-    #expect(SessionArchive.fileName(for: date) == name)
+@Test func sessionFilenameKeepsLegacyLocalTimes() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .current
+    let local = calendar.date(from: DateComponents(year: 2026, month: 6, day: 18, hour: 16, minute: 39, second: 53))
+    let parsed = try #require(SessionArchive.date(from: "2026-06-18-163953.md"))
+    #expect(parsed == local)
+}
+
+@Test func sessionFilenameUsesUTCThroughTheRepeatedHour() throws {
+    let first = try #require(ISO8601DateFormatter().date(from: "2026-10-25T00:30:00Z"))
+    for (date, name) in [(first, "2026-10-25-003000Z.md"), (first.addingTimeInterval(3600), "2026-10-25-013000Z.md")] {
+        #expect(SessionArchive.fileName(for: date) == name)
+        #expect(SessionArchive.date(from: name) == date)
+    }
+    for suffix in ["-1", "-02", "-copy", "-2-extra"] {
+        #expect(SessionArchive.date(from: "2026-10-25-003000Z\(suffix).md") == nil)
+    }
+}
+
+@MainActor
+@Test func req_session_filename() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let date = try #require(ISO8601DateFormatter().date(from: "2026-10-25T00:30:00Z"))
+    let writer = SessionWriter(store: TranscriptStore(), resolveDirectory: { dir })
+    for name in ["First", "Second", "Third"] {
+        writer.start(name: name, at: date)
+        writer.end()
+        writer.releaseNote()
+    }
+    let files = SessionArchive.list(in: dir)
+    #expect(files.count == 3)
+    #expect(files.allSatisfy { $0.date == date })
+    for (suffix, title) in [("", "First"), ("-2", "Second"), ("-3", "Third")] {
+        let url = dir.appendingPathComponent("2026-10-25-003000Z\(suffix).md")
+        let note = try String(contentsOf: url, encoding: .utf8)
+        #expect(SessionArchive.frontmatter(note)["name"] == title)
+    }
 }
 
 @Test func listsValidSessionsNewestFirst() throws {

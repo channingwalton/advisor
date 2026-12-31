@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Agent, TaskResult } from "./agent.js";
 import { mergeConfig } from "./config.js";
-import { sessionContextPrefix } from "./prompts.js";
+import { SESSION_CONTEXT_REMOVED, sessionContextPrefix } from "./prompts.js";
 import {
   ClassifierSession,
   classifierOptions,
@@ -12,7 +12,6 @@ import {
   replyTask,
   researchKind,
   researchTask,
-  SESSION_CONTEXT_REMOVED,
 } from "./trigger.js";
 
 const q = (subject: string) => ({ kind: "question", subject, query: `q:${subject}` });
@@ -61,6 +60,17 @@ test("classifier parse: trailing prose with a stray brace still parses (issue #4
 test("classifier parse: prefers the object with a triggers array", () => {
   const text = `{"note":"thinking"} then ${JSON.stringify({ triggers: [q("d")] })}`;
   assert.deepEqual(parseClassifierResponse(text), { ok: true, triggers: [q("d")] });
+});
+
+test("#classifier-fields malformed entries cannot displace a valid question or reach subject normalisation", () => {
+  const triggers = [
+    { ...q("bad"), subject: 2026 }, { ...q("bad"), query: ["words"] },
+    { ...q("bad"), kind: "toString" }, { ...q("bad"), kind: ["question"] },
+    q("  "), { ...q("bad"), query: "  " }, q("Mercury"), q("Venus"),
+  ];
+  assert.deepEqual(parseClassifierResponse(JSON.stringify({ triggers })), {
+    ok: true, triggers: [q("Mercury"), q("Venus")],
+  });
 });
 
 // Malformed entries (missing query/subject) are dropped; at most MAX per pass.

@@ -81,10 +81,14 @@ export class GenericAgentSession implements Agent {
 
     const controller = new AbortController();
     const t0 = Date.now();
+    /// The text of all the messages, which the card shows while it streams.
     let text = "";
+    /// The text of the current message. A tool call ends the message, and
+    /// what came before the call was preliminary, so it is no answer.
+    let answer = "";
     let settled = false;
-    /// Settles the task, with the text so far when `answer` is not given.
-    const finish = (result: Omit<TaskResult, "text">, turn: ChatMessage[] = [], answer = text): void => {
+    /// Settles the task, with the text of the current message.
+    const finish = (result: Omit<TaskResult, "text">, turn: ChatMessage[] = []): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -128,6 +132,7 @@ export class GenericAgentSession implements Agent {
               // The texts of two messages are two paragraphs.
               if (!content && text) text += "\n\n";
               content += ev.text;
+              answer = content;
               text += ev.text;
               task.progress?.onText?.(text);
             }
@@ -152,13 +157,15 @@ export class GenericAgentSession implements Agent {
           const { content, calls } = reply;
           if (calls.length === 0) {
             // A blank card, or a warm-up that seems to work, would hide it.
-            if (!(content || text).trim()) throw new Error("the server gave an empty answer");
+            if (!content.trim()) {
+              answer = "";
+              throw new Error("the server gave an empty answer");
+            }
             log(`${this.opts.name}: run done +${Date.now() - t0}ms (messages=${turn.length}, requests=${round})`);
-            // The last message is the answer: what came before it was
-            // preliminary, as in a Claude session.
-            finish({}, [...turn, { role: "assistant", content }], content || text);
+            finish({}, [...turn, { role: "assistant", content }]);
             return;
           }
+          answer = "";
           if (round > TOOL_ROUNDS + 1) throw new Error(`no answer after ${round} requests with tool calls`);
           turn.push({ role: "assistant", content, calls: calls.map(validCall) });
           for (const call of calls) {

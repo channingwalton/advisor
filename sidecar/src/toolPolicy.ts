@@ -219,7 +219,8 @@ export function readableFoldersNote(
   const abs = sessions === null ? null : absolutePath(sessions, home);
   const pastSessions = abs !== null && honoured.includes(path.resolve(abs))
     ? ` The folder ${JSON.stringify(path.resolve(abs))} holds the transcripts of the user's earlier Advisor sessions: ` +
-      "one Markdown note for each session, named by its start time (yyyy-MM-dd-HHmmss.md), some in sub-folders. " +
+      "one Markdown note per session, some in sub-folders. Names use the UTC start time (yyyy-MM-dd-HHmmssZ.md, " +
+      "with -2, -3, etc. before .md for ties). Older names use local time (yyyy-MM-dd-HHmmss.md). " +
       "The note of this session is there too. Search it when the conversation refers to an earlier meeting, " +
       "decision or person."
     : "";

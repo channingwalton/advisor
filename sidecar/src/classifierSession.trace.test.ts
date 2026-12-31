@@ -7,8 +7,8 @@
 /// `quint/generate-traces.sh` writes the traces (see quint/README.md).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ClassifierSession, SESSION_CONTEXT_REMOVED } from "./trigger.js";
-import { sessionContextPrefix } from "./prompts.js";
+import { ClassifierSession } from "./trigger.js";
+import { SESSION_CONTEXT_REMOVED, sessionContextPrefix } from "./prompts.js";
 import type { Agent, TaskResult } from "./agent.js";
 import { itf, loadTraces, NO_TRACES, traceFolder, type ItfState } from "./itf.js";
 

@@ -147,6 +147,10 @@ async function* events(res: Response, apiKey?: string): AsyncIterable<ChatEvent>
   }
   if (finish === undefined) throw new Error("the stream ended before the answer was complete");
   if (finish === "length") throw new Error("the answer reached the length limit of the server");
+  if (finish === "content_filter") throw new Error("the server filtered the answer");
+  if (finish === "tool_calls" && !calls.length) throw new Error("the server omitted the requested tool calls");
+  // Together AI also gives "eos" for a normal end.
+  if (!["stop", "eos", "tool_calls"].includes(finish)) throw new Error("the server did not complete the answer");
   for (const call of calls) if (call) yield { type: "call", call };
 }
 

@@ -222,6 +222,29 @@ test("#context-lane-recycle a cancelled card whose session kept the conversation
   assert.match(lane.prompts[1], /Who owns it\?/);
 });
 
+test("#session-prompt-clear clearing the prompt tells every reused lane to drop it", async () => {
+  const live = new LiveSession();
+  const d = { ...deps(live.transcript), sessionContext: () => live.context };
+  const lanes = [scriptedLane([]), scriptedLane([])];
+  lanes[1].name = "query";
+  const ask = async () => {
+    for (const lane of lanes) {
+      await runCard(lane, lane.name === "query" ? "query" : "context", "Cedar", "Explain Cedar", undefined, d);
+    }
+  };
+  live.start("Answer in German");
+  say(live.transcript, "u1", "The March release");
+  await ask();
+  live.context = "  ";
+  await ask();
+  for (const lane of lanes) {
+    assert.match(lane.prompts[0], /Answer in German/);
+    assert.match(lane.prompts[1], /Drop the previous session context/);
+    assert.doesNotMatch(lane.prompts[1], /German|March/);
+    assert.equal(lane.resets, 0);
+  }
+});
+
 test("#session-prompt-end a question after the session ends carries neither its prompt nor its conversation", async () => {
   const live = new LiveSession();
   const lane = scriptedLane([{ text: "a migration" }, { text: "no idea" }]);

@@ -37,11 +37,13 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - factual claims worth verifying.
     - At the eager sensitivity, a claim stated as fact is a fact-check, not a context card, also when it names a person, role or topic. Balanced and conservative do not have this rule. `#classifier-claims-factcheck`
 - F6a. Trigger sensitivity (conservative / balanced / eager) and a toggle per kind (answer / context / fact-check), set in Preferences, tune how readily cards appear.
+  - A malformed trigger is discarded before applying the per-pass limit, so other valid triggers in the same response can still produce cards. `#classifier-fields`
 - F7. Maintain rolling conversation context so retrieval is topic-aware, not utterance-by-utterance.
   - A research or query lane whose session lost the conversation, after a failed card, a cancelled Codex card or a Claude CLI that stopped between cards, is sent the whole conversation again, so its next card keeps the earlier context (issues #112, #126). `#context-lane-recycle`
   - When the trigger classifier's session or thread starts again, its next classification is sent the recent conversation as context, so a new line keeps its referent; a session that kept the conversation is not sent it again (issue #116). `#classifier-recap`
   - The trigger classifier starts a new conversation after a set number of classifications, so that a long meeting does not fill its conversation with its own empty answers. The new conversation gets the recent conversation as context. `#classifier-bounded`
 - F7a. Session context: an optional name (titling the session in the browser) and session prompt (who's present, the topic, what to focus on), set before Listen or edited live; each edit steers the agents from the next card. Both clear when the session ends.
+  - Clearing the prompt tells each reused research and Ask conversation to drop the old prompt on its next card. `#session-prompt-clear`
   - A question asked after a session ends, before the next Listen, carries neither that session's prompt nor its conversation (issue #113). `#session-prompt-end`
   - The session prompt also goes to the trigger classifier, so it steers which automatic cards appear: once for each classifier conversation, and again from the next classification after an edit, also an edit that removes it. `#classifier-context`
 - F7b. Saved contexts (issue #10): a library of named contexts, managed in Preferences, that can be loaded into a session's context, or saved from it, instead of retyping common setups.
@@ -91,6 +93,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
   - Live Summarise is off while a sent summary waits for its card or researches, also when it fails at the start, and a close frees it for the next window (issue #144). `#summarise-free`
 - F15. Show live transcript (collapsible).
 - F16. Session history: transcripts and surfaced items reviewable afterwards, stored as app-managed local markdown files. Agents never write to the user's notes or other files (read-only sources).
+  - New notes use UTC filenames. A new recording or recovery copy never replaces another note with the same start time. Older local-time filenames remain readable. `req_session_filename`
   - The saved note keeps a card's last completed answer while a follow-up or re-summarise runs, and after one is cancelled. `#card-settled-note`
   - A failed re-summarise keeps the previous summary, in the window and the note. `#card-settled-summary`
   - An Ask answer or Summary for a saved note still saves if the note is filed into a folder meanwhile, and a deleted note is never recreated. `#saved-note-moved-save`
@@ -189,7 +192,7 @@ A personal macOS tool that listens to conversations in realtime (calls, in-perso
 - N19. **Chat Completions session (issue #177):** a session for any OpenAI-compatible endpoint, which Preferences offers as "OpenAI-compatible":
   - Tasks run one at a time in order. A failed, timed-out or stopped turn drops the conversation, and its late output reaches no later task. `#generic-session`
   - A conversation that grows past its limit, or past the endpoint's, starts again with the recap. `#generic-limit`
-  - The request goes only to the address that the user entered, a cancel closes it, and an incomplete or empty answer is an error. `#generic-http`
+  - The request goes only to the address that the user entered, a cancel closes it, and an incomplete, filtered or empty final answer is an error even after preliminary text. `#generic-http`, `#generic-session`
   - A card can use web search, when the user turns it on, and read-only file tools, when a folder is readable. The classifier gets no tools. A task has a bound on its tool calls. `#generic-tools`
   - A file tool reads only the readable folders, and never a credential store. It cannot write or use the network, and a cancel or a time limit ends it. `#generic-files`
   - Web search sends a query only to Exa, with or without a key, and a rate limit is reported to the model. `#generic-search`

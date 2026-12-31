@@ -126,6 +126,9 @@ Research any other question as usual.
 Question: ${question}`;
 }
 
+/// A persistent conversation can still hold the previous session prompt.
+export const SESSION_CONTEXT_REMOVED = "Context for this session: (none). Drop the previous session context.\n\n";
+
 /// Prefix prepended to each research/query/reply task carrying the user's live
 /// session prompt. Read fresh at dispatch so mid-session edits take effect on
 /// the next task without rebuilding lanes. Blank/whitespace → no block.

@@ -51,6 +51,35 @@ private func say(_ store: TranscriptStore) {
 }
 
 @MainActor
+@Test func sessionNameCollisionAfterFailedStartKeepsBothNotesAndEarlierRecovery() throws {
+    let folders = Folders()
+    defer { folders.remove() }
+    let fm = FileManager.default
+    try fm.createDirectory(at: folders.recovery, withIntermediateDirectories: true)
+    try Data().write(to: folders.sessions)
+    let store = TranscriptStore()
+    let writer = SessionWriter(store: store, resolveDirectory: { folders.sessions })
+    writer.start()
+    say(store)
+    let note = try #require(writer.currentFileURL)
+    try fm.removeItem(at: folders.sessions)
+    try fm.createDirectory(at: folders.sessions, withIntermediateDirectories: true)
+    let older = folders.recovery.appendingPathComponent(note.lastPathComponent)
+    for url in [note, older] {
+        try "Existing note".write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    let export = folders.root.appendingPathComponent("export.md")
+    #expect(throws: Error.self) { try writer.export(to: export) }
+    #expect(!fm.fileExists(atPath: export.path))
+    let copy = try #require(writer.saveFinal(recoveringInto: folders.recovery)?.copy)
+    #expect(try String(contentsOf: copy, encoding: .utf8).contains(line))
+    for url in [note, older] {
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Existing note")
+    }
+}
+
+@MainActor
 @Test func aSavedNoteKeepsNoRecoveryCopy() throws {
     let folders = Folders()
     defer { folders.remove() }

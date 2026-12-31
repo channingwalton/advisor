@@ -101,7 +101,8 @@ controls then lose their labels.
   session in the browser.
 - **Context** (before or during a session) holds the **session prompt**: who is
   present, the topic, and what to focus on. Edit it live to steer the agents;
-  each edit applies to the next card. It also tells the trigger classifier what
+  each edit applies to the next card. Clearing it tells the agents to drop
+  the previous prompt. It also tells the trigger classifier what
   the meeting is about. Name the projects or code that matter, so that
   automatic cards about them are more likely. **Load** fills it from a saved context,
   and **Save…** stores the current text as one. Name, context and tags clear
@@ -179,6 +180,11 @@ the conversation, as the window shows them. A summary is the exception: it
 leads the note in its own `# Summary` section. You can choose another folder in
 Preferences, which offers to move the existing notes. The Sessions browser then
 lists the sessions in the new folder.
+
+New filenames use the start time in Coordinated Universal Time (UTC), for
+example `2026-10-25-003000Z.md`. If that name is taken, Advisor adds `-2`,
+`-3` and so on before `.md`. The Sessions browser still shows local time
+and reads older notes without the `Z`. You can leave their names as they are.
 
 ## Sessions browser
 

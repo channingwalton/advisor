@@ -10,6 +10,8 @@ final class SessionWriter {
     private let resolveDirectory: () -> URL
     private let store: TranscriptStore
     private var fileURL: URL?
+    /// A failed first write must still create exclusively on retry.
+    private var created = false
     private var started: Date?
     private var ended: Date?
     private var context = ""
@@ -50,8 +52,11 @@ final class SessionWriter {
     /// lands there) — `<root>/<folder>/…`, where `folder` can be a subfolder path
     /// such as `Work/Client A` (issue #155) — instead of the un-foldered root. An
     /// unusable path (`sanitiseFolderPath`) falls back to the root.
-    func start(context: String = "", name: String = "", tags: [String] = [], folder: String? = nil) {
-        started = Date()
+    func start(
+        context: String = "", name: String = "", tags: [String] = [], folder: String? = nil,
+        at start: Date = Date()
+    ) {
+        started = start
         ended = nil
         self.context = context
         self.name = name
@@ -65,8 +70,9 @@ final class SessionWriter {
             .map { base.appendingPathComponent($0, isDirectory: true) } ?? base
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
-        fileURL = directory.appendingPathComponent(SessionArchive.fileName(for: started!))
-        write()
+        fileURL = directory.appendingPathComponent(SessionArchive.fileName(for: start))
+        created = false
+        write(choosingName: true)
         NotificationCenter.default.post(name: .advisorSessionsChanged, object: nil)
     }
 
@@ -156,8 +162,7 @@ final class SessionWriter {
             || store.cards.contains { $0.persisted != nil })
     }
 
-    /// Suggested save filename for an export: the on-disk note's name (the
-    /// session start time, `yyyy-MM-dd-HHmmss.md`).
+    /// Suggested save filename for an export: the on-disk note's name.
     func suggestedFilename() -> String {
         fileURL?.lastPathComponent
             ?? SessionArchive.fileName(for: started ?? store.utterances.first?.time ?? Date())
@@ -169,7 +174,7 @@ final class SessionWriter {
     /// then replace). Issue #52: no pre-delete — a failed write leaves any
     /// existing file at `dest` intact (mirrors the Sessions browser's export).
     func export(to dest: URL) throws {
-        flush()
+        if let error = flush() { throw error }
         guard let fileURL else { return }
         // Exporting onto the live note itself would needlessly churn a temp file.
         guard dest.standardizedFileURL != fileURL.standardizedFileURL else { return }
@@ -178,9 +183,9 @@ final class SessionWriter {
     }
 
     /// Write the note now, cancelling any pending debounced write.
-    func flush() {
+    @discardableResult func flush() -> Error? {
         pendingWrite?.cancel()
-        write()
+        return write()
     }
 
     /// Debounced rewrite (2 s after the last change, 10 s after the first one
@@ -201,12 +206,12 @@ final class SessionWriter {
     /// there is no note.
     func saveFinal(recoveringInto recovery: URL) -> UnsavedNote? {
         pendingWrite?.cancel()
-        guard let fileURL, let error = write(), let markdown = render() else { return nil }
+        guard let fileURL, let error = write(), let started, let markdown = render() else { return nil }
         let reason = error.localizedDescription
-        let copy = recovery.appendingPathComponent(fileURL.lastPathComponent)
+        let copy: URL
         do {
             try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
-            try markdown.write(to: copy, atomically: true, encoding: .utf8)
+            copy = try createNote(markdown, in: recovery, started: started)
         } catch {
             appLog.write("[advisor] session note recovery copy failed: \(error)")
             return UnsavedNote(note: fileURL, reason: reason, copy: nil)
@@ -225,13 +230,34 @@ final class SessionWriter {
             context: context, name: name, tags: tags)
     }
 
-    /// Write the note, and return the error when the write failed.
+    /// Claim the name in the write itself. Two sessions can have the same
+    /// start second, and a recovery folder can hold notes from several folders.
+    private func createNote(_ markdown: String, in directory: URL, started: Date) throws -> URL {
+        let data = Data(markdown.utf8)
+        var number = 1
+        while true {
+            let url = directory.appendingPathComponent(SessionArchive.fileName(for: started, number: number))
+            do {
+                try data.write(to: url, options: .withoutOverwriting)
+                return url
+            } catch CocoaError.fileWriteFileExists {
+                number += 1
+            }
+        }
+    }
+
+    /// Once start publishes the live URL to the browser, retries must keep it.
     @discardableResult
-    private func write() -> Error? {
+    private func write(choosingName: Bool = false) -> Error? {
         debounce.written()
-        guard let fileURL, let md = render() else { return nil }
+        guard let fileURL, let started, let md = render() else { return nil }
         do {
-            try md.write(to: fileURL, atomically: true, encoding: .utf8)
+            if choosingName {
+                self.fileURL = try createNote(md, in: fileURL.deletingLastPathComponent(), started: started)
+            } else {
+                try Data(md.utf8).write(to: fileURL, options: created ? .atomic : .withoutOverwriting)
+            }
+            created = true
         } catch {
             // Issue #51: a failed save was silently swallowed, so the live
             // transcript could stop persisting unnoticed. Surface it and bail

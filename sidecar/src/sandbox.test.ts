@@ -769,6 +769,7 @@ test("#past-sessions the note says which readable folder holds the earlier sessi
   const note = readableFoldersNote(HOME, ["/home/u/Documents", sessions], idFs, sessions);
   assert.match(note, /only inside these folders: "\/home\/u\/Documents", "\/home\/u\/Library\/Application Support\/Advisor\/sessions"\. /);
   assert.match(note, said);
+  assert.match(note, /yyyy-MM-dd-HHmmssZ\.md/);
   assert.match(note, /yyyy-MM-dd-HHmmss\.md/);
   // In another spelling, it is the same folder.
   assert.match(readableFoldersNote(HOME, [sessions + "/"], idFs, "~/Library/Application Support/Advisor/sessions"), said);

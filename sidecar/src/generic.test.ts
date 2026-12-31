@@ -179,6 +179,43 @@ test("#generic-tools a tool result goes back to the model, and the last message 
   assert.deepEqual(seen, ["first", "(Reading a.md)", "first\n\nfinal"]);
 });
 
+test("#generic-session preliminary tool text cannot stand in for a missing final answer", async () => {
+  const { calls, chat } = controlledChat();
+  const { uses, tools } = controlledTools();
+  const session = new GenericAgentSession(base, chat, tools);
+  const run = session.run("one");
+  await setImmediate();
+  calls[0].events.push({ type: "text", text: "I'll look it up." });
+  askTool(calls[0]);
+  await setImmediate();
+  uses[0].resolve({ text: "42" });
+  await setImmediate();
+  calls[1].events.end();
+  assert.deepEqual(await run, { text: "", error: "the server gave an empty answer" });
+  const next = session.run("two", undefined, undefined, "recap ");
+  await setImmediate();
+  assert.deepEqual(sent(calls[2]), ["system:sp", "user:note\n\nrecap two"]);
+  answer(calls[2], "final");
+  await next;
+});
+
+test("#generic-session a turn that fails after a tool call keeps the text of its last message only", async () => {
+  for (const [last, text] of [["", ""], ["The result is", "The result is"]]) {
+    const { calls, chat } = controlledChat();
+    const { uses, tools } = controlledTools();
+    const run = new GenericAgentSession(base, chat, tools).run("one");
+    await setImmediate();
+    calls[0].events.push({ type: "text", text: "I'll look it up." });
+    askTool(calls[0]);
+    await setImmediate();
+    uses[0].resolve({ text: "42" });
+    await setImmediate();
+    if (last) calls[1].events.push({ type: "text", text: last });
+    calls[1].events.push(new Error("the server filtered the answer"));
+    assert.deepEqual(await run, { text, error: "the server filtered the answer" });
+  }
+});
+
 test("#generic-tools a session with no tools offers none, whatever it is given", async () => {
   const { calls, chat } = controlledChat();
   void new GenericAgentSession({ ...base, noTools: true }, chat, controlledTools().tools).run("one");
@@ -244,24 +281,24 @@ class SessionModel {
   readonly outcomes: (TaskResult | undefined)[] = [];
   /// The messages of each turn that started.
   readonly calls: string[][] = [];
-  /// The task that runs: its text, the text of the current message, and
-  /// whether a tool runs.
-  active?: { task: number; text: string; message: string; tool: boolean };
+  /// The task that runs: the text of the current message, and whether a tool
+  /// runs. A tool call ends the message, whose text is then no answer.
+  active?: { task: number; message: string; tool: boolean };
   private conversation: string[] = [];
   private queue: number[] = [];
 
   private drain(): void {
     const task = this.active ? undefined : this.queue.shift();
     if (task === undefined) return;
-    this.active = { task, text: "", message: "", tool: false };
+    this.active = { task, message: "", tool: false };
     const recap = this.conversation.length === 0 ? `recap${task} ` : "";
     this.conversation.push(`user:note\n\n${recap}task${task}`);
     this.calls.push(["system:sp", ...this.conversation]);
   }
 
   private finish(outcome: Omit<TaskResult, "text">, complete = false): void {
-    const { task, text, message } = this.active!;
-    this.outcomes[task] = { text: (complete && message) || text, ...outcome };
+    const { task, message } = this.active!;
+    this.outcomes[task] = { text: message, ...outcome };
     if (complete) this.conversation.push(`assistant:${message}`);
     else this.conversation = [];
     this.active = undefined;
@@ -288,20 +325,19 @@ class SessionModel {
     const active = this.active;
     if (!active || (step !== "timeout" && active.tool !== (step === "result"))) return false;
     if (step === "text") {
-      active.text += !active.message && active.text ? "\n\nt" : "t";
       active.message += "t";
     } else if (step === "call") {
       this.conversation.push(`assistant:${active.message}[{}]`);
+      active.message = "";
       active.tool = true;
     } else if (step === "result") {
       this.conversation.push("tool:r");
       active.tool = false;
-      active.message = "";
       this.calls.push(["system:sp", ...this.conversation]);
     }
-    // An answer with no text at all is a failed turn.
+    // Only the final message can answer the task.
     else if (step === "done") {
-      if (active.text) this.finish({}, true);
+      if (active.message) this.finish({}, true);
       else this.finish({ error: "the server gave an empty answer" });
     }
     else this.finish({ error: step === "fails" ? "turn failed" : "timed out" });
@@ -473,6 +509,18 @@ test("#generic-http each incomplete answer is an error", async () => {
   await assert.rejects(collect(url), /length limit/);
   await assert.rejects(collect(url), /out of memory/);
 });
+
+test("#generic-http the finish reason eos is a complete answer", async () => {
+  const { url } = await server(stream(chunk({ content: "Cedar" }, "eos"), "data: [DONE]\n\n"));
+  assert.deepEqual(await collect(url), [{ type: "text", text: "Cedar" }]);
+});
+
+for (const reason of ["content_filter", "error", "unknown", "tool_calls"]) {
+  test(`#generic-http partial text with finish reason ${reason} and no calls is incomplete`, async () => {
+    const { url } = await server(stream(chunk({ content: "The result is" }, reason), "data: [DONE]\n\n"));
+    await assert.rejects(collect(url), /filtered|complete|tool call/);
+  });
+}
 
 test("#generic-http a redirect is refused, so the transcript goes only to the address that the user entered", async () => {
   const other = await server(stream(chunk({ content: "a" }, "stop")));

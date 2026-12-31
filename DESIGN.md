@@ -68,7 +68,7 @@ Detail and rationale live in the dated sections below; this is the map.
 
 **Sessions browser** (`SessionsView`, `SessionArchive`, `SessionDetail`, `TranscriptDoc`, `NoteEdit`, `AnswerPanel`). Master/detail: search (a `#tag` term filters by tag) and a date-grouped list with folders (each folder can hold a default context and tags, and has its own record button); the detail renders the saved note through the shared feed. Ask and Summarise stream into the Answer panel and can be stopped; research actions, follow-ups, corrections and notes work on saved notes too. Edits splice the note's lines (`NoteEdit`) and decline if the note changed underneath; the note still being recorded is read-only there.
 
-**SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmss.md`, in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
+**SessionWriter** (with `SessionMarkdown`). One markdown note per session, `yyyy-MM-dd-HHmmssZ.md` (UTC, see *Session filenames and model responses*), in the session folder (the `sessionDir` preference, default `~/Library/Application Support/Advisor/sessions/`) or a folder sub-directory of it. Frontmatter: `name`, `started`, `ended`, `context`, `tags`. Body: an optional `# Summary`, then `# Transcript` with cards and NOTE blocks inline as blockquotes at their place in the conversation; the Sessions browser appends Ask answers under `# Follow-ups`. Each card is written as `Card.persisted`: a finished card as it stands, one mid-follow-up or mid-re-summarise as its last completed answer, one still on its first run not at all. Rewritten 2 s after the last change, and at most 10 s after the first change not yet written (`WriteDebounce`, #141); transcripts only, no audio; the vault is never written. **Export** copies the note byte-identical (`SessionWriter.export`).
 
 **SidecarManager.** Spawns the Node sidecar and supervises it: on a crash it fails every still-researching card and pending document request, restarts with exponential backoff (1/2/4/8 s, capped 8 s, ≤5 attempts; a crash after a >60 s healthy run resets the budget; a session start that replaces the process, because none runs or the authentication changed, resets it too), then replays `session_start` plus the lane/auto config (not the utterance history — the classifier session is gone), and after `session_start` the notes that the session shows (see *A restarted sidecar gets the session's notes*). When the attempts are spent, Resume on the stopped session starts it again with a fresh budget (`restartIfDown`, see *Resume starts a sidecar that is down*). A deliberate `stop()` cancels any pending restart. Authentication: subscription by default; in API-key mode the Keychain key is injected as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` at spawn (`apiKeyEnv`), and each session start re-reads it, replacing the process if it changed. Saved-session requests route back by request id (`discardDocumentRequest` drops one and cancels it). Sends to a dead sidecar set the status, except after a crash, where the crash status stays (see *A crash status is not replaced by its results*). A question, a right-click action or a summary that is not sent shows as a failed card (see *A request sent while no sidecar runs fails visibly*). Transport: newline-delimited JSON over stdin/stdout — no port management, lifecycle tied to the parent, trivially debuggable. The sidecar's stderr goes into the app's log file.
 
@@ -5305,6 +5305,37 @@ server.
   of its own, answered one card from an invented note and one from the web.
   With no model set, the card failed with the reason. The app's test code ran
   against the same server, with a correct and an unknown model.
+
+## Session filenames and model responses (2026-12-31)
+
+The writer names new notes by their start time in Coordinated Universal
+Time (UTC). The Z distinguishes them from older local timestamps, so the
+archive can read both without a migration. The browser still shows local
+time. The first write creates a file exclusively and tries `-2`, `-3` and so
+on before `.md` on a collision. Recovery copies follow the same rule. Once
+the browser has the live path, a failed first write retries only that path,
+still exclusively. Subsequent saves of an owned file use atomic replacement.
+
+Research and Ask state the current prompt on every card, including an
+explicit removal when it is blank. Each lane can have missed a different
+set of edits. The classifier already sends this instruction on removal.
+It now checks the kind and both text fields of each proposed trigger before
+counting it against the limit. A malformed subject used to stop the whole
+batch after the transcript cursor had advanced.
+
+The OpenAI-compatible session requires text in the final message. A tool
+preamble alone cannot answer a question, so a turn that fails keeps only the
+text of its last message. An explicit finish reason must be `stop`, `eos`
+(which Together AI also gives for a normal end) or `tool_calls` with calls. A
+bare `[DONE]` still ends a stream from a server that omits the reason. A
+filtered or otherwise incomplete answer follows the existing failure path for
+partial text.
+
+The filename tests use the real filesystem to check exclusive creation,
+retries and recovery. Direct tests cover the repeated hour, prompt edits
+and trigger types. Scripted turns and a local HTTP server exercise empty
+and incomplete answers. These are input and output rules within existing
+actions, with no change to the event orders in the Quint models.
 
 ## Revisit as it grows
 
