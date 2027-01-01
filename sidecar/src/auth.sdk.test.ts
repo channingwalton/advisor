@@ -6,7 +6,7 @@ import path from "node:path";
 import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome } from "./fakeModel.js";
 
-// The real bundled Claude CLI with no credentials at all — no login in the
+// The real Claude CLI with no credentials at all — no login in the
 // synthetic home, no API key in the environment. It does not call the API: it
 // answers at once with a `success` result flagged `is_error`, its message in
 // `result` and echoed as a synthetic assistant block. The session must report

@@ -9,7 +9,7 @@ import { fakeModelQuery, removeHome, sse, STUB_MCP, SYNTHETIC_HOME_ROOT } from "
 import { cardLaneOptions } from "./lanes.js";
 import { classifierOptions } from "./trigger.js";
 
-// The classifier against the real bundled Claude CLI: which tools its Messages
+// The classifier against the real Claude CLI: which tools its Messages
 // API request offers the model. `allowedTools: []` only skips the permission
 // prompt — the CLI still offered every built-in and connector tool, and the
 // sandbox let reads and web searches through, so a classify sometimes ran
@@ -22,10 +22,24 @@ let home: string;
 /// lets a connector read its own script only in a readable folder.
 let connectors: string;
 let server: http.Server;
-/// The tool names each request offered, by the prompt that sent it.
+/// The tool names each request offered, by the prompt that sent it: those it
+/// lists, and those it only names for ToolSearch to load (`deferredTools`).
 const offered = new Map<string, string[]>();
 
 type Message = { role: string; content: string | { type: string; text?: string }[] };
+
+/// The tools that a request names in its text and leaves for ToolSearch to
+/// load. Newer CLIs do this on every server, and older ones only on the real
+/// API: there, `tools` alone does not show WebSearch or a connector.
+function deferredTools(body: unknown): string[] {
+  const texts: string[] = [];
+  JSON.stringify(body, (_key, value: unknown) => {
+    if (typeof value === "string") texts.push(value);
+    return value;
+  });
+  return texts.flatMap((text) =>
+    /deferred tools are now available via ToolSearch[^\n]*\n((?:[\w-]+(?:\n|$))+)/.exec(text)?.[1].trim().split("\n") ?? []);
+}
 
 before(async () => {
   home = fs.realpathSync(fs.mkdtempSync(path.join(SYNTHETIC_HOME_ROOT, "advisor-sdk-classifier-")));
@@ -52,7 +66,9 @@ before(async () => {
       const first = body.messages?.find((m) => m.role === "user")?.content;
       const text = typeof first === "string" ? first : (first ?? []).map((b) => b.text ?? "").join("\n");
       const prompt = text.match(/PROMPT:(\w+)/)?.[1];
-      if (prompt && !offered.has(prompt)) offered.set(prompt, (body.tools ?? []).map((t) => t.name));
+      if (prompt && !offered.has(prompt)) {
+        offered.set(prompt, [...(body.tools ?? []).map((t) => t.name), ...deferredTools(body)]);
+      }
       sse(res, [{ type: "text", text: '{"triggers":[]}' }], "end_turn");
     });
   });

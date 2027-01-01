@@ -28,7 +28,9 @@ Website: <https://channingwalton.github.io/advisor/>
    conversation.
 3. **Choose your AI backend.** Open Preferences (⌘,) and pick a provider under
    the agent backend setting:
-   - **Claude** — uses your logged-in Claude Code CLI (a Claude subscription).
+   - **Claude** — runs the Claude Code that is installed on this Mac, with its
+     login (a Claude subscription). Advisor includes no copy, so
+     [install Claude Code](https://code.claude.com/docs/en/setup) first.
    - **Codex** — uses your logged-in Codex CLI (an OpenAI/ChatGPT subscription).
    - **OpenAI-compatible** — a server of your choice, on your own Mac or hosted
      ([set-up](docs/guide.md#an-openai-compatible-server)).
@@ -36,7 +38,7 @@ Website: <https://channingwalton.github.io/advisor/>
    Pick whichever you already have signed in on this Mac; that's all the
    configuration most people need. (No CLI login? Switch **Authentication** to
    *API key* in Preferences and paste an Anthropic or OpenAI key instead —
-   billed to that key.)
+   billed to that key. Claude needs Claude Code installed with a key too.)
 4. **Add your notes folders.** The agents read no local file until you list a
    folder in Preferences → **Files**. They can read only those folders, and
    never credential paths such as `~/.ssh`. Version 0.4.18 and earlier read

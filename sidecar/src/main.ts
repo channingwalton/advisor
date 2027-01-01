@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { createAgent } from "./providers.js";
+import { installedClaude } from "./claudeCli.js";
 import { AdvisorConfig, loadConfig } from "./config.js";
 import { liveQuestionTask } from "./prompts.js";
 import { ProcessCardIDs } from "./cardIds.js";
@@ -7,6 +8,7 @@ import { Inbound, log, logSync, send, utteranceLogLine } from "./protocol.js";
 import { cardLaneOptions, claimQueryLane, Lane, LanePool, LiveSession, QueryLanes, runCard as runCardWith, type RunCardDeps } from "./lanes.js";
 import { OneShotLanes } from "./oneShot.js";
 import { AutoPipeline } from "./autoPipeline.js";
+import { warmUpFailure } from "./warmUpFailure.js";
 import {
   cardKind,
   classify,
@@ -145,13 +147,9 @@ function handle(msg: Inbound): void {
       sessionId = msg.sessionId;
       pipeline.warmUp(async (lane) => {
         const { error } = await lane.session.run("warm-up; reply READY", undefined, 15_000);
-        // The classifier's failures are only in the log, so a wrong server
-        // setting would look like a conversation with nothing to research.
-        if (error && config.provider === "openaiCompatible" && sessionId === msg.sessionId) {
-          send({
-            type: "card", id: cardIDs.next(), kind: "context", title: "The AI server gave no answer",
-            body: `failed: ${error}`, state: "failed",
-          });
+        const card = error ? warmUpFailure(config.provider, error, installedClaude) : undefined;
+        if (card && sessionId === msg.sessionId) {
+          send({ type: "card", id: cardIDs.next(), kind: "context", ...card, state: "failed" });
         }
       });
       log(`session ${msg.sessionId} started (sensitivity=${config.triggerSensitivity})`);

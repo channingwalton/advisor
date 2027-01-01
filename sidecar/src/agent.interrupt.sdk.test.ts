@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome, sse, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
-// What the real bundled Claude CLI does with a turn that is interrupted or
+// What the real Claude CLI does with a turn that is interrupted or
 // that fails. The sidecar relies on it in two places (see quint/README.md):
 // - An interrupted turn ends with a `result`. So a task that waits behind it
 //   in the same CLI gets its own result, not the result of the turn before it.
@@ -21,8 +21,14 @@ import { fakeModelQuery, removeHome, sse, SYNTHETIC_HOME_ROOT } from "./fakeMode
 /// How the fake model answers one request: never, with a 400, or with text.
 type Reply = "hold" | "error400" | "answer";
 
+/// The task that a request ends with. A repeat can differ from its request in
+/// the reminders that the CLI puts before the task, but not in this.
+const taskOf = (turns: string[]): string | undefined => turns.at(-1)?.split("\n").at(-1);
+
 /// A fake Messages API that answers the requests as `plan` says (request `i`
 /// answers "answer i"), and keeps the text of the user turns of each request.
+/// Newer CLIs send a request again after a 400, without some of its options.
+/// Such a repeat gets the 400 again and is not one more request.
 async function fakeApi(plan: Reply[]) {
   const requests: string[][] = [];
   const held: http.ServerResponse[] = [];
@@ -36,9 +42,12 @@ async function fakeApi(plan: Reply[]) {
         return;
       }
       const messages = (JSON.parse(body).messages ?? []) as { role: string; content: string | { text?: string }[] }[];
-      const i = requests.length;
-      requests.push(messages.filter((m) => m.role === "user").map((m) =>
-        typeof m.content === "string" ? m.content : m.content.map((c) => c.text ?? "").join("\n")));
+      const turns = messages.filter((m) => m.role === "user").map((m) =>
+        typeof m.content === "string" ? m.content : m.content.map((c) => c.text ?? "").join("\n"));
+      const last = requests.length - 1;
+      const repeat = plan[last] === "error400" && taskOf(turns) === taskOf(requests[last]);
+      const i = repeat ? last : requests.length;
+      requests[i] = turns;
       const reply = plan[i] ?? "answer";
       if (reply === "hold") {
         held.push(res);

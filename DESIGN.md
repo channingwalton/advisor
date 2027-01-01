@@ -5337,6 +5337,50 @@ and trigger types. Scripted turns and a local HTTP server exercise empty
 and incomplete answers. These are input and output rules within existing
 actions, with no change to the event orders in the Quint models.
 
+## Claude agents run on the user's Claude Code (2027-01-01, issue #179)
+
+The DMG held the Agent SDK's `claude` binary, re-signed with Advisor's
+certificate. Anthropic's terms for a product that preinstalls Claude Code ask
+that the binary is not modified, and do not say whether a new signature is a
+modification. Now Advisor ships no copy. The SDK, its warm sessions and the
+tool gate stay. `installedQuery` (`claudeCli.ts`) passes the user's `claude` to
+the SDK as `pathToClaudeCodeExecutable`.
+
+- **The search.** `PATH`, then `~/.local/bin`, `/opt/homebrew/bin` and
+  `/usr/local/bin`, because an app that Finder starts has only the system's
+  `PATH`. A candidate must answer `--version` as Claude Code does, so the shim
+  of a version manager is passed over. Rejected: to ask the user's login shell,
+  which can be slow or print other text. An install that only that shell knows
+  is not found, and the guide says so.
+- **Symlinks are resolved first.** The native installer links `claude` through
+  two symlinks, and the Seatbelt profile allows the folder of the command.
+- **Accepted versions: the SDK's `claudeCodeVersion` or later**, with no upper
+  limit. Claude Code updates itself, so a limit would stop Advisor soon after
+  each release. The cost is that a new version can change what the SDK was
+  tested with.
+- **Each start of a CLI searches again**, because an update deletes older
+  versions. Only the version of a file is kept, by path and modification time.
+- **A missing or old Claude Code is a failed turn** with the reason, and a card
+  at the start of a session (`warmUpFailure`). A failed start leaves no session
+  behind, so the next turn tries again. Before, the session kept the queue of
+  the failed start, and later turns waited on it until their timeout.
+- **Codex does not change.** Its CLI is under Apache-2.0, which permits
+  modified copies.
+- **The real-CLI tests** run on the SDK's own binary, the oldest accepted
+  version and the one that CI has, or on the installed one with
+  `ADVISOR_TEST_CLAUDE=installed`. Version 2.1.358 differed twice, and neither
+  needed a change outside the tests. It defers WebSearch and connector tools
+  to ToolSearch on any server, where 2.1.173 did so only with tool search on.
+  And it sends a request again after a 400.
+- **Method.** The claims are rules about files and versions, and one history
+  that a single caller controls (a failed start, then a good one). Direct tests
+  catch each fault. No new order of events exists for a model.
+- **Verified** on the signed app's own Node and sidecar, with the system's
+  `PATH` and Claude Code 2.1.358: with the subscription login, a card lane read
+  a file in a listed folder, was refused one outside it, and searched the web,
+  and the classifier answered. An invalid API key gave the API's own error. An
+  empty home gave the card.
+
 ## Revisit as it grows
 
 - The approach to echo suppression.

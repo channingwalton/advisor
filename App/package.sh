@@ -2,7 +2,8 @@
 # Assemble a self-contained Advisor.app from a release build.
 # Uses a stable local signing identity when available; otherwise ad-hoc signs.
 # Bundles: the Swift executable, the Node runtime, the built sidecar
-# (dist + node_modules), and the licence texts of all three. Transcription is
+# (dist + node_modules), and the licence texts of all three. Claude Code is not
+# bundled: the sidecar runs the copy that the user installed. Transcription is
 # Apple's on-device SpeechAnalyzer, so there are no model files or extra dylibs
 # to ship.
 #
@@ -75,6 +76,16 @@ if ! ( cd "$APP/Contents/Resources/sidecar" && npm prune --omit=dev ) >"$PRUNE_L
   cat "$PRUNE_LOG"
 fi
 rm -f "$PRUNE_LOG"
+# The Agent SDK's packages with the `claude` binary, one for each platform.
+# Advisor ships and re-signs no copy of Claude Code (issue #179). The SDK lists
+# them as optional, and the tests use the one in the dev checkout.
+rm -rf "$APP/Contents/Resources/sidecar/node_modules/@anthropic-ai/claude-agent-sdk-"*
+CLAUDE_COPIES=$(find "$APP/Contents" -type f \( -name claude -o -name claude.exe \))
+if [ -n "$CLAUDE_COPIES" ]; then
+    echo "error: the bundle holds a copy of Claude Code:" >&2
+    echo "$CLAUDE_COPIES" >&2
+    exit 1
+fi
 
 echo "==> licences"
 # Advisor's own; Node's, from the install whose binary is bundled above; and

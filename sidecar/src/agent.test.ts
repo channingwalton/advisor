@@ -697,6 +697,26 @@ test("creates its working directory before spawning, and reports a failure as a 
   assert.match(r2.error ?? "", /EACCES/);
 });
 
+// With no usable Claude Code the SDK is never started (`installedQuery`). The
+// session must not keep the queue of that attempt: a later run would wait on it
+// until its timeout, although the user has installed Claude Code by then.
+test("#installed-claude a failed start fails the run with its reason, and the next run starts again", async () => {
+  const { queryFn, spawns } = makeFakeQuery();
+  let installed = false;
+  const session = new AgentSession(opts, ((args) => {
+    if (!installed) throw new Error("Claude Code is not installed");
+    return queryFn(args);
+  }) as QueryFn);
+  for (const task of ["task1", "task2"]) {
+    const r = await session.run(task, undefined, 100);
+    assert.equal(r.error, "could not start the agent: Claude Code is not installed");
+  }
+  installed = true;
+  const r3p = session.run("task3", undefined, 100);
+  spawns[0].messages.push(success("done"));
+  assert.equal((await r3p).text, "done");
+});
+
 // The effort preference must reach the SDK, and be visible in the log so card
 // latency can be compared by level. Unset, the option is omitted so the CLI
 // keeps the user's own Claude setting.

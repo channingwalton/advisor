@@ -9,7 +9,7 @@ import { claudeWriteFolders } from "./claudeSandbox.js";
 import { loadPastSessionsFolder, loadReadableFolders } from "./config.js";
 import { fakeModelQuery, removeHome, sse, stubMcp, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
-// The sandbox against the real bundled Claude CLI, not just the policy
+// The sandbox against the real Claude CLI, not just the policy
 // predicates. The SDK approves some calls before `canUseTool` is ever asked —
 // reads inside the working directory, allow rules from the user's settings — so
 // a predicate-only test can pass while the CLI reads the file anyway (code review

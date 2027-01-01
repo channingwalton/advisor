@@ -48,8 +48,11 @@ Tests: `cd App && sh xcode.sh swift test` and `cd sidecar && npm test`. The side
 includes the `*.sdk.test.ts` files, which check the tool sandbox, the tools the
 classifier is offered, effort, streaming, the logged-out failure shape, and
 what the CLI keeps after an interrupted or failed turn, against the real
-bundled Claude CLI (a local fake model or no credentials at
-all; no network). The `commit-check` task
+Claude CLI (a local fake model or no credentials at
+all; no network). They run the CLI that the Agent SDK's package brings to the
+dev checkout, which is the oldest version that Advisor accepts. Run them on
+your own Claude Code too, as the app does, after an update of the SDK or to
+check a new Claude Code: `ADVISOR_TEST_CLAUDE=installed npm test`. The `commit-check` task
 (below) runs the same clean build and tests as CI. To watch the trigger
 classifier on a real transcript, `sh sidecar/test/replay.sh` feeds
 `sidecar/test/fragments.txt` through the built sidecar and prints the triggers
@@ -115,6 +118,10 @@ cd App && sh package.sh        # → App/dist/Advisor.app
 The script runs a release `swift build` under the pinned Xcode, builds the sidecar (`npm install` +
 `tsc`), assembles the `.app`, and signs it. Re-run it any time; it rebuilds
 `dist/Advisor.app` from scratch.
+
+The bundle holds no Claude Code. `package.sh` removes the Agent SDK's packages
+with the `claude` binary, and stops if a copy is left. The sidecar finds the
+user's own (`sidecar/src/claudeCli.ts`).
 
 The bundle carries the licence texts of what it ships:
 

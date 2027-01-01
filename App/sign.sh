@@ -49,10 +49,10 @@ find "$APP/Contents/Resources/sidecar/node_modules" \
       --sign "$SIGN_IDENTITY" {}
 
 echo "==> sign bundled Mach-O executables"
-# Entitlements on every nested executable, not just node: the agent SDK vendors
-# a Bun-compiled `claude` binary, and JavaScriptCore under the hardened runtime
-# without allow-jit loses SharedArrayBuffer — the CLI then exits 1 at startup
-# (broke the v0.2.0 DMG).
+# Entitlements on every nested executable, not just node: a program with a
+# JavaScript engine fails at startup under the hardened runtime without
+# allow-jit (the `claude` binary, then bundled, broke the v0.2.0 DMG). Claude
+# Code is no longer among them: package.sh keeps it out (issue #179).
 find "$APP/Contents" -type f -perm -111 -print | while IFS= read -r candidate; do
   if file "$candidate" | grep -q 'Mach-O'; then
     sign --entitlements "$ENT" "$candidate"

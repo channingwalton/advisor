@@ -1,17 +1,18 @@
-import {
+import type {
   query,
-  type EffortLevel,
-  type HookCallback,
-  type SDKPartialAssistantMessage,
-  type SDKResultMessage,
-  type SDKUserMessage,
-  type SpawnedProcess,
-  type SpawnOptions,
+  EffortLevel,
+  HookCallback,
+  SDKPartialAssistantMessage,
+  SDKResultMessage,
+  SDKUserMessage,
+  SpawnedProcess,
+  SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import { homedir } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { describeToolUse, THINKING } from "./activity.js";
+import { installedQuery } from "./claudeCli.js";
 import { claudeSandboxProfile, claudeWriteFolders, spawnClaudeSandboxed } from "./claudeSandbox.js";
 import { log } from "./protocol.js";
 import {
@@ -154,7 +155,7 @@ export interface AgentSessionOptions {
 }
 
 /// The SDK entry point. Aliased so it can be injected (default: the real
-/// `query`) — tests drive a fake stream to exercise the timeout/reset lifecycle
+/// `query` on the user's own Claude Code, `installedQuery`) — tests drive a fake stream to exercise the timeout/reset lifecycle
 /// without spawning a subprocess (mirrors the injectable `realpath` of toolPolicy.ts).
 export type QueryFn = typeof query;
 
@@ -269,7 +270,7 @@ export class AgentSession implements Agent {
 
   constructor(
     private readonly opts: AgentSessionOptions,
-    private readonly queryFn: QueryFn = query
+    private readonly queryFn: QueryFn = installedQuery
   ) {}
 
   private stream?: ReturnType<typeof query>;
@@ -341,8 +342,9 @@ export class AgentSession implements Agent {
       this.ensure();
     } catch (err) {
       // A failed turn, not a rejection, so callers' failure handling applies.
-      log(`${this.opts.name}: could not start the agent: ${err}`);
-      return { text: "", error: `could not start the agent: ${err}` };
+      const reason = err instanceof Error ? err.message : String(err);
+      log(`${this.opts.name}: could not start the agent: ${reason}`);
+      return { text: "", error: `could not start the agent: ${reason}` };
     }
     const cold = this.firstRunAfterSpawn;
     this.firstRunAfterSpawn = false;
@@ -556,13 +558,11 @@ export class AgentSession implements Agent {
       this.spawnedFolders = JSON.stringify(roots);
     }
     const q = new AsyncQueue<SDKUserMessage>();
-    this.input = q;
     // Give this spawn its own pending queue, captured by the loop below. After a
     // reset()/recycle the previous loop keeps draining this (now orphaned) array
     // while the next spawn gets a fresh one, so two generations never shift from
     // one shared queue (issue #46).
     const pending: PendingTask[] = [];
-    this.pending = pending;
     const stream = this.queryFn({
       prompt: q,
       options: {
@@ -604,6 +604,11 @@ export class AgentSession implements Agent {
         stderr: this.logStderr,
       },
     });
+    // Only now is there a session. `queryFn` throws when the user has no usable
+    // Claude Code, and the next run must then try again, not wait on a queue
+    // that no CLI reads.
+    this.input = q;
+    this.pending = pending;
     this.stream = stream;
     let cause: string | undefined;
     void (async () => {

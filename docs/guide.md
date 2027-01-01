@@ -372,6 +372,21 @@ Every agent lane uses one backend: **Claude** (the Agent SDK) by default,
 choice. Choose it in Preferences. Codex uses your Codex CLI login, so log in to
 the `codex` CLI first.
 
+Claude runs on the Claude Code that is installed on your Mac, also when you use
+an API key. Advisor includes no copy of it. Install it as
+[its documentation](https://code.claude.com/docs/en/setup) describes. Advisor
+needs version 2.1.173 or later, and looks for `claude` in these folders:
+
+1. The folders of the `PATH` that Advisor started with. When you start it from
+   Finder or the Dock, that is only the system's own folders.
+2. `~/.local/bin`, where the native installer puts it.
+3. `/opt/homebrew/bin` and `/usr/local/bin`.
+
+If Claude Code is missing or too old, a card says so at the start of a
+session. Install or update it, and the next card uses it: you need not restart
+Advisor. An `npm` install under a Node version manager is in none of these
+folders, so use the native installer or Homebrew instead.
+
 Preferences has no Codex model of its own: Codex uses the `model` in
 `~/.codex/config.toml`. Advisor runs the Codex CLI that it bundles, not the one
 on your `PATH`, so the model must be one that the bundled CLI supports. If a

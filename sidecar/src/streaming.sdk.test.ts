@@ -7,7 +7,7 @@ import path from "node:path";
 import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome, sse } from "./fakeModel.js";
 
-// Card streaming against the real bundled Claude CLI: the text deltas and tool
+// Card streaming against the real Claude CLI: the text deltas and tool
 // calls the SDK actually delivers, not a hand-built message sequence. The fake
 // model writes a preliminary line and makes two tool calls — one the sandbox
 // allows, one it denies — then answers word by word.

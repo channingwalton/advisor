@@ -4,9 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { QueryFn } from "./agent.js";
+import { installedQuery } from "./claudeCli.js";
 
-// Test support for driving the real bundled Claude CLI against a local fake
-// Messages API (the *.sdk.test.ts files). No real credentials or network.
+// Test support for driving the real Claude CLI against a local fake Messages
+// API (the *.sdk.test.ts files). No real credentials or network.
+//
+// The tests run the CLI that the SDK's package brings, which is the oldest
+// version that Advisor accepts, and the one that CI has. To run them on your
+// own Claude Code, as the app does, set ADVISOR_TEST_CLAUDE=installed.
+const realQuery: QueryFn = process.env.ADVISOR_TEST_CLAUDE === "installed" ? installedQuery : query;
 
 let messages = 0;
 
@@ -69,7 +75,7 @@ export function fakeModelQuery(home: string, port: number, apiKey: string | null
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   };
   return ((args: Parameters<QueryFn>[0]) =>
-    query({ ...args, options: { ...args.options, env } })) as QueryFn;
+    realQuery({ ...args, options: { ...args.options, env } })) as QueryFn;
 }
 
 /// A minimal stdio MCP server offering `tools` (each answering `{}`), standing

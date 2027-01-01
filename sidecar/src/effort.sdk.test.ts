@@ -8,7 +8,7 @@ import type { EffortLevel } from "@anthropic-ai/claude-agent-sdk";
 import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome, sse } from "./fakeModel.js";
 
-// The effort preference against the real bundled Claude CLI: what effort the
+// The effort preference against the real Claude CLI: what effort the
 // Messages API request actually carries. The card lanes load the user's own
 // settings, so without an explicit level they think at the user's
 // `effortLevel` — measured at `xhigh` in real use (2026-10-07).

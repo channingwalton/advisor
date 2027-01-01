@@ -172,7 +172,8 @@ change in the running app, or report it as unverified.
     `canUseTool`. MCP tools fail closed. On macOS the CLI also runs under a
     Seatbelt profile (`sidecar/src/claudeSandbox.ts`), so its stdio
     connectors read only the readable folders, and write only the temp
-    folders and the CLI's transcripts and logs.
+    folders and the CLI's transcripts and logs. The CLI is the user's own
+    Claude Code (`sidecar/src/claudeCli.ts`): the app ships no copy.
   - Codex has no per-call hook, so its boundary is a Seatbelt profile
     (`sidecar/src/codexSandbox.ts`) built from the readable folders and the
     same `deniedPaths()` list. Each Codex session has the shell off

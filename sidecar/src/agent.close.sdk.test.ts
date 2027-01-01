@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AgentSession } from "./agent.js";
 import { fakeModelQuery, removeHome, SYNTHETIC_HOME_ROOT } from "./fakeModel.js";
 
-// #142 against the real bundled Claude CLI: a reset during a turn that never
+// #142 against the real Claude CLI: a reset during a turn that never
 // gets an answer must end the CLI process. The fake endpoint takes the
 // request and never answers it, so the turn blocks and no `result` comes.
 
